@@ -16,6 +16,9 @@ test "a moment is shown as its zone's walls show it" {
     let ny = Clock { shifts: [Shift { from: 0, minutes: -300 }], hour12: true }
     let t = ny.civil(1_798_520_700_000)
     assert "${t.date()} ${t.weekday_name()} ${t.month_name()} ${ny.time(1_798_520_700_000)}" == "2026-12-29 Tuesday December 12:05 AM"
+    assert k.long_day(1_798_520_700_000) == "Tuesday 29 December"
+    let us = Clock { month_first: true }
+    assert "${us.long_day(1_798_520_700_000)} ${us.short_day(1_798_520_700_000)}" == "Tuesday, December 29 Tue, Dec 29"
     assert Clock {}.civil(951_782_400_000).date() == "2000-02-29"
     assert Clock {}.civil(-1).date() == "1969-12-31"
 }

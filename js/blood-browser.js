@@ -20,6 +20,10 @@
     const p = Object.fromEntries(f.formatToParts(at).map((x) => [x.type, +x.value]));
     return Math.round((Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - at) / 60000);
   }
+  function monthFirst() {
+    const order = new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric" }).formatToParts(0).map((p) => p.type);
+    return order.indexOf("month") < order.indexOf("day");
+  }
   function clock(asked, from, to) {
     const here = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     let zone = asked || here;
@@ -38,7 +42,7 @@
       }
       at = next;
     }
-    return { zone, here, now, hour12: !!Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12, shifts };
+    return { zone, here, now, hour12: !!Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12, month_first: monthFirst(), shifts };
   }
 
   async function copy(value) {
@@ -64,6 +68,7 @@
       const [, what, name] = pathname.split("/").map(decodeURIComponent);
       if (what === "clock") return json(clock(q.get("zone"), +q.get("from"), +q.get("to")));
       if (what === "zones") return json([...new Set([...(Intl.supportedValuesOf?.("timeZone") ?? []), "UTC"])].sort());
+      if (what === "origin") return text(location.origin);
       if (what === "copy") return text("", (await copy(words(body))) ? 200 : 403);
       if (what === "save") { save(name, q.get("type"), words(body)); return text(""); }
       if (what === "kept") {

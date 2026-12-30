@@ -14,6 +14,8 @@ pub struct Clock {
     pub now: i64 = 0
     /// If the person reads `5:00 PM` and not `17:00`.
     pub hour12: bool = false
+    /// If they read `December 29` and not `29 December`.
+    pub month_first: bool = false
     pub shifts: Vec<Shift> = []
 }
 
@@ -49,6 +51,13 @@ pub fn ask_zones<M>(mut c: web.Cmds<M>, key: str) { c.fetch(key, "port:browser/z
 
 pub fn on_zones<M>(mut v: web.View<M>, key: str, send: (move Vec<str>) -> M) {
     v.on_fetch(key) { move r => send(decoded<Vec<str>>(move r) ?? []) }
+}
+
+/// Asks where this page was opened: `"https://trips.example.com"`.
+pub fn ask_origin<M>(mut c: web.Cmds<M>, key: str) { c.fetch(key, "port:browser/origin") }
+
+pub fn on_origin<M>(mut v: web.View<M>, key: str, send: (move str) -> M) {
+    v.on_fetch(key) { move r => send(if r is .Ok(reply) { reply.text() } else { "" }) }
 }
 
 /// Copies `text`. Do it on a press. `on_done(key)` says if it went.
@@ -137,6 +146,22 @@ pub fn Clock.time(k: Clock, at: i64) -> str {
     if !k.hour12 { return "${if t.hour < 10 { "0" } else { "" }}${t.hour}:$mm" }
     let h = if t.hour % 12 == 0 { 12 } else { t.hour % 12 }
     "$h:$mm ${if t.hour < 12 { "AM" } else { "PM" }}"
+}
+
+/// `"Tuesday, December 29"`, or `"Tuesday 29 December"` for someone who reads it so.
+pub fn Clock.long_day(k: Clock, at: i64) -> str {
+    let t = k.civil(at)
+    day_words(k, t.weekday_name(), t.day, t.month_name())
+}
+
+/// `"Tue, Dec 29"` or `"Tue 29 Dec"`.
+pub fn Clock.short_day(k: Clock, at: i64) -> str {
+    let t = k.civil(at)
+    day_words(k, t.weekday_name()[0..3], t.day, t.month_name()[0..3])
+}
+
+priv fn day_words(k: Clock, weekday: str, day: i64, month: str) -> str {
+    if k.month_first { "$weekday, $month $day" } else { "$weekday $day $month" }
 }
 
 /// `"2026-12-29"`.
