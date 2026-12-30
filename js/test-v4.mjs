@@ -494,4 +494,67 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
   }
 }
 
-console.log("ok: test-v4.mjs (7/7 groups passed)");
+// 8. blood-core: adoption gives each of two texts that touch, and an empty one, its own node; and what the island asked for
+// while it was adopted is still done, once, when its HTML did not match and it is mounted afresh.
+{
+  const te = new TextEncoder();
+  class Node {
+    constructor(tag, type, value = "") { Object.assign(this, { tagName: tag.toUpperCase(), nodeType: type, nodeValue: value, childNodes: [], parentNode: null }); }
+    get firstChild() { return this.childNodes[0] || null; }
+    insertBefore(c, b) { c.parentNode = this; this.childNodes.splice(b ? this.childNodes.indexOf(b) : this.childNodes.length, 0, c); return c; }
+    appendChild(c) { return this.insertBefore(c, null); }
+    removeChild(c) { this.childNodes.splice(this.childNodes.indexOf(c), 1); c.parentNode = null; }
+    splitText(at) { const rest = new Node("#text", 3, this.nodeValue.slice(at)); this.nodeValue = this.nodeValue.slice(0, at); this.parentNode.insertBefore(rest, this.parentNode.childNodes[this.parentNode.childNodes.indexOf(this) + 1]); return rest; }
+    setAttribute() {}
+    removeAttribute() {}
+    addEventListener() {}
+    removeEventListener() {}
+    set textContent(v) { this.childNodes = []; this.nodeValue = v; }
+  }
+  const text = (value) => new Node("#text", 3, value);
+  const origDoc = globalThis.document;
+  globalThis.document = { createElement: (t) => new Node(t, 1), createTextNode: text };
+  const frame = (epoch, ...all) => {
+    const ops = []; let arena = "";
+    const u32 = (v) => ops.push(v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >> 24) & 255);
+    const str = (s) => { ops.push(arena.length, s.length); arena += s; };
+    const adoptEl = (h, p, i, tag) => { ops.push(13); u32(h); u32(p); u32(i); str(tag); u32(0); u32(0); };
+    const adoptText = (h, p, i, s) => { ops.push(14); u32(h); u32(p); u32(i); str(s); };
+    const setText = (h, s) => { ops.push(7); u32(h); str(s); };
+    const cap = () => { ops.push(38, 3); str(""); ops.push(0, 0); };
+    for (const [what, ...given] of all) ({ adoptEl, adoptText, setText, cap })[what](...given);
+    const sb = te.encode(arena), out = new Uint8Array(24 + ops.length + sb.length), dv = new DataView(out.buffer);
+    [0x504f5742, 4 | (1 << 16), epoch, all.length, ops.length, sb.length].forEach((v, i) => dv.setUint32(i * 4, v, true));
+    out.set(ops, 24); out.set(sb, 24 + ops.length);
+    return out;
+  };
+  let asked = 0;
+  globalThis.window.__bw_caps = { audio: () => asked++ };
+  const mount = (html, adopt) => {
+    const root = new Node("div", 1), p = new Node("p", 1), calls = [];
+    root.appendChild(p);
+    for (const one of html) p.appendChild(one);
+    const rt = { wasmBytes: 0, call(op) { calls.push(op); return calls.length === 2 ? adopt : new Uint8Array(0); } };
+    return { inst: mountIsland(root, rt, 1, "t"), p };
+  };
+  const warn = console.warn; let warned = 0;
+  console.warn = () => { warned++; };
+  try {
+    const { inst, p } = mount([text("GitHub key "), new Node("b", 1)],
+      frame(1, ["adoptEl", 1, 0, 0, "p"], ["adoptText", 2, 1, 0, "GitHub"], ["adoptText", 3, 1, 1, " key "], ["adoptText", 4, 1, 2, ""], ["adoptEl", 5, 1, 3, "b"], ["cap"]));
+    assert.deepEqual(p.childNodes.map((n) => n.nodeType === 3 ? n.nodeValue : n.tagName), ["GitHub", " key ", "", "B"]);
+    assert.equal(warned, 0);
+    assert.equal(asked, 1);
+    inst.unmount();
+
+    mount([new Node("i", 1)], frame(1, ["adoptEl", 1, 0, 0, "p"], ["adoptEl", 2, 1, 0, "b"], ["cap"])).inst.unmount();
+    assert.equal(warned, 1);
+    assert.equal(asked, 2);
+  } finally {
+    console.warn = warn;
+    delete globalThis.window.__bw_caps;
+    globalThis.document = origDoc;
+  }
+}
+
+console.log("ok: test-v4.mjs (8/8 groups passed)");

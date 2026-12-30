@@ -38,6 +38,8 @@ pub struct SsrSink {
     priv opt_text: std.bytes.Bytes
     priv opt_html: std.bytes.Bytes
     priv suppress_depth: u32
+    /// Inside an island raw HTML has an element around it, as the runtime makes it, so that it is adopted as one.
+    pub island: bool
 }
 
 pub fn SsrSink.empty() -> SsrSink {
@@ -55,6 +57,7 @@ pub fn SsrSink.empty() -> SsrSink {
         opt_text: std.bytes.Bytes.new(),
         opt_html: std.bytes.Bytes.new(),
         suppress_depth: 0u32,
+        island: false,
     }
 }
 
@@ -73,6 +76,7 @@ pub fn SsrSink.with_capacity(cap: u64) -> SsrSink {
         opt_text: std.bytes.Bytes.new(),
         opt_html: std.bytes.Bytes.new(),
         suppress_depth: 0u32,
+        island: false,
     }
 }
 
@@ -398,7 +402,9 @@ pub fn SsrSink.push_raw_str(mut s: SsrSink, html: str) {
         s.opt_html.push_str(html)
         return
     }
+    if s.island { s.out.push_str("<span>") }
     s.out.push_str(html)
+    if s.island { s.out.push_str("</span>") }
 }
 
 pub fn SsrSink.push_raw_bytes(mut s: SsrSink, html: [u8]) {
@@ -410,7 +416,9 @@ pub fn SsrSink.push_raw_bytes(mut s: SsrSink, html: [u8]) {
         s.opt_html.push_bytes(html)
         return
     }
+    if s.island { s.out.push_str("<span>") }
     s.out.push_bytes(html)
+    if s.island { s.out.push_str("</span>") }
 }
 
 @inline(never)

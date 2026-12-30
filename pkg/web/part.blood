@@ -145,6 +145,7 @@ pub fn View.island<M, S: Wire, C, P: Wire + Default + Storable>(
     v.core.set_attr("data-bw-boot", boot_str)
     if make_initial(part, move props) is .Some(state) {
         let inner = View.from_core<C>(ViewCore.new_ssr(1024u64))
+        inner.core.ssr.island = true
         let draw_fn = part.draw
         draw_fn(state, mut inner)
         inner.core.ssr.flush_open()

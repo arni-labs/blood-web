@@ -643,12 +643,14 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
         case 14: { // ADOPT_TEXT
           const h = r.u32(), p = nodes[r.u32()], ci = r.u32(), text = r.str();
           let el = p?.childNodes?.[ci];
-          if (!el && text === "" && p) {
+          // HTML keeps no empty text, and makes one of two that touch: each gets its own node back.
+          if (text === "" && p && !(el?.nodeType === 3 && el.nodeValue === "")) {
             el = document.createTextNode("");
-            p.appendChild(el);
+            p.insertBefore(el, p.childNodes[ci] || null);
             trackNode(h, el);
             adopted++;
           } else if (el && el.nodeType === 3) {
+            if (el.nodeValue.length > text.length && el.nodeValue.startsWith(text)) el.splitText(text.length);
             trackNode(h, el);
             adopted++;
           } else {
@@ -900,7 +902,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
       for (const e of templates.values()) if (e.refs) e.refs.fill(null);
     }
 
-    if (mismatch) return { ok: false, adopted, created, ops: count, restoreMeta };
+    if (mismatch) return { ok: false, adopted, created, ops: count, restoreMeta, postCmds };
     if (aims) withMotion(curGen, (m) => m.measure(aims));
     else if (motion && !quiet && reason !== "layout" && reason !== "frame") motion.clearAims();
     if (needFrame === true) withMotion(curGen, (m) => m.setNeedFrame(true));
@@ -927,7 +929,10 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
     if (!bootRes.ok) {
       console.warn("blood-web: SSR mismatch; remounting island", partName);
       const remount = rt.call(ABI.COMMIT, islandId, new Uint8Array([1]), "COMMIT:remount");
+      const asked = bootRes.postCmds;
       bootRes = applyPatch(remount, "remount");
+      // What the island asked for as it was adopted (streams, timers, fetches, on_mount's) it asks for once.
+      if (asked) for (const fn of asked) fn();
     }
   } else {
     const mountPatch = rt.call(ABI.COMMIT, islandId, EMPTY, "COMMIT:mount");

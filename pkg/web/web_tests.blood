@@ -97,6 +97,12 @@ priv fn islands_v1(mut b: Bundle) {
     b.add(Part.new("counter", c_draw, c_on))
 }
 
+priv fn raw_part() -> Part<CState, CMsg> {
+    Part.new("raw", { _: CState, mut v: View<CMsg> => v.p { v => v.html(Html.trusted("<b>in</b>")) } }, c_on)
+}
+
+priv fn islands_raw(mut b: Bundle) { b.add(raw_part()) }
+
 priv fn islands_v2_reset(mut b: Bundle) {
     b.add(Part.new("counter", c_draw_v2, c_on_v2))
 }
@@ -196,6 +202,23 @@ test "ssr html escapes text, drops unsafe urls, emits zero comment markers" {
     assert html.contains("href=\"/ok\"")
     assert html.contains("data-bw-island=\"counter\"")
     assert !html.contains("<!--")
+}
+
+test "raw html in an island has the element around it that it is adopted as" {
+    let empty: [u8; 0] = []
+    let html = render_html { v => v.div { v => v.html(Html.trusted("<b>out</b>")); v.island(raw_part(), IslandOptions {}) } }
+    assert html.contains("<div><b>out</b><div data-bw-island")
+    assert html.contains("<p><span><b>in</b></span></p>")
+    let scratch: [u8; 16] = [0u8; 16]
+    let h = web.abi.serve(islands_raw, ABI_INIT, 0u64, 0u32, empty, mut scratch)
+    let ow = WireOut.new()
+    ow.str("raw")
+    ow.u8(0u8)
+    ow.bytes(empty)
+    let _ = call_abi(islands_raw, ABI_OPEN, h, 1u32, ow.into_vec())
+    let adopt = call_abi(islands_raw, ABI_ADOPT, h, 1u32, empty)
+    assert count_op(adopt, OP_ADOPT_EL) == 2u32
+    assert count_op(adopt, OP_ADOPT_TEXT) == 0u32
 }
 
 test "adopt emits zero create ops and snapshot/restore preserves state and diffs in place" {

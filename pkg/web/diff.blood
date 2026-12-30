@@ -264,10 +264,7 @@ priv fn emit_adopt(mut tree: Tree, idx: u64, parent_dom: u32, child_idx: u32, mu
     let thi = tlo + n.text.len.to_u64()
     match n.kind {
         .Text => ops.adopt_text_b(h, parent_dom, child_idx, tree.strs.view_of()[tlo..thi]),
-        .RawHtml => {
-            let empty: [u8; 0] = []
-            ops.adopt_text_b(h, parent_dom, child_idx, empty)
-        },
+        .RawHtml => ops.adopt_el_b(h, parent_dom, child_idx, std.bytes.of_str("span").view_of(), 0u64),
         .Elem => {
             ops.adopt_el_b(h, parent_dom, child_idx, tree.strs.view_of()[tlo..thi], n.key_id)
             if n.handler_len > 0u16 {
