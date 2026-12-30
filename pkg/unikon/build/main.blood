@@ -40,7 +40,7 @@ pub struct Args {
     pub port: u16
     @cli.Command(long: "open", help: "Serve on every address of this machine, for a proxy in front of it. Needs --key-file")
     pub open: bool
-    @cli.Command(long: "key-file", help: "Answer only under /<key>/, with the key in this file", default: "")
+    @cli.Command(long: "key-file", help: "Answer only under /<key>/, with the key in this file, or - for standard input", default: "")
     pub key_file: str
 }
 
@@ -59,12 +59,19 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, http.WorkerLimitExce
             return 0
         }
         if !args.source.is_empty() { return build_folder(t, args)? }
-        let key = if args.key_file.is_empty() { "" } else { std.sys.Fs.read_text(args.key_file)?.trim().clone() }
+        let key = if args.key_file.is_empty() { "" } else if args.key_file == "-" { stdin_text()?.trim().clone() } else { std.sys.Fs.read_text(args.key_file)?.trim().clone() }
         if !args.key_file.is_empty() && key.len() < 16 { std.sys.Stdio.eprintln("the key is shorter than 16 characters"); return 1 }
         if args.open && key.is_empty() { std.sys.Stdio.eprintln("--open needs --key-file: anyone who reaches this machine could build"); return 1 }
         serve(t, args.slots, args.port, key, args.open)?
         0
     }
+}
+
+/// So a launcher can hand over a key that this program's user may not read.
+priv fn stdin_text() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let buf = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut buf)? > 0 {}
+    buf.to_str()?
 }
 
 priv fn build_folder(t: Tools, args: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
