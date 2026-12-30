@@ -1,0 +1,27 @@
+/* Katagami's tokens and the few `k-` pieces of unikon/parts.blood, for a page that nothing else dresses: on bare metal,
+   on a node, or UniKon's own. Inside UniKon the app's look gives the tokens already, so leave this file out there.
+   An app changes its look by setting the tokens again after this. */
+:root {
+  --k-page: #fff; --k-sheet: #fff; --k-ink: #000; --k-soft: #474747; --k-quiet: #666;
+  --k-tint: #f4f4f4; --k-tint-2: #e8e8e8; --k-tint-3: #dadada;
+  --k-here: #d2d2d2; --k-here-deep: #4a4a4a; --k-new: #eaeaea; --k-notnow: #e0e0e0;
+  --k-font-display: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --k-font-text: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --k-font-code: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --k-size-text: 16px; --k-size-lead: 20px; --k-size-head: 28px; --k-size-name: 40px;
+  --k-weight-display: 400; --k-weight-strong: 600; --k-track-display: -.02em; --k-leading: 1.5;
+  --k-space-1: 4px; --k-gutter: 24px; --k-measure: 1180px; --k-control: 40px; --k-radius: 0px;
+  --k-shade: 0 0 0; --k-fast: 160ms;
+}
+.k-quiet { color: var(--k-quiet); }
+.k-refusal { color: var(--k-ink); background: var(--k-notnow); padding: 8px 12px; border-radius: var(--k-radius); }
+.k-button { display: inline-flex; align-items: center; justify-content: center; min-height: var(--k-control); padding: 0 18px;
+  border: 0; border-radius: var(--k-radius); background: var(--k-ink); color: var(--k-page); font: inherit;
+  font-weight: var(--k-weight-strong); text-decoration: none; cursor: pointer; }
+.k-button:disabled { background: var(--k-tint-2); color: var(--k-quiet); cursor: default; }
+.k-button:focus-visible { outline: 2px solid var(--k-here-deep); outline-offset: 3px; }
+.k-vault { display: grid; gap: 16px; max-width: 520px; }
+.k-vault label { display: grid; gap: 6px; font-weight: var(--k-weight-strong); }
+.k-vault input { min-height: var(--k-control); padding: 8px 12px; border: 1px solid var(--k-tint-3); border-radius: var(--k-radius);
+  background: var(--k-tint); color: var(--k-ink); font: inherit; }
+.k-vault .k-button { justify-self: start; }

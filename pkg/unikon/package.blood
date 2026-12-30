@@ -1,0 +1,10 @@
+/// UniKon apps in pure Blood: typed record feeds, moves, live updates and components over blood-web.
+Package {
+    name: "unikon"
+    src: "."
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "web" }
+    ]
+}

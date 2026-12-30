@@ -1,0 +1,92 @@
+/// What a screen asks for, and how each host is asked.
+namespace unikon
+
+@derive(Copy, Eq, Show, web.Wire)
+pub enum Op { Eq, Ne, Gt, Ge, Lt, Le }
+
+priv fn Op.word(o: Op) -> str {
+    match o { .Eq => "eq", .Ne => "ne", .Gt => "gt", .Ge => "ge", .Lt => "lt", .Le => "le" }
+}
+
+@derive(Eq, Show, web.Wire)
+pub enum Value { Text(str), Num(i64), Flag(bool) }
+
+/// A field that has to compare so with a value.
+@derive(Eq, Show, web.Wire)
+pub struct Test { pub field: str, pub op: Op, pub value: Value }
+
+/// Which records of a type a list shows.
+@derive(Eq, Show, web.Wire)
+pub struct Query {
+    /// The record type as the app declares it: `"Slot"`.
+    pub thing: str
+    /// The statuses that will do, in small letters: `["open", "in_progress"]`. None: every one.
+    pub places: Vec<str> = []
+    pub tests: Vec<Test> = []
+    /// The field that the list is sorted by. `""`: the record that moved last comes first.
+    pub by: str = ""
+    pub desc: bool = false
+    /// At most this many, 1 to 1,000.
+    pub limit: u64 = 200
+}
+
+/// The name of this query's request. Two lists that ask the same share it.
+priv fn query_key(q: Query) -> str {
+    let h = web.wire_hash(web.FNV_OFFSET, q.for_kit())
+    "unikon:${snake(q.thing)}:$h"
+}
+
+/// The address that answers this query. `after` is where the page before ended.
+priv fn query_url(q: Query, h: Host, after: str) -> str {
+    match h {
+        .Kit => "$PORT/list/${snake(q.thing)}?q=${web.percent_encode(q.for_kit())}",
+        // A machine filters by nothing yet, so `Feed.take` does.
+        .Metal { .. } => "${base(h)}/${web.percent_encode(q.thing)}?top=200&after=${web.percent_encode(after)}",
+        .Node { .. } => {
+            let url = "${base(h)}/${web.percent_encode(q.thing)}?$$top=${q.limit}"
+            let filter = q.for_node()
+            if filter != "" { url.push("&$$filter=${web.percent_encode(filter)}") }
+            url.push("&$$orderby=${web.percent_encode(if q.by == "" { "updated desc" } else if q.desc { "${q.by} desc" } else { q.by.clone() })}")
+            url
+        },
+    }
+}
+
+/// As the kit's `RecordsQuery`.
+priv fn Query.for_kit(q: Query) -> str {
+    let o = std.bytes.Bytes.new()
+    o.push_str("{\"limit\":${q.limit}")
+    if !q.places.is_empty() { o.push_str(",\"places\":${std.json.encode(q.places)}") }
+    if q.by != "" { o.push_str(",\"order\":{\"by\":${std.json.encode(q.by)},\"desc\":${q.desc}}") }
+    if !q.tests.is_empty() {
+        // The kit takes the comparisons of one field together.
+        let fields: Vec<str> = []
+        for t in q.tests { if !fields.contains(t.field) { fields.push(t.field.clone()) } }
+        let where: Vec<str> = []
+        for f in fields {
+            let ops = ["\"${t.op.word()}\":${literal(t.value, false)}" for t in q.tests if t.field == f]
+            where.push("${std.json.encode(f)}:{${std.text.join(ops, ",")}}")
+        }
+        o.push_str(",\"where\":{${std.text.join(where, ",")}}")
+    }
+    o.push_byte('}')
+    std.text.from_utf8_lossy(o.view_of())
+}
+
+/// As a node's `$filter`.
+priv fn Query.for_node(q: Query) -> str {
+    let all = ["${t.field} ${t.op.word()} ${literal(t.value, true)}" for t in q.tests]
+    if !q.places.is_empty() {
+        let any = ["status eq ${literal(.Text(pascal(p)), true)}" for p in q.places]
+        all.push("(${std.text.join(any, " or ")})")
+    }
+    std.text.join(all, " and ")
+}
+
+priv fn literal(v: Value, node: bool) -> str {
+    match v {
+        .Text(s) => if node { "'${s.replace("'", "''")}'" } else { std.json.encode(s) },
+        .Num(n) => "$n",
+        .Flag(b) => "$b",
+    }
+}

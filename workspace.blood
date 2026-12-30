@@ -10,6 +10,7 @@ Workspace {
         "pkg/web/http",
         "pkg/web/dev",
         "pkg/web_build",
+        "pkg/unikon",
         "examples/counter",
         "examples/todo",
         "examples/crud",

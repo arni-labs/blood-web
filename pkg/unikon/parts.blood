@@ -1,0 +1,94 @@
+/// The few pieces that every UniKon page has: what a list shows without rows, a refusal, signing in, and asking for a
+/// key. They draw plain elements with a `k-` class each, which `tokens.css` or the app's own look dresses.
+namespace unikon
+
+/// What a list says when it has no rows to show: that they are coming, why they aren't, or `empty`. With rows it is
+/// nothing at all.
+pub fn list_state<T, M>(mut v: web.View<M>, f: Feed<T>, empty: str) {
+    match f.stage {
+        .Failed(why) => line(mut v, "k-refusal", "alert", why),
+        _ if !f.rows.is_empty() => (),
+        .Waiting => line(mut v, "k-quiet", "status", "One moment…"),
+        .Ready => line(mut v, "k-quiet", "", empty),
+    }
+}
+
+priv fn line<M>(mut v: web.View<M>, class: str, role: str, text: str) {
+    v.p(class: class, role: role) { v => v.text(text) }
+}
+
+/// Why a move was refused, next to the control that tried it. Nothing when it went through.
+pub fn refusal<M>(mut v: web.View<M>, a: Answer) {
+    if a.ok { return }
+    v.p(class: "k-refusal", role: "alert") { v =>
+        v.text(a.why)
+        if a.would_pass != "" { v.span(class: "k-quiet") { v => v.text(" ${a.would_pass}") } }
+    }
+}
+
+/// A link to the host's sign-in for someone who is nobody yet. Nothing where the host has signed them in already.
+pub fn sign_in<M>(mut v: web.View<M>, h: Host, who: Person, label: str = "Sign in") {
+    let to = h.sign_in_url()
+    if who.id != "" || to == "" { return }
+    v.link(to, class: "k-button") { v => v.text(label) }
+}
+
+/// Where an app sends its person to give it a key. An app's page never asks for the key itself.
+pub fn vault_link<M>(mut v: web.View<M>, h: Host, label: str) {
+    let to = h.vault_url()
+    if to == "" { return }
+    v.link(to, class: "k-button") { v =>
+        v.attr("target", "_top")
+        v.text(label)
+    }
+}
+
+/// One key that an app asks its person for.
+pub struct VaultAsk {
+    /// The app's name, as the person knows it.
+    pub app: str
+    /// What the key is, in their words: `"OpenRouter key"`.
+    pub label: str
+    /// What the app will do with it.
+    pub purpose: str
+    /// The only servers that it is sent to.
+    pub reaches: Vec<str>
+    /// Where the form posts, on the host's own origin.
+    pub action: str
+    /// What goes along unseen, such as the host's form token.
+    pub hidden: Vec<(str, str)> = []
+}
+
+/// The form for a key, for the HOST's own pages only (an app uses `vault_link`).
+/// It is plain HTML that the browser posts by itself. No handler listens to it, so what is typed is never in State, in
+/// WASM or in a script, and it can only be written: nothing here can show a key again. Draw it on a page without
+/// islands or scripts.
+pub fn vault_form<M>(mut v: web.View<M>, ask: VaultAsk) {
+    v.el("form", class: "k-vault") { v =>
+        v.attr("method", "post")
+        v.attr("action", ask.action)
+        for i in 0..ask.hidden.len() { hidden_field(mut v, ask.hidden[i].0, ask.hidden[i].1) }
+        v.h2 { v => v.text("${ask.app} asks for your ${ask.label}") }
+        v.p { v => v.text(ask.purpose) }
+        v.p(class: "k-quiet") { v => v.text("It is sent only to ${std.text.join(ask.reaches, ", ")}. Nobody can read it here again, and you can take it away at any time.") }
+        v.label { v =>
+            v.text(ask.label)
+            v.el("input") { v =>
+                v.attr("type", "password")
+                v.attr("name", "value")
+                v.attr("autocomplete", "off")
+                v.attr("spellcheck", "false")
+                v.attr("required", "")
+            }
+        }
+        v.submit("Allow and save", class: "k-button")
+    }
+}
+
+priv fn hidden_field<M>(mut v: web.View<M>, name: str, value: str) {
+    v.el("input") { v =>
+        v.attr("type", "hidden")
+        v.attr("name", name)
+        v.attr("value", value)
+    }
+}

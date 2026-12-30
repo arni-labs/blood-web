@@ -1,0 +1,183 @@
+/// A small app on every host, driven as its person would: `web.Probe` presses what they see and answers as the host
+/// does, with answers copied from the live hosts.
+namespace unikon
+
+@derive(Eq, Show, std.Json, web.Wire)
+priv struct Slot { starts: i64, label: str = "", minutes: i64 = 30 }
+
+@derive(Eq, Show, web.Wire)
+priv struct State { host: Host, slots: Feed<Slot>, me: Person, answer: Answer, live: bool, may: Vec<bool> }
+
+@derive(Eq, Show, Default, web.Wire)
+priv struct Props { host: Host = .Kit }
+
+priv enum Msg {
+    Slots(Result<web.Reply, web.FetchErr>)
+    Heard(Heard)
+    Me(Person)
+    Take(str)
+    Taken(Answer)
+    May(Vec<bool>)
+}
+
+@derive(std.Json)
+priv struct Booking { guest_name: str }
+
+@derive(std.Json)
+priv struct NoInput {}
+
+priv fn slots(h: Host) -> web.Part<State, Msg, Props> {
+    web.Part.from<State, Msg, Props>("slots", init, draw, on).with(Props { host: h.clone() }).on_mount { s, _env, c =>
+        s.slots.read(s.host, mut c)
+        s.host.ask_me(mut c)
+    }
+}
+
+priv fn init(move p: Props) -> State {
+    State {
+        host: move p.host,
+        slots: Feed.of(Query { thing: "Slot", places: ["open"], tests: [Test { field: "starts", op: .Gt, value: .Num(100) }], by: "starts" }),
+        me: Person {}, answer: Answer { ok: true }, live: false, may: [],
+    }
+}
+
+priv fn draw(s: State, mut v: web.View<Msg>) {
+    s.slots.on(mut v) { move r => .Slots(move r) }
+    live(mut v, s.host) { move h => .Heard(move h) }
+    on_me(mut v) { move m => .Me(move m) }
+    on_answer(mut v, "take") { move a => .Taken(move a) }
+    on_allowed(mut v, "may") { move a => .May(move a) }
+    sign_in(mut v, s.host, s.me)
+    list_state(mut v, s.slots, "No times.")
+    refusal(mut v, s.answer)
+    v.each(s.slots.rows, { r => r.id.clone() }) { r, v =>
+        v.button("take", "${r.fields.label} at ${r.fields.starts}", .Take(r.id.clone()))
+    }
+}
+
+priv fn on(mut s: State, move m: Msg, mut c: web.Cmds<Msg>) {
+    match move m {
+        .Slots(r) => s.slots.take(s.host, mut c, move r),
+        .Heard(h) => { s.live = !(h is .Lost); s.slots.hear(s.host, mut c, h) },
+        .Me(p) => s.me = move p,
+        .Take(id) => {
+            s.host.act(mut c, "take", "Slot", id, "book", Booking { guest_name: "Ann" })
+            s.host.authorize(mut c, "may", [ask("Slot", id, "book", Booking { guest_name: "Ann" })])
+        },
+        .Taken(a) => s.answer = move a,
+        .May(a) => s.may = move a,
+    }
+}
+
+priv fn metal() -> Host { .Metal { app: "bookings" } }
+
+test "inside UniKon a list comes from the kit, in its order and with the moves the person may make" {
+    let p = web.Probe.open(slots(.Kit))?
+    let sent = p.take_sent()
+    let key = query_key(p.state.slots.query)
+    assert sent[0].url == "port:unikon/list/slot?q=${web.percent_encode("{\"limit\":200,\"places\":[\"open\"],\"order\":{\"by\":\"starts\",\"desc\":false},\"where\":{\"starts\":{\"gt\":100}}}")}"
+    assert sent[1].url == "port:unikon/me"
+    assert p.text() == "One moment…"
+    p.answer(key, 200, "{\"rows\":[{\"id\":\"s1\",\"place\":\"open\",\"fields\":{\"starts\":200,\"label\":\"Call\",\"new_field\":[1]},\"can\":[\"book\"],\"moved\":7}]}")
+    assert p.text() == "Call at 200"
+    assert p.state.slots.rows[0].can == ["book"]
+    assert p.state.slots.rows[0].moved == 7
+    assert p.press("Call at 200")
+    let sent = p.take_sent()
+    assert sent[0].url == "port:unikon/move/slot/s1/book"
+    assert std.text.from_utf8_lossy(sent[0].body) == "{\"guest_name\":\"Ann\"}"
+    assert sent[1].url == "port:unikon/authorize"
+    assert std.text.from_utf8_lossy(sent[1].body) == "{\"app\":\"\",\"moves\":[{\"set\":\"Slot\",\"id\":\"s1\",\"action\":\"book\",\"input\":{\"guest_name\":\"Ann\"}}]}"
+    p.answer("may", 200, "{\"moves\":[{\"ok\":true}]}")
+    assert p.state.may == [true]
+}
+
+test "a machine gives pages of every record, and the feed filters and sorts them" {
+    let p = web.Probe.open(slots(metal()))?
+    let key = query_key(p.state.slots.query)
+    assert p.take_sent()[0].url == "/automatons/bookings/Slot?top=200&after="
+    p.answer(key, 200, "{\"ok\":true,\"rows\":[{\"id\":\"b\",\"status\":\"Open\",\"row\":{\"starts\":300,\"label\":\"B\"},\"updated\":9},{\"id\":\"x\",\"status\":\"Booked\",\"row\":{\"starts\":300},\"updated\":9}],\"next\":\"k 2\"}")
+    assert p.take_sent()[0].url == "/automatons/bookings/Slot?top=200&after=k%202"
+    assert p.text() == "Sign inOne moment…"
+    p.answer(key, 200, "{\"ok\":true,\"rows\":[{\"id\":\"old\",\"status\":\"Open\",\"row\":{\"starts\":50},\"updated\":1},{\"id\":\"a\",\"status\":\"Open\",\"row\":{\"starts\":200,\"label\":\"A\"},\"updated\":1}],\"next\":null}")
+    assert p.text() == "Sign inA at 200B at 300"
+    p.answer("unikon:me", 200, "{\"ok\":true,\"me\":{\"person\":\"p1\",\"roles\":[\"owner\"]}}")
+    assert p.text() == "A at 200B at 300"
+    assert p.state.me.is("owner")
+}
+
+test "a node filters and sorts by itself" {
+    let p = web.Probe.open(slots(.Node { app: "bookings" }))?
+    let sent = p.take_sent()
+    assert sent.len() == 1
+    assert sent[0].url == "/automatons/bookings/Slot?$$top=200&$$filter=${web.percent_encode("starts gt 100 and (status eq 'Open')")}&$$orderby=starts"
+    p.answer(query_key(p.state.slots.query), 200, "{\"rows\":[{\"id\":\"a\",\"position\":3,\"fields\":{\"status\":\"Open\",\"starts\":200,\"label\":\"A\",\"updated\":5}}],\"next\":null,\"count\":1}")
+    assert p.text() == "A at 200"
+    assert p.state.slots.rows[0].moved == 5
+}
+
+priv fn moved(thing: str) -> web.net.EventEv {
+    .Event { id: "1", name: "moves", data: "{\"moves\":[{\"record\":\"$thing\",\"id\":\"a\",\"seq\":4,\"move\":\"book\"}],\"next\":4}" }
+}
+
+test "a live event reads its own list again, once, however many come while it is read" {
+    let p = web.Probe.open(slots(metal()))?
+    let key = query_key(p.state.slots.query)
+    p.answer(key, 200, "{\"rows\":[],\"next\":null}")
+    let _ = p.take_sent()
+    p.event("unikon:live", moved("Booking"))
+    assert p.take_sent().is_empty()
+    p.event("unikon:live", moved("Slot"))
+    p.event("unikon:live", moved("Slot"))
+    p.event("unikon:live", moved("Slot"))
+    assert p.take_sent().len() == 1
+    p.answer(key, 200, "{\"rows\":[],\"next\":null}")
+    assert p.take_sent().len() == 1
+    p.answer(key, 200, "{\"rows\":[],\"next\":null}")
+    assert p.take_sent().is_empty()
+    // What moved while the stream was broken is not told of, so the list is read when it stands again.
+    p.event("unikon:live", .Retrying(1))
+    assert !p.state.live && p.take_sent().is_empty()
+    p.event("unikon:live", .Open)
+    assert p.state.live && p.take_sent().len() == 1
+}
+
+test "a refusal is told in the host's words, and a broken answer never empties the screen" {
+    let p = web.Probe.open(slots(metal()))?
+    let key = query_key(p.state.slots.query)
+    p.answer(key, 200, "{\"rows\":[{\"id\":\"a\",\"status\":\"Open\",\"row\":{\"starts\":200,\"label\":\"A\"}}],\"next\":null}")
+    p.answer("take", 422, "{\"ok\":false,\"code\":\"refused\",\"reason\":\"That time was just taken. Please pick another.\",\"would_pass\":null}")
+    assert p.text() == "Sign inThat time was just taken. Please pick another.A at 200"
+    p.answer("take", 0, "")
+    assert p.state.answer.why == "There is no connection."
+    p.answer("take", 200, "{\"ok\":true,\"id\":\"a\",\"status\":\"Booked\"}")
+    assert p.state.answer == Answer { ok: true, id: "a" }
+    p.event("unikon:live", .Open)
+    p.answer(key, 502, "<html>")
+    assert p.state.slots.stage == Stage.Failed("That didn't go through.")
+    assert p.text().contains("A at 200")
+}
+
+test "making a record: the browser names it on a machine, and the host elsewhere" {
+    let c = web.Cmds.new<Msg>()
+    for h in [Host.Kit, metal(), Host.Node { app: "bookings" }] { h.add(mut c, "k", "Slot", "open_slot", NoInput {}) }
+    assert [h.url.clone() for h in c.host] == ["port:unikon/add/slot/open_slot", "/automatons/bookings/Slot/bw:uuid/open_slot", "/automatons/bookings/tdata/Slot/App.open_slot"]
+    for h in c.host { assert h.method == "POST" && h.headers == [("Idempotency-Key", "bw:uuid")] }
+}
+
+test "names and values keep their meaning in an address, a filter and a status" {
+    assert snake("LabDispatch") == "lab_dispatch" && snake("lab_dispatch") == "lab_dispatch" && snake("Slot2Day") == "slot2_day"
+    assert pascal("in_progress") == "InProgress"
+    assert web.percent_encode("a/b?c&d='é'") == "a%2Fb%3Fc%26d%3D%27%C3%A9%27"
+    let q = Query { thing: "Slot", tests: [Test { field: "label", op: .Eq, value: .Text("it's") }] }
+    assert query_url(q, .Node { app: "a" }, "").contains(web.percent_encode("label eq 'it''s'"))
+}
+
+test "the key form is plain HTML that nothing listens to, and can only be written" {
+    let ask = VaultAsk { app: "Trips", label: "Maps key", purpose: "It finds places.", reaches: ["maps.example"], action: "/apps/trips/vault", hidden: [("csrf", "t\"1")] }
+    let html = web.render_html { v => vault_form(mut v, ask) }
+    assert html.contains("<form class=\"k-vault\" method=\"post\" action=\"/apps/trips/vault\">")
+    assert html.contains("name=\"csrf\" value=\"t&quot;1\"")
+    assert html.contains("type=\"password\" name=\"value\" autocomplete=\"off\"")
+    assert !html.contains("data-bw-")
+}

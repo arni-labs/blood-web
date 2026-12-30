@@ -1,0 +1,84 @@
+/// Reads every host's records into one shape. This is the only place that knows how each writes them:
+///
+///   Kit    {"id","place","title","fields","can","moved"}
+///   Metal  {"id","status","row","updated"}
+///   Node   {"id","position","fields":{"status",..,"updated"}}
+namespace unikon
+
+/// A record as a page draws it. `fields` is the page's own struct with `@derive(std.Json, web.Wire)`: give each field a
+/// default, because a caller may not be allowed to read all of them.
+@derive(Eq, Show, web.Wire)
+pub struct Row<T> {
+    pub id: str
+    /// Its status in small letters: `"open"`, `"in_progress"`.
+    pub place: str
+    /// When it moved last, in milliseconds. 0 if the host did not say.
+    pub moved: i64
+    /// The moves the person may make on it now. Only UniKon says so, after a moment: elsewhere it is empty.
+    pub can: Vec<str>
+    pub fields: T
+}
+
+priv struct Page<T> { rows: Vec<Sorted<T>>, next: str }
+
+/// What a row is sorted by: a number, or a text.
+@derive(Eq, Show, web.Wire)
+priv struct SortKey { num: i64, text: str }
+
+priv fn key_order(a: SortKey, b: SortKey) -> Ordering {
+    match a.num.cmp(b.num) { .Equal => a.text.cmp(b.text), o => o }
+}
+
+/// The rows of `body` that `q` asks for.
+priv fn read_page<T: std.Json>(body: str, q: Query) -> Page<T> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(body))
+    let rows: Vec<Sorted<T>> = []
+    let list = root.field("rows")?
+    while list.next_elem()? is .Some(r) {
+        let (row, wanted) = read_row<T>(r, q)?
+        if wanted { rows.push(move row) }
+    }
+    Page { rows: move rows, next: root.opt_str("next")? ?? "" }
+}
+
+priv fn read_row<T: std.Json>(r: std.json.Cursor, q: Query) -> (Sorted<T>, bool) fails { std.json.Bad } {
+    let fields = r.opt_field("fields")? ?? r.field("row")?
+    let status = r.opt_str("place")? ?? r.opt_str("status")? ?? fields.opt_str("status")? ?? ""
+    let place = snake(status)
+    let can = if r.opt_field("can")? is .Some(c) { c.decode<Vec<str>>()? } else { [] }
+    let moved = r.opt_i64("moved")? ?? r.opt_i64("updated")? ?? fields.opt_i64("updated")? ?? 0
+    let wanted = (q.places.is_empty() || q.places.contains(place)) && passes(fields, q.tests)?
+    let key = if q.by == "" {
+        SortKey { num: moved, text: "" }
+    } else if fields.opt_field(q.by)? is .Some(c) {
+        if c.kind()? is .Str { SortKey { num: 0, text: c.as_str()? } } else { SortKey { num: c.as_i64()?, text: "" } }
+    } else {
+        SortKey { num: 0, text: "" }
+    }
+    (Sorted { key, row: Row { id: r.field("id")?.as_str()?, place, moved, can, fields: fields.decode<T>()? } }, wanted)
+}
+
+priv fn passes(fields: std.json.Cursor, tests: Vec<Test>) -> bool fails { std.json.Bad } {
+    for t in tests {
+        let held = fields.opt_field(t.field)?
+        let ok = match (held, t.value) {
+            (.None, _) => t.op is .Ne,
+            (.Some(c), .Text(want)) => holds(t.op, c.as_str()?.cmp(want)),
+            (.Some(c), .Num(want)) => holds(t.op, c.as_i64()?.cmp(want)),
+            (.Some(c), .Flag(want)) => (c.as_bool()? == want) == (t.op is .Eq),
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn holds(op: Op, o: Ordering) -> bool {
+    match op {
+        .Eq => o is .Equal,
+        .Ne => !(o is .Equal),
+        .Gt => o is .Greater,
+        .Ge => !(o is .Less),
+        .Lt => o is .Less,
+        .Le => !(o is .Greater),
+    }
+}

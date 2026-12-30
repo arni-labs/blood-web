@@ -1,0 +1,139 @@
+/// Where a page's records are, and how a request to each place is written.
+///
+/// A page says `host.act(..)` or `feed.read(host, ..)` and never which server answers. What differs between the
+/// three hosts is in this file and in `rows.blood`, and nowhere else.
+namespace unikon
+
+@derive(Eq, Show, web.Wire)
+pub enum Host {
+    /// Inside UniKon. The page may reach no server, so its kit answers (`js/blood-unikon.js`).
+    Kit
+    /// A machine that runs Blood without an operating system, which serves the page and the records from one origin.
+    Metal { app: str }
+    /// A `temper-blood` node, on the page's own origin.
+    Node { app: str }
+}
+
+impl Default for Host {
+    fn default() -> Self { .Kit }
+}
+
+priv const PORT: str = "port:unikon"
+
+priv fn base(h: Host) -> str {
+    match h {
+        .Kit => PORT.clone(),
+        .Metal { app } | .Node { app } => "/automatons/${web.percent_encode(app)}",
+    }
+}
+
+/// Makes the move `name` on the record `id` of the type `thing` (`"Slot"`). Its answer comes to `on_answer(key)`.
+/// A move is made once however often the browser sends the request.
+pub fn Host.act<I: std.Json, M>(h: Host, mut c: web.Cmds<M>, key: str, thing: str, id: str, name: str, input: I) {
+    let at = match h {
+        .Kit => "$PORT/move/${snake(thing)}/${web.percent_encode(id)}/${web.percent_encode(name)}",
+        .Metal { .. } | .Node { .. } => "${base(h)}/${web.percent_encode(thing)}/${web.percent_encode(id)}/${web.percent_encode(name)}",
+    }
+    send_move(mut c, key, at, std.json.encode(input))
+}
+
+/// Makes a record of the type `thing` by its move `make` (`"open_slot"`).
+pub fn Host.add<I: std.Json, M>(h: Host, mut c: web.Cmds<M>, key: str, thing: str, make: str, input: I) {
+    let at = match h {
+        .Kit => "$PORT/add/${snake(thing)}/${web.percent_encode(make)}",
+        // The browser names the record: one UUID is the record's id and the move's key.
+        .Metal { .. } => "${base(h)}/${web.percent_encode(thing)}/bw:uuid/${web.percent_encode(make)}",
+        .Node { .. } => "${base(h)}/tdata/${web.percent_encode(thing)}/App.${web.percent_encode(make)}",
+    }
+    send_move(mut c, key, at, std.json.encode(input))
+}
+
+priv fn send_move<M>(mut c: web.Cmds<M>, key: str, at: str, input: str) {
+    c.fetch(key, at, .{ method: .Post, body: .Json(input.clone()), headers: [("Idempotency-Key", "bw:uuid")] })
+}
+
+/// Asks who is looking. Its answer comes to `on_me`. A `Node` has no such request, so there nobody is asked.
+pub fn Host.ask_me<M>(h: Host, mut c: web.Cmds<M>) {
+    match h {
+        .Kit => c.fetch(ME, "$PORT/me"),
+        .Metal { .. } => c.fetch(ME, base(h)),
+        .Node { .. } => (),
+    }
+}
+
+/// One move to ask about before it is made: `unikon.ask("Slot", id, "book", Booking { .. })`.
+pub struct Ask { priv json: str }
+
+pub fn ask<I: std.Json>(thing: str, id: str, name: str, input: I) -> Ask {
+    let words = [std.json.encode(w) for w in [thing.clone(), id.clone(), name.clone()]]
+    Ask { json: "{\"set\":${words[0]},\"id\":${words[1]},\"action\":${words[2]},\"input\":${std.json.encode(input)}}" }
+}
+
+/// Asks whether each move would pass. Nothing is written. Its answer comes to `on_allowed(key)`.
+/// `Metal` has no such request and answers a refusal: show the control, and let the move's own answer decide.
+pub fn Host.authorize<M>(h: Host, mut c: web.Cmds<M>, key: str, asks: Vec<Ask>) {
+    let app = match h { .Kit => "", .Metal { app } | .Node { app } => app.clone() }
+    let at = if h is .Kit { "$PORT/authorize" } else { "/api/authorize" }
+    let moves = std.text.join([a.json.clone() for a in asks], ",")
+    c.fetch(key, at, .{ method: .Post, body: .Json("{\"app\":${std.json.encode(app)},\"moves\":[$moves]}") })
+}
+
+/// Puts the file chosen in the `<input type="file">` whose element id is `input_id` on the record `id` of `thing`.
+/// Inside UniKon the file goes into the app's storage and the answer's `file` goes into a record with a move.
+/// The bytes never enter WASM. `Metal` takes a file in three signed steps and is not supported here yet.
+pub fn Host.upload<M>(h: Host, mut c: web.Cmds<M>, key: str, thing: str, id: str, input_id: str) {
+    let (method, at): (web.Method, str) = match h {
+        .Kit => (.Post, "$PORT/upload"),
+        .Metal { .. } | .Node { .. } => (.Put, "${base(h)}/${web.percent_encode(thing)}('${web.percent_encode(id)}')/$$value"),
+    }
+    c.fetch(key, at, .{ method, body: .File(input_id.clone()), headers: [("Idempotency-Key", "bw:uuid")] })
+}
+
+/// The address of a record's file, for `<img src>` or a link. `held` is what the record's field holds: inside UniKon it
+/// is already an address, and elsewhere it only has to change when the file does.
+pub fn Host.file_url(h: Host, thing: str, id: str, held: str) -> str {
+    match h {
+        .Kit => held.clone(),
+        .Metal { .. } => "${base(h)}/${web.percent_encode(thing)}/${web.percent_encode(id)}/$$value?${web.percent_encode(held)}",
+        .Node { .. } => "${base(h)}/${web.percent_encode(thing)}('${web.percent_encode(id)}')/$$value?${web.percent_encode(held)}",
+    }
+}
+
+/// Where a person signs in, or `""` where the host already did.
+pub fn Host.sign_in_url(h: Host) -> str {
+    match h { .Metal { .. } => "/auth/login", .Kit | .Node { .. } => "" }
+}
+
+/// The host's own page for keys. An app's page never takes a key itself: see `vault_link`.
+pub fn Host.vault_url(h: Host) -> str {
+    match h {
+        .Kit => "https://unikon.dev/apps/connections",
+        .Metal { app } => "/apps/${web.percent_encode(app)}/vault",
+        .Node { .. } => "",
+    }
+}
+
+/// `"LabDispatch"` as UniKon's kit writes it: `"lab_dispatch"`. A name that is already so stays.
+pub fn snake(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len() + 4)
+    let low = false
+    for b in std.bytes.of_str(name) {
+        let big = b >= 'A' && b <= 'Z'
+        if big && low { out.push_byte('_') }
+        out.push_byte(if big { b + 32 } else { b })
+        low = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// `"in_progress"` as Temper writes a status: `"InProgress"`.
+priv fn pascal(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    let up = true
+    for b in std.bytes.of_str(name) {
+        if b == '_' { up = true; continue }
+        out.push_byte(if up && b >= 'a' && b <= 'z' { b - 32 } else { b })
+        up = false
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
