@@ -56,6 +56,7 @@ await buildOne("js/blood-boot.js", "js/blood-boot.min.js", true);
 await buildOne("js/blood-boot.js", "js/blood-solo.min.js");
 await buildOne("js/blood-browser.js", "js/blood-browser.min.js");
 await buildOne("pkg/unikon/kit-port.js", "pkg/unikon/kit-port.min.js");
+await buildOne("pkg/unikon/app-name.js", "pkg/unikon/app-name.min.js");
 
 if (all) {
   for (const name of ["worker", "canvas2d", "gpu", "audio", "worklet"]) {
