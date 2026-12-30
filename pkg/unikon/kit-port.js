@@ -44,7 +44,7 @@
     },
     move: ([thing, id, name], _, values) => move(thing, name, { id, values }),
     add: ([thing, name], _, values) => move(thing, name, { values }),
-    me: () => json({ me: { person: kit.me.id, name: kit.me.name, roles: [kit.me.role, ...(kit.me.holds ?? [])] } }),
+    me: () => json({ me: { person: kit.me.id, name: kit.me.name, roles: [kit.me.role, ...(kit.me.holds ?? [])], link: `https://${kit.app.id}.unikon.app` } }),
     authorize: (_, __, { moves }) => json({ moves: moves.map((m) => ({ ok: m.id ? kit.can(kit.record(m.set, m.id), m.action) : kit.can(m.set, "add") })) }),
     upload: async (_, __, file) => answer(await kit.upload(file)),
   };

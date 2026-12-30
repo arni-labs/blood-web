@@ -11,6 +11,7 @@ Workspace {
         "pkg/web/dev",
         "pkg/web_build",
         "pkg/unikon",
+        "pkg/unikon/page",
         "examples/counter",
         "examples/todo",
         "examples/crud",

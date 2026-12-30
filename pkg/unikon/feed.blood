@@ -22,28 +22,44 @@ pub struct Feed<T> {
     pub query: Query
     pub rows: Vec<Row<T>>
     pub stage: Stage
-    /// The rows of a read that has more pages to come, each with what it is sorted by.
-    priv coming: Vec<Sorted<T>>
-    priv reading: bool
-    /// Something moved while a read was on its way, so what it brings may be old already.
-    priv again: bool
+    priv read: Read
 }
 
+/// How far the read of a list is.
 @derive(Eq, Show, web.Wire)
-priv struct Sorted<T> { key: SortKey, row: Row<T> }
+priv struct Read {
+    going: bool = false
+    /// Something moved while a read was on its way, so what it brings may be old already.
+    again: bool = false
+    /// The rows of a read that has more pages to come.
+    coming: Vec<Raw> = []
+}
 
 pub fn Feed.of<T>(move query: Query) -> Feed<T> {
-    Feed { query, rows: [], stage: .Waiting, coming: [], reading: false, again: false }
+    Feed { query, rows: [], stage: .Waiting, read: Read {} }
 }
 
 /// Reads the list. While a read is on its way, one more follows it instead of a second beside it.
 pub fn Feed.read<T, M>(mut f: Feed<T>, h: Host, mut c: web.Cmds<M>) {
-    if f.reading { f.again = true; return }
-    f.reading = true
-    f.again = false
-    f.coming.clear()
+    if f.read.going { f.read.again = true; return }
+    f.read = Read { going: true }
     c.fetch(query_key(f.query), query_url(f.query, h, ""))
 }
+
+/// Whether there may be more than the list holds.
+pub fn Feed.more<T>(f: Feed<T>) -> bool { f.rows.len() >= f.query.limit && f.query.limit < MOST }
+
+/// Reads again with room for `by` more rows.
+pub fn Feed.grow<T, M>(mut f: Feed<T>, h: Host, mut c: web.Cmds<M>, by: u64) {
+    let to = f.query.limit + by
+    f.query.limit = if to > MOST { MOST } else { to }
+    // This is another query: what the one before still brings is not waited for.
+    f.read.going = false
+    f.read(h, mut c)
+}
+
+/// The most rows that a host gives one list.
+priv const MOST: u64 = 1000
 
 /// Mention this in `draw`: it hands on what the read brought.
 pub fn Feed.on<T, M>(f: Feed<T>, mut v: web.View<M>, send: (move Result<web.Reply, web.FetchErr>) -> M) {
@@ -52,35 +68,45 @@ pub fn Feed.on<T, M>(f: Feed<T>, mut v: web.View<M>, send: (move Result<web.Repl
 
 /// Takes what a read brought, and asks for the next page if there is one.
 pub fn Feed.take<T: std.Json + std.Storable, M>(mut f: Feed<T>, h: Host, mut c: web.Cmds<M>, move got: Result<web.Reply, web.FetchErr>) {
-    let page: Page<T> = match move got {
-        .Ok(r) => match try { read_page<T>(r.text(), f.query)? } {
-            .Ok(p) => move p,
-            .Err(_) => { f.stop("The answer could not be read."); return },
+    let again = f.read.again
+    match f.read.page(f.query, h, move got) {
+        .Next(after) => { c.fetch(query_key(f.query), query_url(f.query, h, after)); return },
+        .Failed(why) => { f.stage = .Failed(why); return },
+        .All(raw) => {
+            let rows: Result<Vec<Row<T>>, std.json.Bad> = try { [typed<T>(move r)? for r in move raw] }
+            match move rows {
+                .Ok(all) => { f.rows = move all; f.stage = .Ready },
+                .Err(_) => f.stage = .Failed(UNREADABLE.clone()),
+            }
         },
-        .Err(e) => { f.stop(why_of(e)); return },
     }
-    for r in move page.rows { f.coming.push(move r) }
-    if page.next != "" && h is .Metal { .. } {
-        c.fetch(query_key(f.query), query_url(f.query, h, page.next))
-        return
-    }
-    let all = std.mem.replace(mut f.coming, [])
-    if h is .Metal { .. } {
-        let down = f.query.desc || f.query.by == ""
-        all.sort_by() { a, b => if down { key_order(b.key, a.key) } else { key_order(a.key, b.key) } }
-    }
-    f.rows.clear()
-    for s in move all { if f.rows.len() < f.query.limit { f.rows.push(move s.row) } }
-    f.stage = .Ready
-    f.reading = false
-    if f.again { f.read(h, mut c) }
+    if again { f.read(h, mut c) }
 }
 
-priv fn Feed.stop<T>(mut f: Feed<T>, why: str) {
-    f.stage = .Failed(why.clone())
-    f.reading = false
-    f.again = false
-    f.coming.clear()
+priv const UNREADABLE: str = "The answer could not be read."
+
+priv enum Got { Next(str), Failed(str), All(Vec<Raw>) }
+
+/// Adds one answer. A read that is over, well or not, is forgotten.
+priv fn Read.page(mut r: Read, q: Query, h: Host, move got: Result<web.Reply, web.FetchErr>) -> Got {
+    let read = std.mem.replace(mut r, Read {})
+    let page: Page = match move got {
+        .Ok(reply) => match try { read_page(reply.text(), q)? } { .Ok(p) => move p, .Err(_) => return .Failed(UNREADABLE.clone()) },
+        .Err(e) => return .Failed(why_of(e)),
+    }
+    for x in move page.rows { read.coming.push(move x) }
+    let on_machine = h is .Metal { .. }
+    if page.next != "" && on_machine {
+        r = move read
+        return .Next(move page.next)
+    }
+    let all = move read.coming
+    if on_machine {
+        let down = q.desc || q.by == ""
+        all.sort_by() { a, b => if down { key_order(b.key, a.key) } else { key_order(a.key, b.key) } }
+    }
+    while all.len() > q.limit { let _ = all.pop() ?? break }
+    .All(move all)
 }
 
 /// Reads again if what was heard may have changed this list.
@@ -222,6 +248,8 @@ pub struct Person {
     pub name: str = ""
     /// `"owner"`, `"member"`, `"visitor"`, and the app's own roles that they hold.
     pub roles: Vec<str> = []
+    /// The address that opens this app for anyone else, where that isn't the page's own: a page inside UniKon is a frame.
+    pub link: str = ""
 }
 
 pub fn Person.is(p: Person, role: str) -> bool { p.roles.contains(role) }
@@ -235,7 +263,7 @@ priv fn person_of(body: str) -> Person {
     let read: Result<Person, std.json.Bad> = try {
         let me = std.json.Cursor.new(std.bytes.of_str(body)).field("me")?
         let id = me.opt_str("person")? ?? ""
-        Person { name: me.opt_str("name")? ?? id.clone(), id, roles: me.field("roles")?.decode<Vec<str>>()? }
+        Person { name: me.opt_str("name")? ?? id.clone(), id, link: me.opt_str("link")? ?? "", roles: me.field("roles")?.decode<Vec<str>>()? }
     }
     match move read { .Ok(x) => x, .Err(_) => Person {} }
 }

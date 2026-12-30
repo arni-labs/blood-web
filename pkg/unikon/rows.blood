@@ -19,7 +19,16 @@ pub struct Row<T> {
     pub fields: T
 }
 
-priv struct Page<T> { rows: Vec<Sorted<T>>, next: str }
+/// A row before the page's own struct is read from it, so that the code for all of this is there once for every list.
+@derive(Eq, Show, web.Wire)
+priv struct Raw { key: SortKey, id: str, place: str, moved: i64, can: Vec<str>, fields: str }
+
+fn typed<T: std.Json>(move r: Raw) -> Row<T> fails { std.json.Bad } {
+    let fields = std.json.decode<T>(r.fields)?
+    Row { id: move r.id, place: move r.place, moved: r.moved, can: move r.can, fields }
+}
+
+priv struct Page { rows: Vec<Raw>, next: str }
 
 /// What a row is sorted by: a number, or a text.
 @derive(Eq, Show, web.Wire)
@@ -30,18 +39,18 @@ priv fn key_order(a: SortKey, b: SortKey) -> Ordering {
 }
 
 /// The rows of `body` that `q` asks for.
-priv fn read_page<T: std.Json>(body: str, q: Query) -> Page<T> fails { std.json.Bad } {
+fn read_page(body: str, q: Query) -> Page fails { std.json.Bad } {
     let root = std.json.Cursor.new(std.bytes.of_str(body))
-    let rows: Vec<Sorted<T>> = []
+    let rows: Vec<Raw> = []
     let list = root.field("rows")?
     while list.next_elem()? is .Some(r) {
-        let (row, wanted) = read_row<T>(r, q)?
+        let (row, wanted) = read_row(r, q)?
         if wanted { rows.push(move row) }
     }
     Page { rows: move rows, next: root.opt_str("next")? ?? "" }
 }
 
-priv fn read_row<T: std.Json>(r: std.json.Cursor, q: Query) -> (Sorted<T>, bool) fails { std.json.Bad } {
+priv fn read_row(r: std.json.Cursor, q: Query) -> (Raw, bool) fails { std.json.Bad } {
     let fields = r.opt_field("fields")? ?? r.field("row")?
     let status = r.opt_str("place")? ?? r.opt_str("status")? ?? fields.opt_str("status")? ?? ""
     let place = snake(status)
@@ -55,7 +64,7 @@ priv fn read_row<T: std.Json>(r: std.json.Cursor, q: Query) -> (Sorted<T>, bool)
     } else {
         SortKey { num: 0, text: "" }
     }
-    (Sorted { key, row: Row { id: r.field("id")?.as_str()?, place, moved, can, fields: fields.decode<T>()? } }, wanted)
+    (Raw { key, id: r.field("id")?.as_str()?, place, moved, can, fields: std.text.from_utf8_lossy(fields.raw()?) }, wanted)
 }
 
 priv fn passes(fields: std.json.Cursor, tests: Vec<Test>) -> bool fails { std.json.Bad } {
