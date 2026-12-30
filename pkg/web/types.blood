@@ -329,6 +329,8 @@ pub enum Body {
     Bytes(Vec<u8>)
     Json(str)
     Form(Form)
+    /// The file chosen in the `<input type="file">` with this element id. Its bytes never enter WASM.
+    File(str)
 }
 
 @derive(Copy)

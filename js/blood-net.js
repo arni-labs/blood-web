@@ -1,6 +1,20 @@
 // blood-net.js — fetch, SSE (EventSource), timers, and client-side routing for blood-web v4.
 const te = new TextEncoder();
 
+// A `port:<name>/<path>` URL is answered by the page's host instead of the network:
+// `globalThis.__bwPorts[name] = { fetch(path, init) -> Promise<Response>, events?(path) -> EventTarget & { close() } }`.
+const PORT_RE = /^port:([\w-]+)(\/.*)$/;
+function portOf(url) {
+  const m = PORT_RE.exec(url);
+  if (!m) return null;
+  const port = globalThis.__bwPorts?.[m[1]];
+  if (!port) throw new Error(`blood-net: no host port "${m[1]}"`);
+  return { port, path: m[2] };
+}
+
+// `bw:uuid` in a URL or header value becomes one fresh UUID per request (WASM has no randomness of its own).
+const UUID_RE = /bw:uuid/g;
+
 export function createNet(host, emitTrace) {
   const fetches = new Map(); // `${kind}:${key}` -> Set<AbortController>
   const streams = new Map(); // key -> EventSource
@@ -116,16 +130,28 @@ export function createNet(host, emitTrace) {
     };
     const t0 = performance.now();
     const headers = {};
-    if (contentType) headers["Content-Type"] = contentType;
+    let uuid = "";
+    const fill = (s) => (s.includes("bw:uuid") ? s.replace(UUID_RE, (uuid ||= crypto.randomUUID())) : s);
+    url = fill(url);
     if (Array.isArray(extraHeaders)) {
-      for (const [k, v] of extraHeaders) headers[k] = v;
+      for (const [k, v] of extraHeaders) headers[k] = fill(v);
     }
+    // `Body.File(id)`: the bytes stay in the browser; the body carries only the `<input type="file">` element's id.
+    const isFile = contentType === "bw/file";
+    if (contentType && !isFile) headers["Content-Type"] = contentType;
     const init = { method, headers, signal: ac.signal, cache: "no-store" };
     if (bodyBytes && bodyBytes.byteLength > 0 && method !== "GET" && method !== "HEAD") {
       init.body = bodyBytes;
     }
     try {
-      const resp = await fetch(url, init);
+      if (isFile) {
+        const file = document.getElementById(new TextDecoder().decode(bodyBytes))?.files?.[0];
+        if (!file) throw new Error("blood-net: no file is chosen");
+        init.body = file;
+        if (file.type) headers["Content-Type"] = file.type;
+      }
+      const to = portOf(url);
+      const resp = await (to ? to.port.fetch(to.path, init) : fetch(url, init));
       const buf = new Uint8Array(await resp.arrayBuffer());
       const ms = Math.round(performance.now() - t0);
       release();
@@ -161,7 +187,8 @@ export function createNet(host, emitTrace) {
 
   function openSse(key, url, events, gen) {
     closeSse(key);
-    const es = new EventSource(url);
+    const to = portOf(url);
+    const es = to ? to.port.events(to.path) : new EventSource(url);
     let retries = 0;
     const onOpen = () => {
       if (!host.isCurrentGen(gen)) return;

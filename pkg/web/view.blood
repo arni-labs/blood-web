@@ -43,6 +43,7 @@ pub fn Cmds.fetch<M>(mut c: Cmds<M>, key: str, url: str, move o: FetchOptions = 
         .Bytes(b) => ("application/octet-stream", move b),
         .Json(s) => ("application/json", std.bytes.of_str(s)),
         .Form(f) => ("application/x-www-form-urlencoded", std.bytes.of_str(f.to_urlencoded())),
+        .File(id) => ("bw/file", std.bytes.of_str(id)),
     }
     c.host.push(HostCmd {
         kind: 1u8,
