@@ -675,3 +675,10 @@ test "direct SSR matches render_tree_html for add_class, attr overwrite, void ta
     render_tree_html(tv.core.tree, mut tb)
     assert direct == std.text.from_utf8_lossy(tb.view_of())
 }
+
+test "a form's values reach the server whole, whatever is in them" {
+    let f = Form.new()
+    f.add("a&b", "1=2&c=3 + 100% é")
+    assert f.to_urlencoded() == "a%26b=1%3D2%26c%3D3%20%2B%20100%25%20%C3%A9"
+    assert Form.from_urlencoded(f.to_urlencoded()) == f
+}

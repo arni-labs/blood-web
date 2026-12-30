@@ -188,6 +188,22 @@ pub fn hex_decode(s: str) -> Option<Vec<u8>> {
     .Some(out)
 }
 
+/// `s` as one part of a path, a query or a form: every byte but letters, digits and `-._~` as `%XX`.
+pub fn percent_encode(s: str) -> str {
+    let digits = std.bytes.of_str("0123456789ABCDEF")
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for b in std.bytes.of_str(s) {
+        if (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == '-' || b == '.' || b == '_' || b == '~' {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(digits[(b >> 4).to_u64()])
+            out.push_byte(digits[(b & 15).to_u64()])
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
 /// Decodes `%XX` escapes (and `+` to space when `plus_space` is true).
 pub fn percent_decode(s: str, plus_space: bool) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())

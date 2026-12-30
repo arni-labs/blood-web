@@ -289,9 +289,9 @@ pub fn Form.to_urlencoded(f: Form) -> str {
     let out = std.bytes.Bytes.new()
     for i in 0..f.items.len() {
         if i > 0u64 { out.push_byte('&') }
-        out.push_str(f.items[i].0)
+        out.push_str(percent_encode(f.items[i].0))
         out.push_byte('=')
-        out.push_str(f.items[i].1)
+        out.push_str(percent_encode(f.items[i].1))
     }
     std.text.from_utf8_lossy(out.view_of())
 }
