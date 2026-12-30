@@ -34,6 +34,14 @@ const OP_BIND_ATTRIB_INSTANCED = 29;
 const OP_DRAW_ARRAYS_INSTANCED = 30;
 const OP_CREATE_TEXTURE_3D_R8 = 31;
 const OP_BIND_TEXTURE_3D = 32;
+const OP_SET_DEPTH = 33;
+const OP_SET_CULL = 34;
+const OP_CREATE_INDEX_BUFFER = 35;
+const OP_DRAW_ELEMENTS = 36;
+const OP_DRAW_ELEMENTS_INSTANCED = 37;
+const OP_UNIFORM_MAT4V = 38;
+const OP_CREATE_DEPTH_FBO = 39;
+const OP_POLYGON_OFFSET = 40;
 
 const BLEND_NONE = 0;
 const BLEND_ALPHA = 1;
@@ -51,7 +59,7 @@ void main() {
 }`;
 
 const td = new TextDecoder("utf-8");
-const CONTEXT_OPTS = { antialias: false, depth: false, premultipliedAlpha: true };
+const CONTEXT_OPTS = { antialias: true, depth: true, premultipliedAlpha: true };
 const states = new WeakMap();
 
 function createGpuState(canvas, gl, onContextEvent) {
@@ -61,11 +69,13 @@ function createGpuState(canvas, gl, onContextEvent) {
     onContextEvent,
     programs: new Map(),
     buffers: new Map(),
+    indexBuffers: new Map(),
     textures: new Map(),
     textures3d: new Map(),
     fbos: new Map(),
     currentProgram: null,
     currentFbo: 0,
+    depthEnabled: false,
     emptyVAO: null,
   };
   resetObjects(st);
@@ -73,11 +83,13 @@ function createGpuState(canvas, gl, onContextEvent) {
     e.preventDefault();
     st.programs.clear();
     st.buffers.clear();
+    st.indexBuffers.clear();
     st.textures.clear();
     st.textures3d.clear();
     st.fbos.clear();
     st.currentProgram = null;
     st.currentFbo = 0;
+    st.depthEnabled = false;
     st.emptyVAO = null;
     st.onContextEvent?.(true);
   });
@@ -93,11 +105,13 @@ function createGpuState(canvas, gl, onContextEvent) {
 function resetObjects(st) {
   st.programs.clear();
   st.buffers.clear();
+  st.indexBuffers.clear();
   st.textures.clear();
   st.textures3d.clear();
   st.fbos.clear();
   st.currentProgram = null;
   st.currentFbo = 0;
+  st.depthEnabled = false;
   st.emptyVAO = st.gl ? st.gl.createVertexArray() : null;
 }
 
@@ -343,7 +357,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       gl.viewport(u(), u(), u(), u());
     } else if (op === OP_CLEAR) {
       gl.clearColor(f(), f(), f(), f());
-      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.clear(st.depthEnabled ? (gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT) : gl.COLOR_BUFFER_BIT);
     } else if (op === OP_SET_BLEND) {
       setBlend(gl, bytes[p++]);
     } else if (op === OP_UNIFORM_1F) {
@@ -428,6 +442,8 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       const id = u();
       const entry = st.buffers.get(id);
       if (entry) { gl.deleteBuffer(entry.buf); st.buffers.delete(id); }
+      const ientry = st.indexBuffers.get(id);
+      if (ientry) { gl.deleteBuffer(ientry.buf); st.indexBuffers.delete(id); }
     } else if (op === OP_DELETE_TEXTURE) {
       const id = u();
       const entry = st.textures.get(id);
@@ -444,6 +460,79 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       for (let k = 0; k < n; k++) vals[k] = f();
       const e = currentEntry(st);
       if (e) gl.uniform4fv(uniformLoc(e, name), vals);
+    } else if (op === OP_SET_DEPTH) {
+      const test = bytes[p++] === 1, write = bytes[p++] === 1, clr = bytes[p++] === 1;
+      st.depthEnabled = test;
+      if (test) { gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); } else { gl.disable(gl.DEPTH_TEST); }
+      gl.depthMask(write);
+      if (clr) gl.clear(gl.DEPTH_BUFFER_BIT);
+    } else if (op === OP_SET_CULL) {
+      const mode = bytes[p++];
+      if (mode === 0) { gl.disable(gl.CULL_FACE); }
+      else { gl.enable(gl.CULL_FACE); gl.cullFace(mode === 2 ? gl.FRONT : gl.BACK); }
+    } else if (op === OP_CREATE_INDEX_BUFFER) {
+      const id = u();
+      const dataBytes = blobRef();
+      const dynamic = bytes[p++] === 1;
+      const old = st.indexBuffers.get(id);
+      if (old) gl.deleteBuffer(old.buf);
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, dataBytes, dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+      st.indexBuffers.set(id, { buf, dynamic, size: dataBytes.byteLength });
+    } else if (op === OP_DRAW_ELEMENTS) {
+      const mode = MODES[bytes[p++]] ?? gl.TRIANGLES;
+      const idxId = u(), cnt = u(), isU32 = bytes[p++] === 1, off = u();
+      const ientry = st.indexBuffers.get(idxId);
+      if (ientry) {
+        gl.bindVertexArray(null);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ientry.buf);
+        gl.drawElements(mode, cnt, isU32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, off);
+      }
+    } else if (op === OP_DRAW_ELEMENTS_INSTANCED) {
+      const mode = MODES[bytes[p++]] ?? gl.TRIANGLES;
+      const idxId = u(), cnt = u(), isU32 = bytes[p++] === 1, off = u(), instances = u();
+      const ientry = st.indexBuffers.get(idxId);
+      if (ientry) {
+        gl.bindVertexArray(null);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ientry.buf);
+        gl.drawElementsInstanced(mode, cnt, isU32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, off, instances);
+      }
+    } else if (op === OP_UNIFORM_MAT4V) {
+      const name = strRef(), matCount = u();
+      const vals = new Float32Array(matCount * 16);
+      for (let k = 0; k < vals.length; k++) vals[k] = f();
+      const e = currentEntry(st);
+      if (e) gl.uniformMatrix4fv(uniformLoc(e, name), false, vals);
+    } else if (op === OP_CREATE_DEPTH_FBO) {
+      const fboId = u(), texId = u(), w = u(), h = u();
+      const oldTex = st.textures.get(texId);
+      if (oldTex) gl.deleteTexture(oldTex.tex);
+      const oldFbo = st.fbos.get(fboId);
+      if (oldFbo) gl.deleteFramebuffer(oldFbo.fbo);
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      st.textures.set(texId, { tex, w, h });
+      const fbo = gl.createFramebuffer();
+      const prev = st.currentFbo ? (st.fbos.get(st.currentFbo)?.fbo ?? null) : null;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+      gl.drawBuffers([gl.NONE]);
+      gl.readBuffer(gl.NONE);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        console.error("blood-gpu: depth framebuffer " + fboId + " incomplete");
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, prev);
+      st.fbos.set(fboId, { fbo, texId });
+    } else if (op === OP_POLYGON_OFFSET) {
+      const factor = f(), units = f();
+      if (factor === 0 && units === 0) { gl.disable(gl.POLYGON_OFFSET_FILL); }
+      else { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(factor, units); }
     } else {
       throw new Error("blood-gpu: unknown BWGL op " + op);
     }

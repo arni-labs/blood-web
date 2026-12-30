@@ -1,0 +1,310 @@
+/// Deterministic 3D world physics, swept capsule-vs-AABB collision (zero wall clipping),
+/// responsive character controller, and wall-aware third-person follow camera.
+namespace game3d
+
+@derive(Copy, Eq, Show, web.Wire)
+pub struct Aabb {
+    pub min: Vec3
+    pub max: Vec3
+    pub tag: u32 = 0u32
+}
+
+pub fn aabb(min: Vec3, max: Vec3, tag: u32 = 0u32) -> Aabb { Aabb { min, max, tag } }
+
+pub fn aabb_center_size(c: Vec3, size: Vec3, tag: u32 = 0u32) -> Aabb {
+    let half = size.scale(0.5f32)
+    Aabb { min: c.sub(half), max: c.add(half), tag }
+}
+
+pub fn Aabb.center(b: Aabb) -> Vec3 { b.min.add(b.max).scale(0.5f32) }
+pub fn Aabb.size(b: Aabb) -> Vec3 { b.max.sub(b.min) }
+
+/// Player inputs for one simulation tick (works identically from WASD, touch stick, or replay scripts).
+@derive(Copy, Eq, Show, web.Wire)
+pub struct InputState {
+    /// Camera-relative right/left in `[-1, 1]`.
+    pub move_x: f32 = 0.0f32
+    /// Camera-relative forward/back in `[-1, 1]` (`+1` = forward).
+    pub move_z: f32 = 0.0f32
+    pub jump: bool = false
+    pub sprint: bool = false
+    pub yaw_delta: f32 = 0.0f32
+    pub pitch_delta: f32 = 0.0f32
+}
+
+@derive(Copy, Eq, Show, web.Wire)
+pub struct PlayerBody {
+    /// Feet position in world space (metres).
+    pub pos: Vec3 = Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+    pub vel: Vec3 = Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+    pub radius: f32 = 0.42f32
+    pub height: f32 = 1.65f32
+    /// Facing yaw in radians (`0` faces `-Z`, `+PI/2` faces `-X`).
+    pub yaw: f32 = 0.0f32
+    pub grounded: bool = false
+    pub coyote_s: f32 = 0.0f32
+    pub jump_buf_s: f32 = 0.0f32
+    pub prev_jump: bool = false
+    /// Horizontal metres covered this tick (drives distance-matched locomotion so feet never skate).
+    pub step_dist: f32 = 0.0f32
+    pub speed: f32 = 0.0f32
+    pub lean: f32 = 0.0f32
+    pub jumps_made: u32 = 0u32
+    pub wall_hits: u32 = 0u32
+}
+
+@derive(Copy, Eq, Show, web.Wire)
+pub struct FollowCam {
+    pub yaw: f32 = 0.0f32
+    pub pitch: f32 = 0.34f32
+    pub dist: f32 = 7.4f32
+    pub cur_dist: f32 = 7.4f32
+    pub eye: Vec3 = Vec3 { x: 0.0f32, y: 3.4f32, z: 7.4f32 }
+    pub target: Vec3 = Vec3 { x: 0.0f32, y: 1.2f32, z: 0.0f32 }
+}
+
+@derive(Copy, Eq, Show, web.Wire)
+pub struct Pickup {
+    pub pos: Vec3
+    pub radius: f32 = 0.75f32
+    pub taken: bool = false
+    pub points: u32 = 10u32
+}
+
+/// Optional fault-injection flags used ONLY by the Planted-Bug Regression Gate (`qa.blood`).
+@derive(Copy, Eq, Show, web.Wire)
+pub struct FaultFlags {
+    pub disable_walls: bool = false
+    pub disable_floor: bool = false
+    pub freeze_move: bool = false
+    pub dead_jump: bool = false
+    pub disable_cam_clip: bool = false
+}
+
+@derive(Eq, Show, web.Wire)
+pub struct World {
+    pub seed: u32 = 7u32
+    pub tick: u32 = 0u32
+    pub elapsed: f32 = 0.0f32
+    pub score: u32 = 0u32
+    pub collected: u32 = 0u32
+    pub player: PlayerBody = PlayerBody {}
+    pub cam: FollowCam = FollowCam {}
+    pub colliders: Vec<Aabb> = []
+    pub pickups: Vec<Pickup> = []
+    pub faults: FaultFlags = FaultFlags {}
+}
+
+pub fn World.new(seed: u32) -> World {
+    World { seed, player: PlayerBody {}, cam: FollowCam {}, colliders: [], pickups: [], faults: FaultFlags {} }
+}
+
+/// Ray-vs-AABB slab intersection returning entry distance `t` in `[0, max_t]`, or `max_t` on miss.
+pub fn ray_aabb(origin: Vec3, dir: Vec3, max_t: f32, box_: Aabb) -> f32 {
+    let tmin: f32 = 0.0f32
+    let tmax: f32 = max_t
+
+    let ax_min = [box_.min.x, box_.min.y, box_.min.z]
+    let ax_max = [box_.max.x, box_.max.y, box_.max.z]
+    let orig = [origin.x, origin.y, origin.z]
+    let d = [dir.x, dir.y, dir.z]
+
+    for i in 0u64..3u64 {
+        if absf(d[i]) < 0.00001f32 {
+            if orig[i] < ax_min[i] || orig[i] > ax_max[i] { return max_t }
+        } else {
+            let inv = 1.0f32 / d[i]
+            let t1 = (ax_min[i] - orig[i]) * inv
+            let t2 = (ax_max[i] - orig[i]) * inv
+            let lo = minf(t1, t2)
+            let hi = maxf(t1, t2)
+            if lo > tmin { tmin = lo }
+            if hi < tmax { tmax = hi }
+            if tmax < tmin { return max_t }
+        }
+    }
+    if tmin >= 0.0f32 && tmin < max_t { tmin } else { max_t }
+}
+
+/// True if point `p` lies strictly inside `box_` (shrunk by `eps`).
+pub fn point_inside_aabb(p: Vec3, box_: Aabb, eps: f32) -> bool {
+    p.x > box_.min.x + eps && p.x < box_.max.x - eps
+        && p.y > box_.min.y + eps && p.y < box_.max.y - eps
+        && p.z > box_.min.z + eps && p.z < box_.max.z - eps
+}
+
+/// Advances physics, character controller, collisions, pickups, and wall-aware camera by fixed `dt`.
+pub fn World.step(mut w: World, inp: InputState, dt_in: f32) {
+    let dt = clampf(dt_in, 0.001f32, 0.05f32)
+    w.tick += 1u32
+    w.elapsed += dt
+
+    // 1. Update camera orbit angles first so movement is camera-relative.
+    w.cam.yaw += inp.yaw_delta
+    w.cam.pitch = clampf(w.cam.pitch + inp.pitch_delta, 0.08f32, 1.15f32)
+
+    // 2. Camera-relative horizontal wish vector.
+    let fwd = vec3(0.0f32 - std.f32.sin(w.cam.yaw), 0.0f32, 0.0f32 - std.f32.cos(w.cam.yaw))
+    let right = vec3(std.f32.cos(w.cam.yaw), 0.0f32, 0.0f32 - std.f32.sin(w.cam.yaw))
+    let wish = right.scale(inp.move_x).add(fwd.scale(inp.move_z))
+    let wish_mag = wish.flat_len()
+    let wish_dir = if wish_mag > 0.01f32 {
+        let clamped = minf(wish_mag, 1.0f32)
+        wish.scale(clamped / wish_mag)
+    } else {
+        Vec3.zero()
+    }
+
+    let max_speed: f32 = if inp.sprint { 9.2f32 } else { 6.2f32 }
+    let accel: f32 = if w.player.grounded { 14.0f32 } else { 6.5f32 }
+    let target_vx = if w.faults.freeze_move { 0.0f32 } else { wish_dir.x * max_speed }
+    let target_vz = if w.faults.freeze_move { 0.0f32 } else { wish_dir.z * max_speed }
+    let f = damp(accel, dt)
+    w.player.vel.x = lerpf(w.player.vel.x, target_vx, f)
+    w.player.vel.z = lerpf(w.player.vel.z, target_vz, f)
+
+    // 3. Smooth facing + lean into turns.
+    if wish_mag > 0.08f32 && !w.faults.freeze_move {
+        let target_yaw = std.f32.atan2(0.0f32 - wish_dir.x, 0.0f32 - wish_dir.z)
+        let turn = angle_diff(w.player.yaw, target_yaw)
+        let turn_step = turn * damp(13.0f32, dt)
+        w.player.yaw += turn_step
+        w.player.lean = lerpf(w.player.lean, clampf(turn * 0.25f32, -0.32f32, 0.32f32), damp(10.0f32, dt))
+    } else {
+        w.player.lean = lerpf(w.player.lean, 0.0f32, damp(10.0f32, dt))
+    }
+
+    // 4. Jump buffering + coyote time + gravity.
+    let jump_edge = inp.jump && !w.player.prev_jump
+    w.player.prev_jump = inp.jump
+    if jump_edge { w.player.jump_buf_s = 0.14f32 } else { w.player.jump_buf_s = maxf(0.0f32, w.player.jump_buf_s - dt) }
+    if w.player.grounded { w.player.coyote_s = 0.12f32 } else { w.player.coyote_s = maxf(0.0f32, w.player.coyote_s - dt) }
+
+    if !w.faults.dead_jump && w.player.jump_buf_s > 0.0f32 && w.player.coyote_s > 0.0f32 {
+        w.player.vel.y = 9.4f32
+        w.player.grounded = false
+        w.player.coyote_s = 0.0f32
+        w.player.jump_buf_s = 0.0f32
+        w.player.jumps_made += 1u32
+    }
+
+    // Gravity
+    w.player.vel.y -= 24.5f32 * dt
+    if w.player.vel.y < -28.0f32 { w.player.vel.y = -28.0f32 }
+
+    // 5. Integrate & resolve collisions against solid AABBs (sub-stepped horizontal + vertical).
+    let start_pos = w.player.pos
+    w.player.pos.x += w.player.vel.x * dt
+    w.player.pos.z += w.player.vel.z * dt
+    if !w.faults.disable_walls {
+        resolve_horizontal(mut w.player, w.colliders)
+    }
+
+    w.player.pos.y += w.player.vel.y * dt
+    w.player.grounded = false
+    if !w.faults.disable_floor {
+        resolve_vertical(mut w.player, w.colliders)
+    }
+
+    let dx = w.player.pos.x - start_pos.x
+    let dz = w.player.pos.z - start_pos.z
+    w.player.step_dist = std.f32.sqrt(dx * dx + dz * dz)
+    w.player.speed = w.player.step_dist / dt
+
+    // 6. Pickups collection.
+    let center = vec3(w.player.pos.x, w.player.pos.y + w.player.height * 0.5f32, w.player.pos.z)
+    for i in 0u64..w.pickups.len() {
+        if w.pickups[i].taken { continue }
+        let hit_r = w.player.radius + w.pickups[i].radius
+        if center.dist(w.pickups[i].pos) <= hit_r {
+            w.pickups[i].taken = true
+            w.score += w.pickups[i].points
+            w.collected += 1u32
+        }
+    }
+
+    // 7. Wall-aware third-person follow camera (snaps inward immediately on occlusion; eases outward smoothly).
+    let look_target = vec3(w.player.pos.x, w.player.pos.y + 1.35f32, w.player.pos.z)
+    w.cam.target = w.cam.target.lerp(look_target, damp(16.0f32, dt))
+    let cp = std.f32.cos(w.cam.pitch)
+    let sp = std.f32.sin(w.cam.pitch)
+    let offset_dir = vec3(std.f32.sin(w.cam.yaw) * cp, sp, std.f32.cos(w.cam.yaw) * cp).norm()
+    let desired_dist = w.cam.dist
+    if !w.faults.disable_cam_clip {
+        for i in 0u64..w.colliders.len() {
+            let hit = ray_aabb(w.cam.target, offset_dir, desired_dist, w.colliders[i])
+            if hit < desired_dist {
+                desired_dist = maxf(0.18f32, hit - 0.18f32)
+            }
+        }
+    }
+    if desired_dist < w.cam.cur_dist {
+        w.cam.cur_dist = desired_dist
+    } else {
+        w.cam.cur_dist = lerpf(w.cam.cur_dist, desired_dist, damp(7.0f32, dt))
+    }
+    w.cam.eye = w.cam.target.add(offset_dir.scale(w.cam.cur_dist))
+}
+
+priv fn resolve_horizontal(mut p: PlayerBody, cols: [Aabb]) {
+    let r = p.radius
+    let step_up: f32 = 0.35f32
+    for _pass in 0u32..2u32 {
+        for i in 0u64..cols.len() {
+            let b = cols[i]
+            // Ignore colliders wholly below feet (+ step_up) or above head.
+            if b.max.y <= p.pos.y + step_up || b.min.y >= p.pos.y + p.height - 0.05f32 { continue }
+            let cx = clampf(p.pos.x, b.min.x, b.max.x)
+            let cz = clampf(p.pos.z, b.min.z, b.max.z)
+            let dx = p.pos.x - cx
+            let dz = p.pos.z - cz
+            let d2 = dx * dx + dz * dz
+            if d2 < r * r {
+                p.wall_hits += 1u32
+                if d2 > 0.000001f32 {
+                    let d = std.f32.sqrt(d2)
+                    let push = r - d
+                    let nx = dx / d
+                    let nz = dz / d
+                    p.pos.x += nx * push
+                    p.pos.z += nz * push
+                    let vn = p.vel.x * nx + p.vel.z * nz
+                    if vn < 0.0f32 {
+                        p.vel.x -= nx * vn
+                        p.vel.z -= nz * vn
+                    }
+                } else {
+                    // Inside box XZ: push out along shallowest axis.
+                    let dl = absf(p.pos.x - b.min.x)
+                    let dr = absf(b.max.x - p.pos.x)
+                    let dn = absf(p.pos.z - b.min.z)
+                    let df = absf(b.max.z - p.pos.z)
+                    let m = minf(minf(dl, dr), minf(dn, df))
+                    if m == dl { p.pos.x = b.min.x - r; if p.vel.x > 0.0f32 { p.vel.x = 0.0f32 } }
+                    else if m == dr { p.pos.x = b.max.x + r; if p.vel.x < 0.0f32 { p.vel.x = 0.0f32 } }
+                    else if m == dn { p.pos.z = b.min.z - r; if p.vel.z > 0.0f32 { p.vel.z = 0.0f32 } }
+                    else { p.pos.z = b.max.z + r; if p.vel.z < 0.0f32 { p.vel.z = 0.0f32 } }
+                }
+            }
+        }
+    }
+}
+
+priv fn resolve_vertical(mut p: PlayerBody, cols: [Aabb]) {
+    let r = p.radius * 0.92f32
+    for i in 0u64..cols.len() {
+        let b = cols[i]
+        if p.pos.x + r <= b.min.x || p.pos.x - r >= b.max.x { continue }
+        if p.pos.z + r <= b.min.z || p.pos.z - r >= b.max.z { continue }
+        // Landing on top of collider (including small step-up).
+        if p.vel.y <= 0.0f32 && p.pos.y <= b.max.y + 0.02f32 && p.pos.y >= b.max.y - 0.55f32 {
+            p.pos.y = b.max.y
+            p.vel.y = 0.0f32
+            p.grounded = true
+        } else if p.vel.y > 0.0f32 && p.pos.y + p.height >= b.min.y && p.pos.y < b.min.y {
+            // Head bump against ceiling.
+            p.pos.y = b.min.y - p.height
+            p.vel.y = 0.0f32
+        }
+    }
+}

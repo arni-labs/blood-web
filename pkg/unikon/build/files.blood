@@ -1,7 +1,7 @@
 /// What the builder writes around the author's package. NAME is that package's name.
 namespace unikon_build
 
-priv const WORKSPACE: str = r#"Workspace { members: ["lib/web", "lib/web/slots", "lib/web_build", "lib/unikon", "lib/unikon/page", "ui", "wasm", "page"] }
+priv const WORKSPACE: str = r#"Workspace { members: ["lib/web", "lib/web/slots", "lib/web_build", "lib/game3d", "lib/unikon", "lib/unikon/page", "ui", "wasm", "page"] }
 "#
 
 /// No capability at all: this line is what keeps an author's source off this machine.
@@ -10,7 +10,7 @@ priv const UI_PACKAGE: str = r#"Package {
     src: "."
     caps: []
     test_caps: []
-    deps: [Dep { name: "web" }, Dep { name: "unikon" }]
+    deps: [Dep { name: "web" }, Dep { name: "game3d" }, Dep { name: "unikon" }]
 }
 "#
 
@@ -64,7 +64,7 @@ pub fn main() -> u8 {
             return 3
         }
         unikon_page.write(.{ title: "#.replace("NAME", name)
-    let end = r#"], browser: true, links: ["#
+    let end = r#"], browser: true, gpu: true, audio: true, links: ["#
     let draw = r#"] }) { host, at, v =>
             v.island(NAME.app().with(NAME.Props { host: host.clone() }), at)
         }

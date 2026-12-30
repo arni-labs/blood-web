@@ -1,0 +1,270 @@
+// UniKon Pure-Blood Game Engine Automaton (System 0 -> System 1 -> System 2).
+//
+// Enforces formal release invariants over the shared `game3d` engine on `anomalyco/blood-web`:
+// - Every gameplay/physics/visual defect is recorded as a deterministic `Finding` (`Suspected -> Reproduced -> Fixed`).
+// - An `EngineVersion` CANNOT promote from `Draft` -> `Gated` -> `Live` unless:
+//     1. The clean-world deterministic audit has 0 findings,
+//     2. The Planted-Bug Regression Gate catches ALL planted bugs (planted_caught >= planted_total && planted_total >= 5),
+//     3. Desktop Chrome & mobile Safari/touch runs pass with Bloodshot picture-health QA clean and 0 app JS / 0 Quint.
+@temper.automaton(
+    name: "unikon_game_engine",
+    summary: "Self-improving Pure-Blood 3D game engine automaton: tracks replay-proved findings, enforces the planted-bug gate, and promotes verified engine versions.",
+    roles: ["owner", "member", "agent"],
+)
+@temper.statement("permit role(owner) on automaton propose")
+@temper.statement("permit role(owner) on automaton deploy")
+@temper.statement("permit role(owner) on automaton give_grant")
+@temper.statement("permit role(owner) on automaton take_grant")
+@temper.statement("permit role(owner) on automaton read event_stream")
+@temper.statement("permit role(member) on automaton read event_stream")
+@temper.statement("permit role(owner) on EngineVersion read *")
+@temper.statement("permit role(owner) on EngineVersion moves [propose, pass_gate, promote, retire]")
+@temper.statement("permit role(agent) on EngineVersion read *")
+@temper.statement("permit role(agent) on EngineVersion moves [propose, pass_gate, promote]")
+@temper.statement("permit role(member) on EngineVersion read *")
+@temper.statement("permit role(owner) on Finding read *")
+@temper.statement("permit role(owner) on Finding moves [suspect, reproduce, fix]")
+@temper.statement("permit role(agent) on Finding read *")
+@temper.statement("permit role(agent) on Finding moves [suspect, reproduce, fix]")
+@temper.statement("permit role(member) on Finding read *")
+@temper.statement("permit role(owner) on BenchmarkRun read *")
+@temper.statement("permit role(owner) on BenchmarkRun moves [record]")
+@temper.statement("permit role(agent) on BenchmarkRun read *")
+@temper.statement("permit role(agent) on BenchmarkRun moves [record]")
+@temper.statement("permit role(member) on BenchmarkRun read *")
+
+pub enum VersionStatus {
+    Draft,
+    Gated,
+    Live,
+    Retired,
+}
+
+@derive(temper.Entity)
+pub struct EngineVersion {
+    pub status: VersionStatus,
+    pub tag: String,
+    pub commit_sha: String,
+    pub notes: String,
+    pub clean_passed: bool,
+    pub planted_caught: i64,
+    pub planted_total: i64,
+    pub wasm_gz_bytes: i64,
+    pub bloodshot_qa_passed: bool,
+    pub mobile_passed: bool,
+}
+
+@derive(temper.Transitions)
+impl EngineVersion {
+    @temper.says("Propose a new Pure-Blood game engine version.")
+    @temper.action
+    pub fn propose(tag: String, commit_sha: String, notes: String) -> EngineVersion {
+        if tag == "" || commit_sha == "" {
+            fail "tag and commit_sha are required"
+        }
+        EngineVersion {
+            status: VersionStatus.Draft,
+            tag: tag,
+            commit_sha: commit_sha,
+            notes: notes,
+            clean_passed: false,
+            planted_caught: 0,
+            planted_total: 0,
+            wasm_gz_bytes: 0,
+            bloodshot_qa_passed: false,
+            mobile_passed: false,
+        }
+    }
+
+    @temper.says("Record passing Planted-Bug Gate, Bloodshot QA, and mobile verification.")
+    @temper.action
+    pub fn pass_gate(
+        mut self,
+        clean_passed: bool,
+        planted_caught: i64,
+        planted_total: i64,
+        wasm_gz_bytes: i64,
+        bloodshot_qa_passed: bool,
+        mobile_passed: bool,
+    ) {
+        if self.status != VersionStatus.Draft {
+            fail "only a Draft version can pass the gate"
+        }
+        if !clean_passed || planted_total < 5 || planted_caught < planted_total {
+            fail "Planted-Bug Regression Gate failed: clean_passed and 5/5 planted bugs caught required"
+        }
+        if !bloodshot_qa_passed || !mobile_passed {
+            fail "Bloodshot picture-health QA and mobile verification must both pass"
+        }
+        if wasm_gz_bytes <= 0 || wasm_gz_bytes > 524288 {
+            fail "gzipped WASM size must be within (0, 512 KiB]"
+        }
+        self.clean_passed = clean_passed
+        self.planted_caught = planted_caught
+        self.planted_total = planted_total
+        self.wasm_gz_bytes = wasm_gz_bytes
+        self.bloodshot_qa_passed = bloodshot_qa_passed
+        self.mobile_passed = mobile_passed
+        self.status = VersionStatus.Gated
+    }
+
+    @temper.says("Promote a gated engine version to live for all UniKon & Kurio games.")
+    @temper.action
+    pub fn promote(mut self) {
+        if self.status != VersionStatus.Gated {
+            fail "only a Gated version can promote to Live"
+        }
+        if !self.clean_passed || self.planted_total < 5 || self.planted_caught < self.planted_total {
+            fail "gate invariant violated"
+        }
+        self.status = VersionStatus.Live
+    }
+
+    @temper.says("Retire a superseded engine version.")
+    @temper.action
+    pub fn retire(mut self) {
+        if self.status != VersionStatus.Live {
+            fail "only a Live version can retire"
+        }
+        self.status = VersionStatus.Retired
+    }
+
+    @temper.invariant("A Gated or Live engine version always passed the 5-bug Planted-Bug Regression Gate and Bloodshot QA.")
+    pub fn live_version_passed_gate(self) -> bool {
+        (self.status != VersionStatus.Gated && self.status != VersionStatus.Live)
+            || (self.clean_passed && self.planted_total >= 5 && self.planted_caught >= self.planted_total && self.bloodshot_qa_passed && self.mobile_passed && self.wasm_gz_bytes > 0 && self.wasm_gz_bytes <= 524288)
+    }
+
+    @temper.invariant("Every engine version has a tag and commit SHA.")
+    pub fn version_is_identified(self) -> bool {
+        self.tag != "" && self.commit_sha != ""
+    }
+}
+
+pub enum FindingStatus {
+    Suspected,
+    Reproduced,
+    Fixed,
+}
+
+@derive(temper.Entity)
+pub struct Finding {
+    pub status: FindingStatus,
+    pub kind: String,
+    pub game_app_id: String,
+    pub seed: i64,
+    pub tick: i64,
+    pub detail: String,
+    pub fixed_in_tag: String,
+}
+
+@derive(temper.Transitions)
+impl Finding {
+    @temper.says("Log a suspected engine or gameplay defect from a kid's game.")
+    @temper.action
+    pub fn suspect(kind: String, game_app_id: String, detail: String) -> Finding {
+        if kind == "" || detail == "" {
+            fail "kind and detail are required"
+        }
+        Finding {
+            status: FindingStatus.Suspected,
+            kind: kind,
+            game_app_id: game_app_id,
+            seed: 0,
+            tick: 0,
+            detail: detail,
+            fixed_in_tag: "",
+        }
+    }
+
+    @temper.says("Confirm deterministic reproduction with exact replay seed and tick.")
+    @temper.action
+    pub fn reproduce(mut self, seed: i64, tick: i64, detail: String) {
+        if self.status != FindingStatus.Suspected {
+            fail "only a Suspected finding can be reproduced"
+        }
+        if tick < 0 {
+            fail "tick must be non-negative"
+        }
+        self.seed = seed
+        self.tick = tick
+        if detail != "" {
+            self.detail = detail
+        }
+        self.status = FindingStatus.Reproduced
+    }
+
+    @temper.says("Mark a reproduced finding fixed in a gated engine version.")
+    @temper.action
+    pub fn fix(mut self, fixed_in_tag: String) {
+        if self.status != FindingStatus.Reproduced {
+            fail "only a Reproduced finding can be marked Fixed"
+        }
+        if fixed_in_tag == "" {
+            fail "fixed_in_tag is required"
+        }
+        self.fixed_in_tag = fixed_in_tag
+        self.status = FindingStatus.Fixed
+    }
+
+    @temper.invariant("A Fixed finding always names the engine version tag that fixed it.")
+    pub fn fixed_finding_names_version(self) -> bool {
+        self.status != FindingStatus.Fixed || self.fixed_in_tag != ""
+    }
+
+    @temper.invariant("A Reproduced or Fixed finding never has a negative replay tick.")
+    pub fn replay_tick_non_negative(self) -> bool {
+        self.tick >= 0
+    }
+}
+
+pub enum BenchStatus {
+    Recorded,
+}
+
+@derive(temper.Entity)
+pub struct BenchmarkRun {
+    pub status: BenchStatus,
+    pub engine_tag: String,
+    pub game_name: String,
+    pub wasm_gz_bytes: i64,
+    pub html_bytes: i64,
+    pub desktop_fps: i64,
+    pub mobile_fps: i64,
+    pub planted_caught: i64,
+    pub planted_total: i64,
+    pub bloodshot_qa_passed: bool,
+}
+
+@derive(temper.Transitions)
+impl BenchmarkRun {
+    @temper.says("Record an end-to-end live browser and Bloodshot QA benchmark run.")
+    @temper.action
+    pub fn record(
+        engine_tag: String,
+        game_name: String,
+        wasm_gz_bytes: i64,
+        html_bytes: i64,
+        desktop_fps: i64,
+        mobile_fps: i64,
+        planted_caught: i64,
+        planted_total: i64,
+        bloodshot_qa_passed: bool,
+    ) -> BenchmarkRun {
+        if engine_tag == "" || game_name == "" {
+            fail "engine_tag and game_name are required"
+        }
+        BenchmarkRun {
+            status: BenchStatus.Recorded,
+            engine_tag: engine_tag,
+            game_name: game_name,
+            wasm_gz_bytes: wasm_gz_bytes,
+            html_bytes: html_bytes,
+            desktop_fps: desktop_fps,
+            mobile_fps: mobile_fps,
+            planted_caught: planted_caught,
+            planted_total: planted_total,
+            bloodshot_qa_passed: bloodshot_qa_passed,
+        }
+    }
+}

@@ -1,0 +1,71 @@
+/// Runs the 5-bug Planted-Bug Regression Gate, verifies Pure-Blood binary `.glb` parsing,
+/// and builds the self-contained Pure-Blood `sunspire-3d.html` page (0% app JS, 0% Quint).
+namespace sunspire3d_build
+
+/// Synthesizes a valid minimal glTF 2.0 binary `.glb` triangle mesh to verify `game3d.parse_glb`.
+priv fn sample_glb_bytes() -> Vec<u8> {
+    let bin = std.bytes.Bytes.new()
+    // 3 positions (36 bytes) + 3 normals (36 bytes) + 3 u16 indices (6 bytes + 2 pad = 8 bytes) = 80 bytes
+    let pts: [f32; 9] = [0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32]
+    for i in 0u64..9u64 { game3d.push_f32_le(mut bin, pts[i]) }
+    let nrm: [f32; 9] = [0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32]
+    for i in 0u64..9u64 { game3d.push_f32_le(mut bin, nrm[i]) }
+    bin.push_u16_le(0u16); bin.push_u16_le(1u16); bin.push_u16_le(2u16); bin.push_u16_le(0u16)
+
+    let json = r#"{"asset":{"version":"2.0"},"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":36},{"buffer":0,"byteOffset":72,"byteLength":6}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}],"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.2,0.8,0.4,1.0],"roughnessFactor":0.5,"metallicFactor":0.1}}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"indices":2,"material":0}]}]}"#
+    let jb = std.bytes.Bytes.new()
+    jb.push_str(json)
+    while jb.len() % 4u64 != 0u64 { jb.push_byte(0x20u8) }
+
+    let total = 12u32 + 8u32 + jb.len().to_u32() + 8u32 + bin.len().to_u32()
+    let out = std.bytes.Bytes.with_capacity(total.to_u64())
+    out.push_u32_le(game3d.GLB_MAGIC)
+    out.push_u32_le(2u32)
+    out.push_u32_le(total)
+    out.push_u32_le(jb.len().to_u32())
+    out.push_u32_le(game3d.GLB_CHUNK_JSON)
+    out.push_bytes(jb.view_of())
+    out.push_u32_le(bin.len().to_u32())
+    out.push_u32_le(game3d.GLB_CHUNK_BIN)
+    out.push_bytes(bin.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        // 1. Run 5-bug Planted-Bug Regression Gate
+        let report = game3d.run_planted_bug_gate()
+        let _ = try { std.sys.Stdio.write_out("GATE_REPORT: ${std.json.encode(report)}\n")? }
+        if !report.clean_passed || report.planted_caught != report.planted_total {
+            std.sys.Stdio.eprintln("GATE FAILED: clean=${report.clean_passed} caught=${report.planted_caught}/${report.planted_total}")
+            return 1u8
+        }
+
+        // 2. Verify Pure-Blood binary `.glb` parser
+        let glb_res = game3d.parse_glb(sample_glb_bytes())
+        match move glb_res {
+            .Ok((meshes, sum)) => {
+                let _ = try { std.sys.Stdio.write_out("GLB_PARSE_OK: meshes=${sum.mesh_count} verts=${sum.vertex_count} tris=${sum.triangle_count} bytes=${meshes[0u64].verts.len()}\n")? }
+            },
+            .Err(err) => {
+                std.sys.Stdio.eprintln("GLB_PARSE_FAIL: $err")
+                return 2u8
+            },
+        }
+
+        // 3. Build self-contained Pure-Blood HTML page (0% app JS, 0% Three.js, 0% Quint)
+        let args = std.os.args()
+        if args.len() == 5u64 {
+            return unikon_page.write(.{
+                title: "Sunspire 3D — Pure-Blood Game Engine",
+                description: "100% Pure-Blood 3D platformer over anomalyco/blood-web (0% app JS, 0% Quint)",
+                css: ["examples/sunspire-3d/sunspire.css"],
+                gpu: true,
+                audio: true,
+            }) { _host, at, v =>
+                v.island(sunspire3d.app().with(sunspire3d.Props { seed: 7u32 }), at)
+            }
+        }
+        0u8
+    }
+}

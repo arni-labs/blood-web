@@ -110,8 +110,12 @@ export function createMotion(host) {
     if (!active) return;
     const dt = lastTs ? Math.min(0.064, Math.max(0.001, (ts - lastTs) / 1000)) : 0.016;
     lastTs = ts;
-    const buf = new ArrayBuffer(4);
-    new DataView(buf).setFloat32(0, dt, true);
+    const buf = new ArrayBuffer(16);
+    const dv = new DataView(buf);
+    dv.setFloat32(0, dt, true);
+    dv.setFloat32(4, typeof window !== "undefined" ? (window.innerWidth || 1280) : 1280, true);
+    dv.setFloat32(8, typeof window !== "undefined" ? (window.innerHeight || 720) : 720, true);
+    dv.setFloat32(12, typeof window !== "undefined" ? Math.min(2, window.devicePixelRatio || 1) : 1, true);
     const ran = host.sendFrame(new Uint8Array(buf));
     if (!ran) {
       active = false;

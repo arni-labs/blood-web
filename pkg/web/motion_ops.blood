@@ -216,6 +216,21 @@ pub fn emit_effects(
     }
 
     // 5. Imperative Cmds
+    emit_host_cmds(cmds, mut ops)
+
+    // 6. Layout measurement aims (read before paint)
+    for i in 0..aims.len() {
+        ops.measure_aim(aims[i])
+    }
+
+    // 7. Schedule rAF if any spring is moving
+    if store.any_moving() {
+        ops.need_frame(true)
+    }
+}
+
+/// Emits imperative host commands (fetch, abort, focus, navigate, and canvas2d/gpu/audio caps).
+pub fn emit_host_cmds(cmds: [HostCmd], mut ops: OpBuf) {
     for i in 0..cmds.len() {
         let c = cmds[i]
         if c.kind == 1u8 {
@@ -229,16 +244,6 @@ pub fn emit_effects(
         } else if c.kind == 5u8 {
             ops.cmd_cap(c.id.to_u8(), c.key, c.body)
         }
-    }
-
-    // 6. Layout measurement aims (read before paint)
-    for i in 0..aims.len() {
-        ops.measure_aim(aims[i])
-    }
-
-    // 7. Schedule rAF if any spring is moving
-    if store.any_moving() {
-        ops.need_frame(true)
     }
 }
 

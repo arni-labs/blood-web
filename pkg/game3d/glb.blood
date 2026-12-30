@@ -1,0 +1,261 @@
+/// Pure-Blood binary `.glb` (glTF 2.0) parser for models & rigged characters exported by
+/// `anomalyco/bloodshot` and `Bndrwe/bob`. Zero JavaScript, zero FFI, `caps: []`.
+namespace game3d
+
+pub const GLB_MAGIC: u32 = 0x46546c67u32       // "glTF"
+pub const GLB_CHUNK_JSON: u32 = 0x4e4f534au32  // "JSON"
+pub const GLB_CHUNK_BIN: u32 = 0x004e4942u32   // "BIN\0"
+
+/// Unified vertex layout (16 floats = 64 bytes/vertex):
+///   loc 0: position (vec3)
+///   loc 1: normal   (vec3)
+///   loc 2: color    (vec4 RGBA)
+///   loc 3: joints   (vec4 bone indices as f32)
+///   loc 4: weights  (vec2 bone weights w0, w1 — w0 + w1 = 1.0)
+pub const VERTEX_STRIDE_BYTES: u32 = 64u32
+
+pub struct MeshData {
+    /// Interleaved 64-byte vertices.
+    pub verts: Vec<u8>
+    /// Triangle indices (`u16` LE when `is_u32 == false`, `u32` LE when `true`).
+    pub indices: Vec<u8>
+    pub index_count: u32
+    pub is_u32: bool
+    pub skinned: bool
+    pub base_color: [f32; 4]
+    pub roughness: f32
+    pub metallic: f32
+}
+
+pub struct GlbSummary {
+    pub mesh_count: u32
+    pub vertex_count: u32
+    pub triangle_count: u32
+    pub skin_count: u32
+    pub anim_count: u32
+}
+
+@derive(std.Json)
+priv struct GlbBufferView {
+    pub byteOffset: u64 = 0u64
+    pub byteLength: u64 = 0u64
+    pub byteStride: u64 = 0u64
+}
+
+@derive(std.Json)
+priv struct GlbAccessor {
+    pub bufferView: i64 = -1i64
+    pub byteOffset: u64 = 0u64
+    pub componentType: u32 = 5126u32
+    pub count: u64 = 0u64
+    pub r#type: str = ""
+}
+
+@derive(std.Json)
+priv struct GlbPbr {
+    pub baseColorFactor: Vec<f32> = []
+    pub metallicFactor: f32 = 0.0f32
+    pub roughnessFactor: f32 = 0.75f32
+}
+
+@derive(std.Json)
+priv struct GlbMaterial {
+    pub pbrMetallicRoughness: Option<GlbPbr> = .None
+}
+
+@derive(std.Json)
+priv struct GlbPrimitive {
+    pub attributes: Map<str, i64> = Map.new()
+    pub indices: i64 = -1i64
+    pub material: i64 = -1i64
+}
+
+@derive(std.Json)
+priv struct GlbMeshJson {
+    pub primitives: Vec<GlbPrimitive> = []
+}
+
+@derive(std.Json)
+priv struct GlbSkinJson {
+    pub joints: Vec<i64> = []
+}
+
+@derive(std.Json)
+priv struct GlbAnimJson {
+    pub name: str = ""
+}
+
+@derive(std.Json)
+priv struct GlbDoc {
+    pub bufferViews: Vec<GlbBufferView> = []
+    pub accessors: Vec<GlbAccessor> = []
+    pub materials: Vec<GlbMaterial> = []
+    pub meshes: Vec<GlbMeshJson> = []
+    pub skins: Vec<GlbSkinJson> = []
+    pub animations: Vec<GlbAnimJson> = []
+}
+
+/// Parses a binary `.glb` buffer (glTF 2.0) into GPU-ready `MeshData` primitives plus summary counts.
+pub fn parse_glb(bytes: [u8]) -> Result<(Vec<MeshData>, GlbSummary), str> {
+    if bytes.len() < 20u64 { return .Err("glb too short") }
+    if read_u32_le(bytes, 0u64) != GLB_MAGIC { return .Err("bad glTF magic") }
+    let ver = read_u32_le(bytes, 4u64)
+    if ver != 2u32 { return .Err("unsupported glTF version $ver") }
+
+    let pos: u64 = 12u64
+    let json_text = ""
+    let bin_start: u64 = 0u64
+    let bin_len: u64 = 0u64
+
+    while pos + 8u64 <= bytes.len() {
+        let clen = read_u32_le(bytes, pos).to_u64()
+        let ctype = read_u32_le(bytes, pos + 4u64)
+        let data_off = pos + 8u64
+        if data_off + clen > bytes.len() { break }
+        if ctype == GLB_CHUNK_JSON {
+            json_text = std.text.from_utf8_lossy(bytes[data_off..data_off + clen])
+        } else if ctype == GLB_CHUNK_BIN {
+            bin_start = data_off
+            bin_len = clen
+        }
+        pos = data_off + clen
+    }
+    if json_text.is_empty() { return .Err("missing JSON chunk") }
+
+    let doc_res: Result<GlbDoc, std.json.Bad> = try { std.json.decode<GlbDoc>(json_text)? }
+    let .Ok(doc) = doc_res else { return .Err("invalid glTF JSON") }
+
+    let bin = if bin_len > 0u64 { bytes[bin_start..bin_start + bin_len] } else { bytes[0u64..0u64] }
+    let out: Vec<MeshData> = []
+    let total_verts: u32 = 0u32
+    let total_tris: u32 = 0u32
+
+    for mi in 0u64..doc.meshes.len() {
+        let mesh = doc.meshes[mi]
+        for pi in 0u64..mesh.primitives.len() {
+            let prim = mesh.primitives[pi]
+            let pos_idx = prim.attributes.get("POSITION") ?? -1i64
+            if pos_idx < 0i64 || pos_idx.to_u64() >= doc.accessors.len() { continue }
+            let pos_acc = doc.accessors[pos_idx.to_u64()]
+            let vcount = pos_acc.count
+            if vcount == 0u64 { continue }
+
+            let norm_idx = prim.attributes.get("NORMAL") ?? -1i64
+            let jnt_idx = prim.attributes.get("JOINTS_0") ?? -1i64
+            let wgt_idx = prim.attributes.get("WEIGHTS_0") ?? -1i64
+            let skinned = jnt_idx >= 0i64 && wgt_idx >= 0i64
+
+            let base_color: [f32; 4] = [0.85f32, 0.85f32, 0.85f32, 1.0f32]
+            let roughness: f32 = 0.72f32
+            let metallic: f32 = 0.05f32
+            if prim.material >= 0i64 && prim.material.to_u64() < doc.materials.len() {
+                if doc.materials[prim.material.to_u64()].pbrMetallicRoughness is .Some(pbr) {
+                    if pbr.baseColorFactor.len() >= 4u64 {
+                        base_color = [pbr.baseColorFactor[0], pbr.baseColorFactor[1], pbr.baseColorFactor[2], pbr.baseColorFactor[3]]
+                    }
+                    roughness = pbr.roughnessFactor
+                    metallic = pbr.metallicFactor
+                }
+            }
+
+            let vbuf = std.bytes.Bytes.with_capacity(vcount * 64u64)
+            for vi in 0u64..vcount {
+                let p = read_acc_vec3(doc, bin, pos_idx, vi, Vec3.zero())
+                let n = read_acc_vec3(doc, bin, norm_idx, vi, Vec3.up()).norm()
+                let j = read_acc_joints(doc, bin, jnt_idx, vi)
+                let w = read_acc_weights(doc, bin, wgt_idx, vi)
+                push_f32_le(mut vbuf, p.x); push_f32_le(mut vbuf, p.y); push_f32_le(mut vbuf, p.z)
+                push_f32_le(mut vbuf, n.x); push_f32_le(mut vbuf, n.y); push_f32_le(mut vbuf, n.z)
+                push_f32_le(mut vbuf, base_color[0]); push_f32_le(mut vbuf, base_color[1])
+                push_f32_le(mut vbuf, base_color[2]); push_f32_le(mut vbuf, base_color[3])
+                push_f32_le(mut vbuf, j[0]); push_f32_le(mut vbuf, j[1])
+                push_f32_le(mut vbuf, j[2]); push_f32_le(mut vbuf, j[3])
+                push_f32_le(mut vbuf, w[0]); push_f32_le(mut vbuf, w[1])
+            }
+
+            let ibuf = std.bytes.Bytes.new()
+            let icount: u32 = 0u32
+            let is_u32 = vcount > 65535u64
+            if prim.indices >= 0i64 && prim.indices.to_u64() < doc.accessors.len() {
+                let iacc = doc.accessors[prim.indices.to_u64()]
+                icount = iacc.count.to_u32()
+                for ii in 0u64..iacc.count {
+                    let idx_val = read_acc_index(doc, bin, prim.indices, ii)
+                    if is_u32 { ibuf.push_u32_le(idx_val) } else { ibuf.push_u16_le(idx_val.to_u16()) }
+                }
+            } else {
+                icount = vcount.to_u32()
+                for ii in 0u64..vcount {
+                    if is_u32 { ibuf.push_u32_le(ii.to_u32()) } else { ibuf.push_u16_le(ii.to_u16()) }
+                }
+            }
+
+            total_verts += vcount.to_u32()
+            total_tris += icount / 3u32
+            out.push(MeshData {
+                verts: std.bytes.Bytes.into_vec(move vbuf),
+                indices: std.bytes.Bytes.into_vec(move ibuf),
+                index_count: icount,
+                is_u32,
+                skinned,
+                base_color,
+                roughness,
+                metallic,
+            })
+        }
+    }
+
+    let summary = GlbSummary {
+        mesh_count: out.len().to_u32(),
+        vertex_count: total_verts,
+        triangle_count: total_tris,
+        skin_count: doc.skins.len().to_u32(),
+        anim_count: doc.animations.len().to_u32(),
+    }
+    .Ok((move out, summary))
+}
+
+priv fn acc_offset(doc: GlbDoc, acc_idx: i64, elem_idx: u64, default_stride: u64) -> Option<u64> {
+    if acc_idx < 0i64 || acc_idx.to_u64() >= doc.accessors.len() { return .None }
+    let acc = doc.accessors[acc_idx.to_u64()]
+    if acc.bufferView < 0i64 || acc.bufferView.to_u64() >= doc.bufferViews.len() { return .None }
+    let bv = doc.bufferViews[acc.bufferView.to_u64()]
+    let stride = if bv.byteStride > 0u64 { bv.byteStride } else { default_stride }
+    .Some(bv.byteOffset + acc.byteOffset + elem_idx * stride)
+}
+
+priv fn read_acc_vec3(doc: GlbDoc, bin: [u8], acc_idx: i64, elem_idx: u64, fallback: Vec3) -> Vec3 {
+    let .Some(off) = acc_offset(doc, acc_idx, elem_idx, 12u64) else { return fallback }
+    if off + 12u64 > bin.len() { return fallback }
+    vec3(read_f32_le(bin, off), read_f32_le(bin, off + 4u64), read_f32_le(bin, off + 8u64))
+}
+
+priv fn read_acc_joints(doc: GlbDoc, bin: [u8], acc_idx: i64, elem_idx: u64) -> [f32; 4] {
+    if acc_idx < 0i64 || acc_idx.to_u64() >= doc.accessors.len() { return [0.0f32, 0.0f32, 0.0f32, 0.0f32] }
+    let comp = doc.accessors[acc_idx.to_u64()].componentType
+    let elem_sz: u64 = if comp == 5121u32 { 4u64 } else { 8u64 }
+    let .Some(off) = acc_offset(doc, acc_idx, elem_idx, elem_sz) else { return [0.0f32, 0.0f32, 0.0f32, 0.0f32] }
+    if off + elem_sz > bin.len() { return [0.0f32, 0.0f32, 0.0f32, 0.0f32] }
+    if comp == 5121u32 {
+        [bin[off].to_f32(), bin[off + 1u64].to_f32(), bin[off + 2u64].to_f32(), bin[off + 3u64].to_f32()]
+    } else {
+        [read_u16_le(bin, off).to_f32(), read_u16_le(bin, off + 2u64).to_f32(), read_u16_le(bin, off + 4u64).to_f32(), read_u16_le(bin, off + 6u64).to_f32()]
+    }
+}
+
+priv fn read_acc_weights(doc: GlbDoc, bin: [u8], acc_idx: i64, elem_idx: u64) -> [f32; 2] {
+    if acc_idx < 0i64 || acc_idx.to_u64() >= doc.accessors.len() { return [1.0f32, 0.0f32] }
+    let .Some(off) = acc_offset(doc, acc_idx, elem_idx, 16u64) else { return [1.0f32, 0.0f32] }
+    if off + 8u64 > bin.len() { return [1.0f32, 0.0f32] }
+    [read_f32_le(bin, off), read_f32_le(bin, off + 4u64)]
+}
+
+priv fn read_acc_index(doc: GlbDoc, bin: [u8], acc_idx: i64, elem_idx: u64) -> u32 {
+    let comp = doc.accessors[acc_idx.to_u64()].componentType
+    let sz: u64 = if comp == 5125u32 { 4u64 } else if comp == 5123u32 { 2u64 } else { 1u64 }
+    let .Some(off) = acc_offset(doc, acc_idx, elem_idx, sz) else { return 0u32 }
+    if off + sz > bin.len() { return 0u32 }
+    if comp == 5125u32 { read_u32_le(bin, off) }
+    else if comp == 5123u32 { read_u16_le(bin, off).to_u32() }
+    else { bin[off].to_u32() }
+}

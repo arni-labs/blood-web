@@ -1,0 +1,407 @@
+/// Pure-Blood 2-Pass Shadow-Mapped PBR + GPU-Skinned 3D Renderer directly over `anomalyco/blood-web`
+/// (`web.GpuBuf`). Replaces Three.js for UniKon & Kurio 3D games with 0% user JS.
+namespace game3d
+
+pub const PROG_SKY: u32 = 1u32
+pub const PROG_SHADOW: u32 = 2u32
+pub const PROG_PBR: u32 = 3u32
+
+pub const FBO_SHADOW: u32 = 1u32
+pub const TEX_SHADOW: u32 = 1u32
+pub const SHADOW_RES: u32 = 1024u32
+
+pub const MESH_WORLD: u32 = 10u32
+pub const MESH_HERO: u32 = 11u32
+pub const MESH_STAR: u32 = 12u32
+
+// ── Shaders (GLSL 300 es, 100% WebGL2 compatible on Chrome, Safari, iPhone & Firefox) ──
+
+pub const SKY_FRAG: str = r##"#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform vec3 u_sun_dir;
+uniform float u_cam_pitch;
+out vec4 o_col;
+void main() {
+  float h = clamp(v_uv.y * 1.15 - u_cam_pitch * 0.35, 0.0, 1.0);
+  vec3 horizon = vec3(0.96, 0.87, 0.74);
+  vec3 midsky  = vec3(0.45, 0.74, 0.94);
+  vec3 zenith  = vec3(0.16, 0.43, 0.78);
+  vec3 col = mix(horizon, midsky, smoothstep(0.0, 0.42, h));
+  col = mix(col, zenith, smoothstep(0.38, 1.0, h));
+  vec2 sun_uv = vec2(0.76, clamp(0.74 - u_cam_pitch * 0.25, 0.25, 0.92));
+  float sd = length((v_uv - sun_uv) * vec2(1.5, 1.0));
+  col += vec3(1.0, 0.92, 0.72) * exp(-sd * 9.5) * 0.85;
+  col += vec3(1.0, 0.97, 0.88) * smoothstep(0.055, 0.028, sd);
+  o_col = vec4(col, 1.0);
+}
+"##
+
+pub const SHADOW_VERT: str = r##"#version 300 es
+precision highp float;
+layout(location = 0) in vec3 a_pos;
+layout(location = 3) in vec4 a_joints;
+layout(location = 4) in vec2 a_weights;
+uniform mat4 u_light_vp;
+uniform mat4 u_model;
+uniform int u_skinned;
+uniform mat4 u_bones[16];
+void main() {
+  vec4 p = vec4(a_pos, 1.0);
+  if (u_skinned == 1) {
+    int j0 = clamp(int(a_joints.x + 0.5), 0, 15);
+    int j1 = clamp(int(a_joints.y + 0.5), 0, 15);
+    mat4 sm = u_bones[j0] * a_weights.x + u_bones[j1] * a_weights.y;
+    p = sm * p;
+  }
+  gl_Position = u_light_vp * u_model * p;
+}
+"##
+
+pub const SHADOW_FRAG: str = r##"#version 300 es
+precision highp float;
+void main() {}
+"##
+
+pub const PBR_VERT: str = r##"#version 300 es
+precision highp float;
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_norm;
+layout(location = 2) in vec4 a_col;
+layout(location = 3) in vec4 a_joints;
+layout(location = 4) in vec2 a_weights;
+uniform mat4 u_vp;
+uniform mat4 u_model;
+uniform mat4 u_light_vp;
+uniform int u_skinned;
+uniform mat4 u_bones[16];
+out vec3 v_wpos;
+out vec3 v_wnorm;
+out vec4 v_col;
+out vec4 v_lpos;
+void main() {
+  vec4 p = vec4(a_pos, 1.0);
+  vec3 n = a_norm;
+  if (u_skinned == 1) {
+    int j0 = clamp(int(a_joints.x + 0.5), 0, 15);
+    int j1 = clamp(int(a_joints.y + 0.5), 0, 15);
+    mat4 sm = u_bones[j0] * a_weights.x + u_bones[j1] * a_weights.y;
+    p = sm * p;
+    n = mat3(sm) * n;
+  }
+  vec4 wp = u_model * p;
+  v_wpos = wp.xyz;
+  v_wnorm = normalize(mat3(u_model) * n);
+  v_col = a_col;
+  v_lpos = u_light_vp * wp;
+  gl_Position = u_vp * wp;
+}
+"##
+
+pub const PBR_FRAG: str = r##"#version 300 es
+precision highp float;
+in vec3 v_wpos;
+in vec3 v_wnorm;
+in vec4 v_col;
+in vec4 v_lpos;
+uniform vec3 u_sun_dir;
+uniform vec3 u_cam_pos;
+uniform vec3 u_tint;
+uniform float u_emissive;
+uniform sampler2D u_shadow;
+out vec4 o_col;
+
+float sample_shadow(vec4 lpos, vec3 N, vec3 L) {
+  vec3 proj = lpos.xyz / lpos.w;
+  proj = proj * 0.5 + 0.5;
+  if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 1.0;
+  float bias = max(0.0028 * (1.0 - dot(N, L)), 0.0008);
+  vec2 texel = vec2(1.0 / 1024.0);
+  float vis = 0.0;
+  for (int x = -1; x <= 1; x++) {
+    for (int y = -1; y <= 1; y++) {
+      float d = texture(u_shadow, proj.xy + vec2(float(x), float(y)) * texel).r;
+      vis += (proj.z - bias <= d) ? 1.0 : 0.28;
+    }
+  }
+  return vis / 9.0;
+}
+
+vec3 aces(vec3 x) {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+void main() {
+  vec3 N = normalize(v_wnorm);
+  vec3 L = normalize(u_sun_dir);
+  vec3 V = normalize(u_cam_pos - v_wpos);
+  vec3 H = normalize(L + V);
+
+  // Convert sRGB vertex colors to linear space for physically grounded PBR lighting.
+  float grain = sin(v_wpos.x * 2.1 + v_wpos.z * 1.7) * 0.045 + cos(v_wpos.x * 0.45 - v_wpos.z * 0.52) * 0.04;
+  vec3 albedo = pow(clamp(v_col.rgb * u_tint * (1.0 + grain), 0.0, 1.0), vec3(2.2));
+
+  float ndl = max(dot(N, L), 0.0);
+  float sh = sample_shadow(v_lpos, N, L);
+  vec3 key = vec3(1.55, 1.38, 1.12) * ndl * sh;
+
+  // Hemisphere sky/ground fill + cool back rim light.
+  vec3 hemi = mix(vec3(0.18, 0.16, 0.15), vec3(0.32, 0.48, 0.72), N.y * 0.5 + 0.5);
+  float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * max(0.0, dot(N, -L) * 0.5 + 0.5);
+  vec3 spec = vec3(1.0, 0.94, 0.80) * pow(max(dot(N, H), 0.0), 32.0) * 0.32 * sh;
+
+  vec3 lit = albedo * (key + hemi * 0.68) + spec + vec3(0.28, 0.52, 0.88) * rim * 0.28 + albedo * (u_emissive * 2.2);
+
+  // Atmospheric haze matched to sky horizon.
+  float dist = length(u_cam_pos - v_wpos);
+  float fog = 1.0 - exp(-pow(max(dist - 24.0, 0.0) * 0.022, 1.6));
+  vec3 fog_col = vec3(0.84, 0.82, 0.78);
+  vec3 graded = aces(lit);
+  graded = pow(graded, vec3(1.0 / 2.2));
+  graded = mix(graded, fog_col, clamp(fog, 0.0, 0.75));
+  o_col = vec4(graded, v_col.a);
+}
+"##
+
+// ── Procedural Mesh Builder (Static + GPU-Skinned 64-byte vertex layout) ────
+
+pub struct MeshBuilder {
+    pub verts: std.bytes.Bytes
+    pub indices: std.bytes.Bytes
+    pub vcount: u32
+    pub icount: u32
+}
+
+pub fn MeshBuilder.new() -> MeshBuilder {
+    MeshBuilder { verts: std.bytes.Bytes.new(), indices: std.bytes.Bytes.new(), vcount: 0u32, icount: 0u32 }
+}
+
+pub fn MeshBuilder.push_vert(
+    mut mb: MeshBuilder, p: Vec3, n: Vec3, r: f32, g: f32, b: f32, bone: u32 = 0u32
+) -> u16 {
+    let idx = mb.vcount.to_u16()
+    push_f32_le(mut mb.verts, p.x); push_f32_le(mut mb.verts, p.y); push_f32_le(mut mb.verts, p.z)
+    push_f32_le(mut mb.verts, n.x); push_f32_le(mut mb.verts, n.y); push_f32_le(mut mb.verts, n.z)
+    push_f32_le(mut mb.verts, r); push_f32_le(mut mb.verts, g); push_f32_le(mut mb.verts, b); push_f32_le(mut mb.verts, 1.0f32)
+    push_f32_le(mut mb.verts, bone.to_f32()); push_f32_le(mut mb.verts, 0.0f32)
+    push_f32_le(mut mb.verts, 0.0f32); push_f32_le(mut mb.verts, 0.0f32)
+    push_f32_le(mut mb.verts, 1.0f32); push_f32_le(mut mb.verts, 0.0f32)
+    mb.vcount += 1u32
+    idx
+}
+
+pub fn MeshBuilder.quad(mut mb: MeshBuilder, p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, n: Vec3, r: f32, g: f32, b: f32, bone: u32 = 0u32) {
+    let i0 = mb.push_vert(p0, n, r, g, b, bone)
+    let i1 = mb.push_vert(p1, n, r, g, b, bone)
+    let i2 = mb.push_vert(p2, n, r, g, b, bone)
+    let i3 = mb.push_vert(p3, n, r, g, b, bone)
+    mb.indices.push_u16_le(i0); mb.indices.push_u16_le(i1); mb.indices.push_u16_le(i2)
+    mb.indices.push_u16_le(i0); mb.indices.push_u16_le(i2); mb.indices.push_u16_le(i3)
+    mb.icount += 6u32
+}
+
+/// Adds an axis-aligned 3D box `[min..max]` bound to `bone` (for static world or rigged limbs).
+pub fn MeshBuilder.add_box(mut mb: MeshBuilder, mn: Vec3, mx: Vec3, r: f32, g: f32, b: f32, bone: u32 = 0u32) {
+    // +Y top
+    mb.quad(vec3(mn.x, mx.y, mx.z), vec3(mx.x, mx.y, mx.z), vec3(mx.x, mx.y, mn.z), vec3(mn.x, mx.y, mn.z), vec3(0.0f32, 1.0f32, 0.0f32), r, g, b, bone)
+    // -Y bottom
+    mb.quad(vec3(mn.x, mn.y, mn.z), vec3(mx.x, mn.y, mn.z), vec3(mx.x, mn.y, mx.z), vec3(mn.x, mn.y, mx.z), vec3(0.0f32, -1.0f32, 0.0f32), r * 0.72f32, g * 0.72f32, b * 0.72f32, bone)
+    // +Z front
+    mb.quad(vec3(mn.x, mn.y, mx.z), vec3(mx.x, mn.y, mx.z), vec3(mx.x, mx.y, mx.z), vec3(mn.x, mx.y, mx.z), vec3(0.0f32, 0.0f32, 1.0f32), r * 0.94f32, g * 0.94f32, b * 0.94f32, bone)
+    // -Z back
+    mb.quad(vec3(mx.x, mn.y, mn.z), vec3(mn.x, mn.y, mn.z), vec3(mn.x, mx.y, mn.z), vec3(mx.x, mx.y, mn.z), vec3(0.0f32, 0.0f32, -1.0f32), r * 0.88f32, g * 0.88f32, b * 0.88f32, bone)
+    // +X right
+    mb.quad(vec3(mx.x, mn.y, mx.z), vec3(mx.x, mn.y, mn.z), vec3(mx.x, mx.y, mn.z), vec3(mx.x, mx.y, mx.z), vec3(1.0f32, 0.0f32, 0.0f32), r * 0.90f32, g * 0.90f32, b * 0.90f32, bone)
+    // -X left
+    mb.quad(vec3(mn.x, mn.y, mn.z), vec3(mn.x, mn.y, mx.z), vec3(mn.x, mx.y, mx.z), vec3(mn.x, mx.y, mn.z), vec3(-1.0f32, 0.0f32, 0.0f32), r * 0.84f32, g * 0.84f32, b * 0.84f32, bone)
+}
+
+pub fn MeshBuilder.add_box_cs(mut mb: MeshBuilder, c: Vec3, s: Vec3, r: f32, g: f32, b: f32, bone: u32 = 0u32) {
+    let h = s.scale(0.5f32)
+    mb.add_box(c.sub(h), c.add(h), r, g, b, bone)
+}
+
+/// Adds a stylized low-poly conifer tree at `(x, ground_y, z)`.
+pub fn MeshBuilder.add_tree(mut mb: MeshBuilder, x: f32, y: f32, z: f32, h: f32) {
+    mb.add_box_cs(vec3(x, y + h * 0.22f32, z), vec3(0.45f32, h * 0.44f32, 0.45f32), 0.46f32, 0.30f32, 0.18f32)
+    mb.add_box_cs(vec3(x, y + h * 0.54f32, z), vec3(h * 0.56f32, h * 0.34f32, h * 0.56f32), 0.19f32, 0.52f32, 0.28f32)
+    mb.add_box_cs(vec3(x, y + h * 0.78f32, z), vec3(h * 0.38f32, h * 0.28f32, h * 0.38f32), 0.24f32, 0.62f32, 0.32f32)
+    mb.add_box_cs(vec3(x, y + h * 0.96f32, z), vec3(h * 0.20f32, h * 0.20f32, h * 0.20f32), 0.32f32, 0.70f32, 0.36f32)
+}
+
+pub fn MeshBuilder.finish(move mb: MeshBuilder, skinned: bool) -> MeshData {
+    MeshData {
+        verts: std.bytes.Bytes.into_vec(move mb.verts),
+        indices: std.bytes.Bytes.into_vec(move mb.indices),
+        index_count: mb.icount,
+        is_u32: false,
+        skinned,
+        base_color: [1.0f32, 1.0f32, 1.0f32, 1.0f32],
+        roughness: 0.7f32,
+        metallic: 0.05f32,
+    }
+}
+
+/// Builds the 10-bone GPU-skinned explorer hero mesh (pelvis, tunic torso, head+visor, arms, legs, boots, pack).
+pub fn build_hero_mesh() -> MeshData {
+    let mb = MeshBuilder.new()
+    // 0 Pelvis / belt
+    mb.add_box_cs(vec3(0.0f32, 0.82f32, 0.0f32), vec3(0.42f32, 0.22f32, 0.26f32), 0.24f32, 0.26f32, 0.34f32, 0u32)
+    // 1 Torso / bright teal explorer jacket
+    mb.add_box_cs(vec3(0.0f32, 1.14f32, 0.0f32), vec3(0.48f32, 0.46f32, 0.30f32), 0.14f32, 0.62f32, 0.70f32, 1u32)
+    // Scarf accent on torso
+    mb.add_box_cs(vec3(0.0f32, 1.36f32, 0.0f32), vec3(0.42f32, 0.10f32, 0.32f32), 0.94f32, 0.42f32, 0.22f32, 1u32)
+    // 2 Head + explorer cap + eyes facing -Z
+    mb.add_box_cs(vec3(0.0f32, 1.60f32, 0.0f32), vec3(0.38f32, 0.36f32, 0.36f32), 0.95f32, 0.80f32, 0.68f32, 2u32)
+    mb.add_box_cs(vec3(0.0f32, 1.80f32, -0.04f32), vec3(0.42f32, 0.11f32, 0.44f32), 0.92f32, 0.36f32, 0.20f32, 2u32)
+    mb.add_box_cs(vec3(-0.09f32, 1.62f32, -0.19f32), vec3(0.06f32, 0.07f32, 0.03f32), 0.10f32, 0.12f32, 0.16f32, 2u32)
+    mb.add_box_cs(vec3(0.09f32, 1.62f32, -0.19f32), vec3(0.06f32, 0.07f32, 0.03f32), 0.10f32, 0.12f32, 0.16f32, 2u32)
+    // 3 Left Arm & 4 Right Arm
+    mb.add_box_cs(vec3(-0.32f32, 1.12f32, 0.0f32), vec3(0.14f32, 0.44f32, 0.15f32), 0.16f32, 0.56f32, 0.64f32, 3u32)
+    mb.add_box_cs(vec3(-0.32f32, 0.86f32, 0.0f32), vec3(0.12f32, 0.12f32, 0.12f32), 0.95f32, 0.80f32, 0.68f32, 3u32)
+    mb.add_box_cs(vec3(0.32f32, 1.12f32, 0.0f32), vec3(0.14f32, 0.44f32, 0.15f32), 0.16f32, 0.56f32, 0.64f32, 4u32)
+    mb.add_box_cs(vec3(0.32f32, 0.86f32, 0.0f32), vec3(0.12f32, 0.12f32, 0.12f32), 0.95f32, 0.80f32, 0.68f32, 4u32)
+    // 5 Left Upper Leg & 6 Right Upper Leg
+    mb.add_box_cs(vec3(-0.14f32, 0.58f32, 0.0f32), vec3(0.16f32, 0.36f32, 0.18f32), 0.22f32, 0.28f32, 0.44f32, 5u32)
+    mb.add_box_cs(vec3(0.14f32, 0.58f32, 0.0f32), vec3(0.16f32, 0.36f32, 0.18f32), 0.22f32, 0.28f32, 0.44f32, 6u32)
+    // 8 Left Shin+Boot & 9 Right Shin+Boot
+    mb.add_box_cs(vec3(-0.14f32, 0.24f32, 0.0f32), vec3(0.14f32, 0.32f32, 0.16f32), 0.22f32, 0.28f32, 0.44f32, 8u32)
+    mb.add_box_cs(vec3(-0.14f32, 0.06f32, -0.05f32), vec3(0.16f32, 0.12f32, 0.26f32), 0.55f32, 0.30f32, 0.16f32, 8u32)
+    mb.add_box_cs(vec3(0.14f32, 0.24f32, 0.0f32), vec3(0.14f32, 0.32f32, 0.16f32), 0.22f32, 0.28f32, 0.44f32, 9u32)
+    mb.add_box_cs(vec3(0.14f32, 0.06f32, -0.05f32), vec3(0.16f32, 0.12f32, 0.26f32), 0.55f32, 0.30f32, 0.16f32, 9u32)
+    // 7 Explorer Backpack
+    mb.add_box_cs(vec3(0.0f32, 1.18f32, 0.22f32), vec3(0.32f32, 0.38f32, 0.18f32), 0.88f32, 0.64f32, 0.20f32, 7u32)
+    mb.finish(true)
+}
+
+/// Builds a glowing multi-faceted crystal star collectible mesh.
+pub fn build_star_mesh() -> MeshData {
+    let mb = MeshBuilder.new()
+    mb.add_box_cs(vec3(0.0f32, 0.0f32, 0.0f32), vec3(0.55f32, 0.55f32, 0.55f32), 1.0f32, 0.82f32, 0.18f32)
+    mb.add_box_cs(vec3(0.0f32, 0.0f32, 0.0f32), vec3(0.86f32, 0.24f32, 0.24f32), 1.0f32, 0.90f32, 0.36f32)
+    mb.add_box_cs(vec3(0.0f32, 0.0f32, 0.0f32), vec3(0.24f32, 0.86f32, 0.24f32), 1.0f32, 0.92f32, 0.42f32)
+    mb.add_box_cs(vec3(0.0f32, 0.0f32, 0.0f32), vec3(0.24f32, 0.24f32, 0.86f32), 1.0f32, 0.90f32, 0.36f32)
+    mb.finish(false)
+}
+
+// ── GPU Upload & 2-Pass Shadow-Mapped Render Commands ────────────────────────
+
+pub fn upload_mesh(mut g: web.GpuBuf, id: u32, m: MeshData) {
+    g.create_buffer(id, m.verts, false)
+    g.create_index_buffer(id, m.indices, false)
+}
+
+pub fn init_gpu_pipeline(mut g: web.GpuBuf) {
+    g.create_frag_program(PROG_SKY, SKY_FRAG)
+    g.create_program(PROG_SHADOW, SHADOW_VERT, SHADOW_FRAG)
+    g.create_program(PROG_PBR, PBR_VERT, PBR_FRAG)
+    g.create_depth_fbo(FBO_SHADOW, TEX_SHADOW, SHADOW_RES, SHADOW_RES)
+}
+
+priv fn bind_mesh_attribs(mut g: web.GpuBuf, mesh_id: u32) {
+    g.bind_attrib(mesh_id, 0u32, 3u32, VERTEX_STRIDE_BYTES, 0u32)
+    g.bind_attrib(mesh_id, 1u32, 3u32, VERTEX_STRIDE_BYTES, 12u32)
+    g.bind_attrib(mesh_id, 2u32, 4u32, VERTEX_STRIDE_BYTES, 24u32)
+    g.bind_attrib(mesh_id, 3u32, 4u32, VERTEX_STRIDE_BYTES, 40u32)
+    g.bind_attrib(mesh_id, 4u32, 2u32, VERTEX_STRIDE_BYTES, 56u32)
+}
+
+/// Emits a full 2-pass 3D frame (shadow map + sky + world + animated hero + spinning stars) into `g`.
+pub fn render_world_frame(
+    mut g: web.GpuBuf,
+    w: World,
+    loc: LocomotionState,
+    world_icount: u32,
+    hero_icount: u32,
+    star_icount: u32,
+    css_w: f32,
+    css_h: f32,
+    dpr: f32,
+) {
+    let sun_dir = vec3(0.56f32, 0.78f32, 0.34f32).norm()
+    let focus = vec3(w.player.pos.x, w.player.pos.y, w.player.pos.z)
+    let light_eye = focus.add(sun_dir.scale(26.0f32))
+    let light_vp = Mat4.ortho(-22.0f32, 22.0f32, -22.0f32, 22.0f32, 2.0f32, 68.0f32)
+        .mul(Mat4.look_at(light_eye, focus, Vec3.up()))
+
+    let hero_model = Mat4.from_trs(w.player.pos, Quat.from_axis_angle(Vec3.up(), w.player.yaw), Vec3.one())
+    let skin_palette = eval_hero_skin_palette(loc, w.player)
+    let ident = Mat4.ident()
+
+    // ── Pass 1: Real-time 1024x1024 Shadow Map ──
+    g.bind_fbo(FBO_SHADOW)
+    g.viewport(0u32, 0u32, SHADOW_RES, SHADOW_RES)
+    g.set_blend(web.GPU_BLEND_NONE)
+    g.set_depth(true, true, true)
+    g.set_cull(web.GPU_CULL_BACK)
+    g.polygon_offset(2.0f32, 4.0f32)
+    g.use_program(PROG_SHADOW)
+    g.uniform_mat4("u_light_vp", light_vp.m)
+
+    // World static geometry shadow
+    g.uniform_1i("u_skinned", 0i32)
+    g.uniform_mat4("u_model", ident.m)
+    bind_mesh_attribs(mut g, MESH_WORLD)
+    g.draw_elements(web.GPU_TRIANGLES, MESH_WORLD, world_icount, false, 0u32)
+
+    // Hero GPU-skinned shadow
+    g.uniform_1i("u_skinned", 1i32)
+    g.uniform_mat4("u_model", hero_model.m)
+    g.uniform_mat4v("u_bones[0]", skin_palette)
+    bind_mesh_attribs(mut g, MESH_HERO)
+    g.draw_elements(web.GPU_TRIANGLES, MESH_HERO, hero_icount, false, 0u32)
+
+    g.polygon_offset(0.0f32, 0.0f32)
+
+    // ── Pass 2: Main Screen (Sky + PBR Lit World + Skinned Hero + Stars) ──
+    g.bind_fbo(0u32)
+    g.resize(css_w, css_h, dpr)
+    g.set_depth(false, false, false)
+    g.set_cull(web.GPU_CULL_NONE)
+    g.use_program(PROG_SKY)
+    g.uniform_3f("u_sun_dir", sun_dir.x, sun_dir.y, sun_dir.z)
+    g.uniform_1f("u_cam_pitch", w.cam.pitch)
+    g.draw_fullscreen()
+
+    let aspect = if css_h > 1.0f32 { css_w / css_h } else { 1.6f32 }
+    let vp = Mat4.perspective(0.95f32, aspect, 0.25f32, 140.0f32)
+        .mul(Mat4.look_at(w.cam.eye, w.cam.target, Vec3.up()))
+
+    g.set_depth(true, true, true)
+    g.set_cull(web.GPU_CULL_BACK)
+    g.use_program(PROG_PBR)
+    g.uniform_mat4("u_vp", vp.m)
+    g.uniform_mat4("u_light_vp", light_vp.m)
+    g.uniform_3f("u_sun_dir", sun_dir.x, sun_dir.y, sun_dir.z)
+    g.uniform_3f("u_cam_pos", w.cam.eye.x, w.cam.eye.y, w.cam.eye.z)
+    g.bind_texture(0u32, TEX_SHADOW, "u_shadow")
+
+    // World static geometry
+    g.uniform_1i("u_skinned", 0i32)
+    g.uniform_mat4("u_model", ident.m)
+    g.uniform_3f("u_tint", 1.0f32, 1.0f32, 1.0f32)
+    g.uniform_1f("u_emissive", 0.0f32)
+    bind_mesh_attribs(mut g, MESH_WORLD)
+    g.draw_elements(web.GPU_TRIANGLES, MESH_WORLD, world_icount, false, 0u32)
+
+    // Hero GPU-skinned character
+    g.uniform_1i("u_skinned", 1i32)
+    g.uniform_mat4("u_model", hero_model.m)
+    g.uniform_mat4v("u_bones[0]", skin_palette)
+    bind_mesh_attribs(mut g, MESH_HERO)
+    g.draw_elements(web.GPU_TRIANGLES, MESH_HERO, hero_icount, false, 0u32)
+
+    // Spinning glowing collectible stars
+    g.uniform_1i("u_skinned", 0i32)
+    g.uniform_1f("u_emissive", 0.35f32)
+    bind_mesh_attribs(mut g, MESH_STAR)
+    for i in 0u64..w.pickups.len() {
+        if w.pickups[i].taken { continue }
+        let p = w.pickups[i].pos
+        let bob = std.f32.sin(w.elapsed * 3.0f32 + i.to_f32() * 1.1f32) * 0.20f32
+        let spin = w.elapsed * 2.1f32 + i.to_f32() * 0.9f32
+        let m = Mat4.from_trs(vec3(p.x, p.y + bob, p.z), Quat.from_euler_xyz(0.35f32, spin, 0.25f32), Vec3.one())
+        g.uniform_mat4("u_model", m.m)
+        g.draw_elements(web.GPU_TRIANGLES, MESH_STAR, star_icount, false, 0u32)
+    }
+}

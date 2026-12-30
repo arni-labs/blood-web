@@ -1,0 +1,178 @@
+/// Pure-Blood Skeletal Animation Mixer & Distance-Matched Locomotion (replaces Three.js AnimationMixer).
+///
+/// Advances walk/run stride phase by actual metres travelled (`player.step_dist`), blends bone
+/// quaternions cleanly across state changes, and outputs a flat `mat4` bone palette for GPU skinning.
+namespace game3d
+
+pub const MAX_BONES: u64 = 16u64
+
+pub const ANIM_IDLE: u32 = 0u32
+pub const ANIM_WALK: u32 = 1u32
+pub const ANIM_RUN: u32 = 2u32
+pub const ANIM_LEAP: u32 = 3u32
+pub const ANIM_FALL: u32 = 4u32
+
+@derive(Copy, Eq, Show, web.Wire)
+pub struct BonePose {
+    pub pos: Vec3 = Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+    pub rot: Quat = Quat { x: 0.0f32, y: 0.0f32, z: 0.0f32, w: 1.0f32 }
+    pub scale: Vec3 = Vec3 { x: 1.0f32, y: 1.0f32, z: 1.0f32 }
+}
+
+pub fn BonePose.ident() -> BonePose {
+    BonePose { pos: Vec3.zero(), rot: Quat.ident(), scale: Vec3.one() }
+}
+
+pub fn BonePose.lerp(a: BonePose, b: BonePose, t: f32) -> BonePose {
+    BonePose {
+        pos: a.pos.lerp(b.pos, t),
+        rot: a.rot.nlerp(b.rot, t),
+        scale: a.scale.lerp(b.scale, t),
+    }
+}
+
+@derive(Copy, Eq, Show, web.Wire)
+pub struct LocomotionState {
+    pub state: u32 = 0u32
+    /// Stride cycle in `[0, 1)` driven strictly by metres travelled so feet never skate.
+    pub stride: f32 = 0.0f32
+    pub idle_time: f32 = 0.0f32
+    pub blend: f32 = 1.0f32
+    pub run_weight: f32 = 0.0f32
+    pub air_weight: f32 = 0.0f32
+    pub move_weight: f32 = 0.0f32
+    pub steps_counted: u32 = 0u32
+}
+
+/// Bone indices for the built-in 10-bone articulated character skeleton (matches GPU `u_bones[16]`).
+pub const BONE_PELVIS: u64 = 0u64
+pub const BONE_TORSO: u64 = 1u64
+pub const BONE_HEAD: u64 = 2u64
+pub const BONE_ARM_L: u64 = 3u64
+pub const BONE_ARM_R: u64 = 4u64
+pub const BONE_LEG_L: u64 = 5u64
+pub const BONE_LEG_R: u64 = 6u64
+pub const BONE_PACK: u64 = 7u64
+pub const BONE_SHIN_L: u64 = 8u64
+pub const BONE_SHIN_R: u64 = 9u64
+
+pub fn LocomotionState.step(mut loc: LocomotionState, body: PlayerBody, dt: f32) {
+    loc.idle_time += dt
+    let prev_half = if loc.stride >= 0.5f32 { 1u32 } else { 0u32 }
+
+    // Stride length ~2.2 m at walk, ~3.1 m at sprint so footsteps match ground travel.
+    let stride_len: f32 = if body.speed > 6.8f32 { 3.1f32 } else { 2.2f32 }
+    if body.grounded && body.step_dist > 0.0005f32 {
+        loc.stride += body.step_dist / stride_len
+        while loc.stride >= 1.0f32 { loc.stride -= 1.0f32 }
+        let cur_half = if loc.stride >= 0.5f32 { 1u32 } else { 0u32 }
+        if cur_half != prev_half { loc.steps_counted += 1u32 }
+    }
+
+    let next_state = if !body.grounded {
+        if body.vel.y > 0.5f32 { ANIM_LEAP } else { ANIM_FALL }
+    } else if body.speed > 6.8f32 {
+        ANIM_RUN
+    } else if body.speed > 0.35f32 {
+        ANIM_WALK
+    } else {
+        ANIM_IDLE
+    }
+    if next_state != loc.state {
+        loc.state = next_state
+        loc.blend = 0.0f32
+    }
+    loc.blend = minf(1.0f32, loc.blend + dt * 7.5f32)
+
+    let target_move = if body.grounded { clampf(body.speed / 3.8f32, 0.0f32, 1.0f32) } else { 0.0f32 }
+    let target_run = if body.grounded { clampf((body.speed - 5.0f32) / 3.5f32, 0.0f32, 1.0f32) } else { 0.0f32 }
+    let target_air = if body.grounded { 0.0f32 } else { 1.0f32 }
+    let f = damp(12.0f32, dt)
+    loc.move_weight = lerpf(loc.move_weight, target_move, f)
+    loc.run_weight = lerpf(loc.run_weight, target_run, f)
+    loc.air_weight = lerpf(loc.air_weight, target_air, damp(15.0f32, dt))
+}
+
+/// Evaluates the 10-bone skeleton into 16 column-major `Mat4` skinning matrices (256 floats)
+/// ready for `GpuBuf.uniform_mat4v("u_bones[0]", ...)`.
+pub fn eval_hero_skin_palette(loc: LocomotionState, body: PlayerBody) -> Vec<f32> {
+    let phase = loc.stride * TAU
+    let s1 = std.f32.sin(phase)
+    let c2 = std.f32.cos(phase * 2.0f32)
+    let breathe = std.f32.sin(loc.idle_time * 2.4f32)
+
+    let amp = lerpf(0.55f32, 1.05f32, loc.run_weight) * loc.move_weight
+    let bob = (0.04f32 + 0.05f32 * loc.run_weight) * loc.move_weight * (0.0f32 - c2)
+        + 0.02f32 * breathe * (1.0f32 - loc.move_weight)
+    let fwd_pitch = (0.08f32 + 0.14f32 * loc.run_weight) * loc.move_weight
+        + clampf(body.vel.y * -0.02f32, -0.18f32, 0.18f32) * loc.air_weight
+
+    // Local joint transforms (parented hierarchy: Pelvis -> Torso -> Head/Arms/Pack; Pelvis -> Legs -> Shins).
+    let rest_pos: [Vec3; 10] = [
+        vec3(0.0f32, 0.82f32, 0.0f32),   // 0 Pelvis
+        vec3(0.0f32, 0.24f32, 0.0f32),   // 1 Torso
+        vec3(0.0f32, 0.44f32, 0.0f32),   // 2 Head
+        vec3(-0.30f32, 0.30f32, 0.0f32), // 3 Arm L
+        vec3(0.30f32, 0.30f32, 0.0f32),  // 4 Arm R
+        vec3(-0.15f32, -0.04f32, 0.0f32),// 5 Leg L
+        vec3(0.15f32, -0.04f32, 0.0f32), // 6 Leg R
+        vec3(0.0f32, 0.18f32, 0.22f32),  // 7 Backpack
+        vec3(0.0f32, -0.38f32, 0.0f32),  // 8 Shin L
+        vec3(0.0f32, -0.38f32, 0.0f32),  // 9 Shin R
+    ]
+    let parents: [i32; 10] = [-1i32, 0i32, 1i32, 1i32, 1i32, 0i32, 0i32, 1i32, 5i32, 6i32]
+
+    // Compute animated local poses.
+    let poses: [BonePose; 10] = [BonePose.ident(); 10]
+    for i in 0u64..10u64 { poses[i].pos = rest_pos[i] }
+
+    poses[BONE_PELVIS].pos.y += bob
+    poses[BONE_PELVIS].rot = Quat.from_euler_xyz(fwd_pitch * 0.4f32, s1 * 0.08f32 * loc.move_weight, body.lean)
+
+    poses[BONE_TORSO].rot = Quat.from_euler_xyz(fwd_pitch * 0.6f32, 0.0f32 - s1 * 0.12f32 * loc.move_weight, 0.0f32)
+    poses[BONE_HEAD].rot = Quat.from_euler_xyz(0.0f32 - fwd_pitch * 0.5f32 + 0.03f32 * breathe, 0.0f32, 0.0f32)
+
+    let air_arm = -0.65f32 * loc.air_weight
+    poses[BONE_ARM_L].rot = Quat.from_euler_xyz(0.0f32 - s1 * amp * 0.9f32 + air_arm, 0.0f32, -0.14f32 - 0.35f32 * loc.air_weight)
+    poses[BONE_ARM_R].rot = Quat.from_euler_xyz(s1 * amp * 0.9f32 + air_arm, 0.0f32, 0.14f32 + 0.35f32 * loc.air_weight)
+
+    let leg_l = s1 * amp + 0.45f32 * loc.air_weight
+    let leg_r = 0.0f32 - s1 * amp - 0.25f32 * loc.air_weight
+    poses[BONE_LEG_L].rot = Quat.from_euler_xyz(leg_l, 0.0f32, 0.0f32)
+    poses[BONE_LEG_R].rot = Quat.from_euler_xyz(leg_r, 0.0f32, 0.0f32)
+
+    let knee_l = maxf(0.0f32, 0.0f32 - std.f32.cos(phase)) * amp * 0.85f32 + 0.55f32 * loc.air_weight
+    let knee_r = maxf(0.0f32, std.f32.cos(phase)) * amp * 0.85f32 + 0.35f32 * loc.air_weight
+    poses[BONE_SHIN_L].rot = Quat.from_euler_xyz(0.0f32 - knee_l, 0.0f32, 0.0f32)
+    poses[BONE_SHIN_R].rot = Quat.from_euler_xyz(0.0f32 - knee_r, 0.0f32, 0.0f32)
+
+    poses[BONE_PACK].rot = Quat.from_euler_xyz(0.05f32 * c2 * loc.move_weight, 0.0f32, 0.0f32)
+
+    // Compute rest bind globals & animated globals, then skin = global * inv_bind.
+    let bind_pos: [Vec3; 10] = [Vec3.zero(); 10]
+    let globals: [Mat4; 10] = [Mat4.ident(); 10]
+    for i in 0u64..10u64 {
+        let local = Mat4.from_trs(poses[i].pos, poses[i].rot, poses[i].scale)
+        let par = parents[i]
+        if par < 0i32 {
+            bind_pos[i] = rest_pos[i]
+            globals[i] = local
+        } else {
+            let pi = par.to_u64()
+            bind_pos[i] = bind_pos[pi].add(rest_pos[i])
+            globals[i] = globals[pi].mul(local)
+        }
+    }
+
+    let palette = Vec.with_capacity<f32>(MAX_BONES * 16u64)
+    for i in 0u64..MAX_BONES {
+        if i < 10u64 {
+            let inv_bind = Mat4.translate(bind_pos[i].scale(-1.0f32))
+            let skin = globals[i].mul(inv_bind)
+            skin.push_floats(mut palette)
+        } else {
+            Mat4.ident().push_floats(mut palette)
+        }
+    }
+    palette
+}

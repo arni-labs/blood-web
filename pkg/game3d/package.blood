@@ -1,0 +1,12 @@
+/// Pure-Blood 3D Game Engine over `anomalyco/blood-web`:
+/// math, 3D collision physics, distance-matched skeletal animation, binary glTF/GLB loading,
+/// real-time shadow-mapped PBR WebGL2 rendering, and deterministic replay-proved QA.
+Package {
+    name: "game3d"
+    src: "."
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "web" }
+    ]
+}

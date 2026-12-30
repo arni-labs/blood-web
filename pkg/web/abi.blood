@@ -24,7 +24,7 @@ pub fn serve(
 
 
 
-    if op == web.ABI_FRAME || op == web.ABI_LAYOUT {
+    if op == web.ABI_LAYOUT {
         let found: Option<u64> = .None
         for i in 0..table.islands.len() {
             if table.islands[i].id == arg { found = .Some(i); break }
@@ -32,13 +32,7 @@ pub fn serve(
         if found is .Some(idx) {
             let epoch = table.islands[idx].rec.epoch
             let st = std.mem.replace(mut table.islands[idx].store, web.Store.new())
-            let res = if op == web.ABI_LAYOUT {
-                web.apply_layout_measures(mut st, table.islands[idx].rec.current, epoch, input)
-            } else {
-                let r = web.WireIn.new(input)
-                let dt = r.f32() ?? 0.016
-                web.step_springs_frame(mut st, table.islands[idx].rec.current, epoch, dt)
-            }
+            let res = web.apply_layout_measures(mut st, table.islands[idx].rec.current, epoch, input)
             table.islands[idx].store = move st
             table.last_out = move res
         } else {

@@ -1,0 +1,15 @@
+/// Native builder & verification gate runner for Sunspire 3D (Pure-Blood Game Engine).
+Package {
+    name: "sunspire3d_build"
+    src: "."
+    entry: "sunspire3d_build.main"
+    caps: [.Fs, .Stdio, .Env]
+    test_caps: []
+    deps: [
+        Dep { name: "web" }
+        Dep { name: "game3d" }
+        Dep { name: "unikon" }
+        Dep { name: "unikon_page", caps: [.Fs, .Stdio, .Env] }
+        Dep { name: "sunspire3d" }
+    ]
+}

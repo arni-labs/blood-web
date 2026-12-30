@@ -24,6 +24,14 @@ pub const IN_ROUTE: u8 = 6u8
 pub const IN_REFRESH_ALL: u8 = 7u8
 pub const IN_SHORTCUT: u8 = 8u8
 
+@derive(Copy, Eq, Show)
+pub struct FrameInfo {
+    pub dt: f32 = 0.016f32
+    pub width: f32 = 1280.0f32
+    pub height: f32 = 720.0f32
+    pub dpr: f32 = 1.0f32
+}
+
 pub struct Part<S, M, P = Empty> {
     pub name: str
     pub version: u32
@@ -34,6 +42,7 @@ pub struct Part<S, M, P = Empty> {
     pub on: fn(mut S, move M, mut Cmds<M>) -> ()
     pub mount_fn: Option<fn(mut S, Env, mut Cmds<M>) -> ()>
     pub migrate_fn: Option<fn(u32, move Vec<u8>) -> Option<S>>
+    pub frame_fn: Option<fn(mut S, FrameInfo, mut Cmds<M>) -> bool>
 }
 
 pub fn Part.new<S: Default, M>(
@@ -51,6 +60,7 @@ pub fn Part.new<S: Default, M>(
         on,
         mount_fn: .None,
         migrate_fn: .None,
+        frame_fn: .None,
     }
 }
 
@@ -70,6 +80,7 @@ pub fn Part.from<S, M, P>(
         on,
         mount_fn: .None,
         migrate_fn: .None,
+        frame_fn: .None,
     }
 }
 
@@ -96,6 +107,16 @@ pub fn Part.migrate<S, M, P>(
 ) -> Part<S, M, P> {
     p.version = version
     p.migrate_fn = .Some(f)
+    p
+}
+
+/// Registers a 60 FPS `requestAnimationFrame` callback for games and live GPU/audio canvases.
+/// Return `true` to keep ticking on the next frame; call `c.skip_draw()` to skip DOM diffing.
+pub fn Part.on_frame<S, M, P>(
+    move p: Part<S, M, P>,
+    f: fn(mut S, FrameInfo, mut Cmds<M>) -> bool,
+) -> Part<S, M, P> {
+    p.frame_fn = .Some(f)
     p
 }
 
@@ -150,6 +171,7 @@ pub fn View.island<M, S: Wire, C, P: Wire + Default + Storable>(
         draw_fn(state, mut inner)
         inner.core.ssr.flush_open()
         let fm = inner.core.feat_mask
+        if part.frame_fn is .Some(_) { fm = fm | FEAT_MOTION }
         if fm == (FEAT_MOTION | FEAT_NET) {
             v.core.set_attr("data-bw-feat", "motion,net")
         } else if fm == FEAT_MOTION {
@@ -234,6 +256,7 @@ priv fn run_commit_with_state<S, M, P>(
     let cmds = std.mem.replace(mut entry.pending_cmds, [])
     emit_bindings(entry.rec.current, mut next_store, mut ops, true)
     emit_effects(mut next_store, aims, sse_decls, timer_decls, shortcut_decls, wants_route, cmds, mut ops)
+    if part.frame_fn is .Some(_) { ops.need_frame(true) }
     next_store.hydrated = true
     entry.store = move next_store
     entry.dirty = false
@@ -249,6 +272,44 @@ priv fn run_commit<S: Storable, M, P>(
 ) -> Vec<u8> {
     let .Some(state) = std.hot.try_box_take<S>(entry.state_box) else { return [] }
     let out = run_commit_with_state(mut entry, part, state, adopt)
+    let _ = std.hot.try_box_put<S>(entry.state_box, move state)
+    out
+}
+
+priv fn run_frame<S: Wire + Storable, M: Storable, P>(
+    mut entry: IslandEntry,
+    part: Part<S, M, P>,
+    input: [u8],
+) -> Vec<u8> {
+    let r = WireIn.new(input)
+    let dt = r.f32() ?? 0.016f32
+    let width = r.f32() ?? 1280.0f32
+    let height = r.f32() ?? 720.0f32
+    let dpr = r.f32() ?? 1.0f32
+    let .Some(ff) = part.frame_fn else {
+        let epoch = entry.rec.epoch
+        let st = std.mem.replace(mut entry.store, Store.new())
+        let res = step_springs_frame(mut st, entry.rec.current, epoch, dt)
+        entry.store = move st
+        return res
+    }
+    let .Some(state) = std.hot.try_box_take<S>(entry.state_box) else { return [] }
+    let cmds = Cmds.new<M>()
+    let keep = ff(mut state, FrameInfo { dt, width, height, dpr }, mut cmds)
+    for hc in move cmds.host { entry.pending_cmds.push(move hc) }
+    let all_skip = cmds.skip && settle(mut state, part.on, move cmds.queued, mut entry.store, mut entry.pending_cmds)
+    if !all_skip {
+        let out = run_commit_with_state(mut entry, part, state, false)
+        let _ = std.hot.try_box_put<S>(entry.state_box, move state)
+        return out
+    }
+    let ops = std.mem.replace(mut entry.ops, OpBuf.new())
+    ops.clear(entry.rec.epoch)
+    let pending = std.mem.replace(mut entry.pending_cmds, [])
+    emit_host_cmds(pending, mut ops)
+    ops.need_frame(keep || entry.store.any_moving())
+    let out = ops.encode()
+    entry.ops = move ops
     let _ = std.hot.try_box_put<S>(entry.state_box, move state)
     out
 }
@@ -501,6 +562,8 @@ pub fn Bundle.add<S: Wire + Storable, M: Storable, P: Wire + Default + Storable>
         b.table.last_out = run_commit(mut b.table.islands[idx], part, false)
     } else if b.op == ABI_EVENT {
         b.table.last_out = run_event(mut b.table.islands[idx], part, b.input)
+    } else if b.op == ABI_FRAME {
+        b.table.last_out = run_frame(mut b.table.islands[idx], part, b.input)
     } else if b.op == ABI_CLOSE {
         let sbox = b.table.islands[idx].state_box
         let _ = std.hot.try_box_drop<S>(sbox)

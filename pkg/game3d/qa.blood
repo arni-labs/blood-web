@@ -1,0 +1,212 @@
+/// Deterministic Replay-Proved Playtester & 5-Bug Planted-Bug Regression Gate
+/// (inspired by `anomalyco/tear` + `Bones` Finding lifecycle).
+namespace game3d
+
+@derive(Eq, Show, std.Json, web.Wire)
+pub struct Finding {
+    pub kind: str
+    pub status: str
+    pub seed: u32
+    pub tick: u32
+    pub detail: str
+}
+
+@derive(Eq, Show, std.Json, web.Wire)
+pub struct GateReport {
+    pub clean_passed: bool
+    pub planted_caught: u32
+    pub planted_total: u32
+    pub clean_findings: Vec<Finding>
+    pub caught_kinds: Vec<str>
+}
+
+/// Builds the standard sunlit test island used by both the live showcase and the deterministic QA gate.
+pub fn build_sunspire_world(seed: u32) -> (World, MeshData) {
+    let w = World.new(seed)
+    let mb = MeshBuilder.new()
+
+    // Main sunlit meadow island floor (`y = 0`)
+    let ground = aabb(vec3(-22.0f32, -1.5f32, -22.0f32), vec3(22.0f32, 0.0f32, 22.0f32), 1u32)
+    w.colliders.push(ground)
+    mb.add_box(vec3(-22.0f32, -1.5f32, -22.0f32), vec3(22.0f32, 0.0f32, 22.0f32), 0.34f32, 0.68f32, 0.32f32)
+    // Warm sandstone courtyard path in center
+    mb.add_box(vec3(-5.0f32, -0.02f32, -12.0f32), vec3(5.0f32, 0.02f32, 6.0f32), 0.82f32, 0.74f32, 0.58f32)
+
+    // Solid stone barrier wall directly north (`z in [-6.5, -5.0]`, height `3.2 m`) — tests wall collision & camera pullback!
+    let north_wall = aabb(vec3(-5.5f32, 0.0f32, -6.5f32), vec3(5.5f32, 3.2f32, -5.0f32), 2u32)
+    w.colliders.push(north_wall)
+    mb.add_box(north_wall.min, north_wall.max, 0.72f32, 0.68f32, 0.62f32)
+
+    // Stepping-stone platforms leading to the Sunspire overlook (tests jump + landing + elevated floor!)
+    let p1 = aabb(vec3(6.5f32, 0.0f32, -3.5f32), vec3(10.5f32, 1.15f32, 0.5f32), 3u32)
+    let p2 = aabb(vec3(6.5f32, 0.0f32, -9.5f32), vec3(11.5f32, 2.3f32, -5.0f32), 3u32)
+    let p3 = aabb(vec3(-2.5f32, 0.0f32, -14.5f32), vec3(3.5f32, 3.2f32, -9.5f32), 3u32)
+    let p4 = aabb(vec3(-11.5f32, 0.0f32, -6.5f32), vec3(-7.0f32, 1.4f32, -2.0f32), 3u32)
+    for b in [p1, p2, p3, p4] {
+        w.colliders.push(b)
+        // Non-overlapping stone base + mossy grass cap (zero z-fighting!)
+        let cap_y = b.max.y - 0.20f32
+        mb.add_box(b.min, vec3(b.max.x, cap_y, b.max.z), 0.74f32, 0.65f32, 0.52f32)
+        mb.add_box(vec3(b.min.x - 0.04f32, cap_y, b.min.z - 0.04f32), vec3(b.max.x + 0.04f32, b.max.y, b.max.z + 0.04f32), 0.26f32, 0.62f32, 0.26f32)
+    }
+
+    // Perimeter low stone boundary curbs
+    let border_w = aabb(vec3(-22.5f32, 0.0f32, -22.5f32), vec3(-21.0f32, 2.0f32, 22.5f32), 4u32)
+    let border_e = aabb(vec3(21.0f32, 0.0f32, -22.5f32), vec3(22.5f32, 2.0f32, 22.5f32), 4u32)
+    let border_n = aabb(vec3(-22.5f32, 0.0f32, -22.5f32), vec3(22.5f32, 2.0f32, -21.0f32), 4u32)
+    let border_s = aabb(vec3(-22.5f32, 0.0f32, 21.0f32), vec3(22.5f32, 2.0f32, 22.5f32), 4u32)
+    for b in [border_w, border_e, border_n, border_s] {
+        w.colliders.push(b)
+        mb.add_box(b.min, b.max, 0.64f32, 0.61f32, 0.56f32)
+    }
+
+    // Stylized pine trees around the meadow (with trunks as solid colliders!)
+    let tree_spots: [(f32, f32, f32); 8] = [
+        (-14.0f32, -13.0f32, 5.2f32),
+        (-15.5f32, 5.5f32, 4.6f32),
+        (-9.0f32, 11.0f32, 5.4f32),
+        (13.5f32, 9.0f32, 5.0f32),
+        (15.5f32, -12.5f32, 5.6f32),
+        (14.5f32, -1.5f32, 4.4f32),
+        (-16.0f32, -4.0f32, 4.8f32),
+        (6.0f32, 13.5f32, 4.9f32),
+    ]
+    for i in 0u64..tree_spots.len() {
+        let (tx, tz, th) = tree_spots[i]
+        mb.add_tree(tx, 0.0f32, tz, th)
+        w.colliders.push(aabb_center_size(vec3(tx, 1.4f32, tz), vec3(0.75f32, 2.8f32, 0.75f32), 5u32))
+    }
+
+    // Collectible golden stars
+    let stars: [Vec3; 7] = [
+        vec3(0.0f32, 1.1f32, -2.5f32),
+        vec3(8.5f32, 2.25f32, -1.5f32),
+        vec3(9.0f32, 3.4f32, -7.2f32),
+        vec3(0.5f32, 4.3f32, -12.0f32),
+        vec3(-9.2f32, 2.5f32, -4.2f32),
+        vec3(-5.0f32, 1.1f32, 6.0f32),
+        vec3(5.5f32, 1.1f32, 6.5f32),
+    ]
+    for i in 0u64..stars.len() {
+        w.pickups.push(Pickup { pos: stars[i], radius: 0.85f32, taken: false, points: 10u32 })
+    }
+
+    w.player.pos = vec3(0.0f32, 0.0f32, 2.0f32)
+    w.player.grounded = true
+    (move w, mb.finish(false))
+}
+
+/// Runs a deterministic scripted playtest and returns all reproduced safety/gameplay `Finding`s.
+pub fn run_deterministic_audit(faults: FaultFlags, seed: u32 = 7u32) -> Vec<Finding> {
+    let (w, _mesh) = build_sunspire_world(seed)
+    w.faults = faults
+    let loc = LocomotionState {}
+    let dt: f32 = 1.0f32 / 60.0f32
+    let findings: Vec<Finding> = []
+
+    // Phase A (90 ticks = 1.5s): Walk straight north into the stone wall (`z = -5.0`).
+    let start_z = w.player.pos.z
+    let min_z_seen = start_z
+    let min_y_seen = w.player.pos.y
+    for _t in 0u32..90u32 {
+        w.step(InputState { move_z: 1.0f32 }, dt)
+        loc.step(w.player, dt)
+        if w.player.pos.z < min_z_seen { min_z_seen = w.player.pos.z }
+        if w.player.pos.y < min_y_seen { min_y_seen = w.player.pos.y }
+    }
+
+    if min_y_seen < -0.25f32 {
+        findings.push(Finding {
+            kind: "floor_fall_through", status: "reproduced", seed, tick: w.tick,
+            detail: "Player fell below ground y=-0.25 (saw ${min_y_seen})",
+        })
+    }
+    if start_z - min_z_seen < 2.0f32 {
+        findings.push(Finding {
+            kind: "frozen_movement", status: "reproduced", seed, tick: w.tick,
+            detail: "Holding forward for 1.5s moved only ${start_z - min_z_seen} m",
+        })
+    }
+    // Wall front face is z = -5.0; player radius is 0.42 -> must never cross z < -4.65!
+    if min_z_seen < -4.65f32 {
+        findings.push(Finding {
+            kind: "wall_clip", status: "reproduced", seed, tick: w.tick,
+            detail: "Player penetrated north wall (z=${min_z_seen} < -4.65)",
+        })
+    }
+    if loc.steps_counted == 0u32 && start_z - min_z_seen >= 2.0f32 {
+        findings.push(Finding {
+            kind: "locomotion_frozen", status: "reproduced", seed, tick: w.tick,
+            detail: "Player moved without advancing distance-matched stride",
+        })
+    }
+
+    // Phase B (45 ticks = 0.75s): Press jump and verify jump apex > 0.8 m.
+    let peak_y = w.player.pos.y
+    for t in 0u32..45u32 {
+        w.step(InputState { jump: t < 6u32 }, dt)
+        loc.step(w.player, dt)
+        if w.player.pos.y > peak_y { peak_y = w.player.pos.y }
+    }
+    if peak_y < 0.8f32 {
+        findings.push(Finding {
+            kind: "dead_jump", status: "reproduced", seed, tick: w.tick,
+            detail: "Jump apex reached only ${peak_y} m (< 0.8 m)",
+        })
+    }
+
+    // Phase C (30 ticks): Place player right south of north wall, turn camera to look south
+    // (wall sits between player and unclipped camera) -> verify camera pulls in front of wall!
+    w.player.pos = vec3(0.0f32, 0.0f32, -4.2f32)
+    w.cam.target = vec3(0.0f32, 1.35f32, -4.2f32)
+    w.cam.yaw = PI
+    w.cam.pitch = 0.14f32
+    w.cam.cur_dist = w.cam.dist
+    let cam_clipped = false
+    for _t in 0u32..30u32 {
+        w.step(InputState {}, dt)
+        let to_eye = w.cam.eye.sub(w.cam.target)
+        let eye_dist = to_eye.len()
+        let hit = ray_aabb(w.cam.target, to_eye.norm(), eye_dist, w.colliders[1u64])
+        if point_inside_aabb(w.cam.eye, w.colliders[1u64], 0.02f32) || hit < eye_dist - 0.05f32 {
+            cam_clipped = true
+        }
+    }
+    if cam_clipped {
+        findings.push(Finding {
+            kind: "camera_inside_wall", status: "reproduced", seed, tick: w.tick,
+            detail: "Follow camera entered or went behind solid north wall without pulling forward",
+        })
+    }
+
+    findings
+}
+
+/// Runs the full 5-bug Planted-Bug Regression Gate + 1 Clean World check.
+/// An engine version may only promote to `live` when `clean_passed && planted_caught == 5`.
+pub fn run_planted_bug_gate() -> GateReport {
+    let clean = run_deterministic_audit(FaultFlags {}, 7u32)
+    let cases: [(str, FaultFlags); 5] = [
+        ("wall_clip", FaultFlags { disable_walls: true }),
+        ("floor_fall_through", FaultFlags { disable_floor: true }),
+        ("frozen_movement", FaultFlags { freeze_move: true }),
+        ("dead_jump", FaultFlags { dead_jump: true }),
+        ("camera_inside_wall", FaultFlags { disable_cam_clip: true }),
+    ]
+    let caught: Vec<str> = []
+    for i in 0u64..cases.len() {
+        let (expected, flags) = cases[i]
+        let f = run_deterministic_audit(flags, 7u32)
+        let hit = for j in 0u64..f.len() {
+            if f[j].kind == expected { break true }
+        } else { false }
+        if hit { caught.push(expected.clone()) }
+    }
+    GateReport {
+        clean_passed: clean.is_empty(),
+        planted_caught: caught.len().to_u32(),
+        planted_total: 5u32,
+        clean_findings: move clean,
+        caught_kinds: move caught,
+    }
+}

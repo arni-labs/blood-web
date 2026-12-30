@@ -21,6 +21,10 @@ pub struct Page {
     pub css: Vec<str> = []
     /// Whether the app uses `web.browser`.
     pub browser: bool = false
+    /// Whether the app uses `web.GpuBuf` (`blood-gpu.min.js`).
+    pub gpu: bool = false
+    /// Whether the app uses `web.AudioBuf` (`blood-audio.min.js`).
+    pub audio: bool = false
     /// Addresses of other sites that the app links to. UniKon opens one with a query only when the page holds it whole, and
     /// the module is packed.
     pub links: Vec<str> = []
@@ -62,6 +66,8 @@ pub fn render(p: Page, host: unikon.Host, app: str, web_dir: str, module: str, d
     let scripts: Vec<str> = []
     scripts.push(text_at(if inside { "$web_dir/pkg/unikon/kit-port.min.js" } else { "$web_dir/pkg/unikon/app-name.min.js" })?)
     if p.browser { scripts.push(text_at("$web_dir/js/blood-browser.min.js")?) }
+    if p.gpu { scripts.push(text_at("$web_dir/js/blood-gpu.min.js")?) }
+    if p.audio { scripts.push(text_at("$web_dir/js/blood-audio.min.js")?) }
     scripts.push(text_at("$web_dir/js/blood-solo.min.js")?)
     let body = web.render_html { v =>
         // The root stands beside what the host may add to the page.

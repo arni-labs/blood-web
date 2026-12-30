@@ -55,6 +55,18 @@ pub const GPU_OP_BIND_ATTRIB_INSTANCED: u8 = 29u8
 pub const GPU_OP_DRAW_ARRAYS_INSTANCED: u8 = 30u8
 pub const GPU_OP_CREATE_TEXTURE_3D_R8: u8 = 31u8
 pub const GPU_OP_BIND_TEXTURE_3D: u8 = 32u8
+pub const GPU_OP_SET_DEPTH: u8 = 33u8
+pub const GPU_OP_SET_CULL: u8 = 34u8
+pub const GPU_OP_CREATE_INDEX_BUFFER: u8 = 35u8
+pub const GPU_OP_DRAW_ELEMENTS: u8 = 36u8
+pub const GPU_OP_DRAW_ELEMENTS_INSTANCED: u8 = 37u8
+pub const GPU_OP_UNIFORM_MAT4V: u8 = 38u8
+pub const GPU_OP_CREATE_DEPTH_FBO: u8 = 39u8
+pub const GPU_OP_POLYGON_OFFSET: u8 = 40u8
+
+pub const GPU_CULL_NONE: u8 = 0u8
+pub const GPU_CULL_BACK: u8 = 1u8
+pub const GPU_CULL_FRONT: u8 = 2u8
 
 /// Reusable batch encoder for `BWGL` v1 frames.
 pub struct GpuBuf {
@@ -398,5 +410,84 @@ pub fn GpuBuf.uniform_4fv(mut b: GpuBuf, name: str, vals: [f32]) {
     b.push_str_ref(name)
     b.push_var(vals.len().to_u32())
     for i in 0..vals.len() { b.push_f32(vals[i]) }
+    b.count += 1u32
+}
+
+/// Enables/disables depth testing (`LEQUAL`), depth writes, and optionally clears the depth buffer.
+pub fn GpuBuf.set_depth(mut b: GpuBuf, enabled: bool, write: bool, clear_depth: bool) {
+    b.ops.push_byte(GPU_OP_SET_DEPTH)
+    b.ops.push_byte(if enabled { 1u8 } else { 0u8 })
+    b.ops.push_byte(if write { 1u8 } else { 0u8 })
+    b.ops.push_byte(if clear_depth { 1u8 } else { 0u8 })
+    b.count += 1u32
+}
+
+/// Sets face culling: `GPU_CULL_NONE`, `GPU_CULL_BACK`, or `GPU_CULL_FRONT`.
+pub fn GpuBuf.set_cull(mut b: GpuBuf, mode: u8) {
+    b.ops.push_byte(GPU_OP_SET_CULL)
+    b.ops.push_byte(mode)
+    b.count += 1u32
+}
+
+/// Creates or replaces a WebGL2 `ELEMENT_ARRAY_BUFFER` holding `u16` or `u32` triangle indices.
+pub fn GpuBuf.create_index_buffer(mut b: GpuBuf, id: u32, bytes: [u8], dynamic: bool) {
+    b.ops.push_byte(GPU_OP_CREATE_INDEX_BUFFER)
+    b.push_var(id)
+    b.push_bytes_ref(bytes)
+    b.ops.push_byte(if dynamic { 1u8 } else { 0u8 })
+    b.count += 1u32
+}
+
+/// Draws indexed geometry from `idx_buf_id` (`is_u32 = false` for `u16`, `true` for `u32`).
+pub fn GpuBuf.draw_elements(mut b: GpuBuf, mode: u8, idx_buf_id: u32, count: u32, is_u32: bool, byte_offset: u32) {
+    b.ops.push_byte(GPU_OP_DRAW_ELEMENTS)
+    b.ops.push_byte(mode)
+    b.push_var(idx_buf_id)
+    b.push_var(count)
+    b.ops.push_byte(if is_u32 { 1u8 } else { 0u8 })
+    b.push_var(byte_offset)
+    b.count += 1u32
+}
+
+/// Draws instanced indexed geometry from `idx_buf_id`.
+pub fn GpuBuf.draw_elements_instanced(
+    mut b: GpuBuf, mode: u8, idx_buf_id: u32, count: u32, is_u32: bool, byte_offset: u32, instances: u32
+) {
+    b.ops.push_byte(GPU_OP_DRAW_ELEMENTS_INSTANCED)
+    b.ops.push_byte(mode)
+    b.push_var(idx_buf_id)
+    b.push_var(count)
+    b.ops.push_byte(if is_u32 { 1u8 } else { 0u8 })
+    b.push_var(byte_offset)
+    b.push_var(instances)
+    b.count += 1u32
+}
+
+/// Uploads an array of `mat_count` column-major 4x4 float matrices (e.g. skeletal bone palette).
+pub fn GpuBuf.uniform_mat4v(mut b: GpuBuf, name: str, mats: [f32]) {
+    let mat_count = (mats.len() / 16u64).to_u32()
+    b.ops.push_byte(GPU_OP_UNIFORM_MAT4V)
+    b.push_str_ref(name)
+    b.push_var(mat_count)
+    let total = mat_count.to_u64() * 16u64
+    for i in 0..total { b.push_f32(mats[i]) }
+    b.count += 1u32
+}
+
+/// Creates a depth-only shadow-map FBO backed by a `DEPTH_COMPONENT24` texture at `depth_tex_id`.
+pub fn GpuBuf.create_depth_fbo(mut b: GpuBuf, fbo_id: u32, depth_tex_id: u32, w: u32, h: u32) {
+    b.ops.push_byte(GPU_OP_CREATE_DEPTH_FBO)
+    b.push_var(fbo_id)
+    b.push_var(depth_tex_id)
+    b.push_var(w)
+    b.push_var(h)
+    b.count += 1u32
+}
+
+/// Sets polygon depth offset (nonzero enables `POLYGON_OFFSET_FILL` for clean shadow maps; `0, 0` disables).
+pub fn GpuBuf.polygon_offset(mut b: GpuBuf, factor: f32, units: f32) {
+    b.ops.push_byte(GPU_OP_POLYGON_OFFSET)
+    b.push_f32(factor)
+    b.push_f32(units)
     b.count += 1u32
 }

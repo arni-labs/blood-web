@@ -1,0 +1,14 @@
+/// Sunspire 3D — 100% Pure-Blood 3D showcase game built on `game3d` + `anomalyco/blood-web`.
+/// Zero app JavaScript, zero Three.js, zero React, zero Quint.
+Package {
+    name: "sunspire3d"
+    src: "."
+    entry: "sunspire3d.bw_call"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_call"] }
+    deps: [
+        Dep { name: "web" }
+        Dep { name: "game3d" }
+    ]
+}

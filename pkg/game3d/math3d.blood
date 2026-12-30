@@ -1,0 +1,277 @@
+/// 3D linear algebra (`Vec3`, `Quat`, `Mat4`) and binary byte-packing helpers for Pure-Blood 3D games.
+namespace game3d
+
+pub const PI: f32 = 3.141592653589793f32
+pub const TAU: f32 = 6.283185307179586f32
+
+@derive(Copy, Eq, Show, web.Wire)
+pub struct Vec3 {
+    pub x: f32 = 0.0f32
+    pub y: f32 = 0.0f32
+    pub z: f32 = 0.0f32
+}
+
+pub fn vec3(x: f32, y: f32, z: f32) -> Vec3 { Vec3 { x, y, z } }
+pub fn Vec3.zero() -> Vec3 { Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 } }
+pub fn Vec3.one() -> Vec3 { Vec3 { x: 1.0f32, y: 1.0f32, z: 1.0f32 } }
+pub fn Vec3.up() -> Vec3 { Vec3 { x: 0.0f32, y: 1.0f32, z: 0.0f32 } }
+
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn Vec3.scale(a: Vec3, s: f32) -> Vec3 { Vec3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+    }
+}
+
+pub fn Vec3.len_sq(a: Vec3) -> f32 { a.x * a.x + a.y * a.y + a.z * a.z }
+pub fn Vec3.len(a: Vec3) -> f32 { std.f32.sqrt(a.len_sq()) }
+pub fn Vec3.flat_len(a: Vec3) -> f32 { std.f32.sqrt(a.x * a.x + a.z * a.z) }
+pub fn Vec3.dist(a: Vec3, b: Vec3) -> f32 { a.sub(b).len() }
+
+pub fn Vec3.norm(a: Vec3) -> Vec3 {
+    let l = a.len()
+    if l > 0.00001f32 { a.scale(1.0f32 / l) } else { Vec3.zero() }
+}
+
+pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f32) -> Vec3 {
+    Vec3 {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        z: a.z + (b.z - a.z) * t,
+    }
+}
+
+pub fn clampf(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+pub fn lerpf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+pub fn minf(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+pub fn maxf(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+pub fn absf(a: f32) -> f32 { if a < 0.0f32 { 0.0f32 - a } else { a } }
+
+/// Shortest signed angle from `from` to `to` in radians (`[-PI, PI]`).
+pub fn angle_diff(from: f32, to: f32) -> f32 {
+    let d = to - from
+    while d > PI { d -= TAU }
+    while d < 0.0f32 - PI { d += TAU }
+    d
+}
+
+/// Exponential smoothing factor `1 - exp(-rate * dt)`.
+pub fn damp(rate: f32, dt: f32) -> f32 {
+    let x = rate * dt
+    if x <= 0.0f32 { 0.0f32 } else if x >= 12.0f32 { 1.0f32 } else { 1.0f32 - std.f32.exp(0.0f32 - x) }
+}
+
+/// Unit quaternion `(x, y, z, w)` for smooth 3D & skeletal bone rotations.
+@derive(Copy, Eq, Show, web.Wire)
+pub struct Quat {
+    pub x: f32 = 0.0f32
+    pub y: f32 = 0.0f32
+    pub z: f32 = 0.0f32
+    pub w: f32 = 1.0f32
+}
+
+pub fn Quat.ident() -> Quat { Quat { x: 0.0f32, y: 0.0f32, z: 0.0f32, w: 1.0f32 } }
+
+pub fn Quat.from_axis_angle(axis: Vec3, rad: f32) -> Quat {
+    let n = axis.norm()
+    let half = rad * 0.5f32
+    let s = std.f32.sin(half)
+    Quat { x: n.x * s, y: n.y * s, z: n.z * s, w: std.f32.cos(half) }
+}
+
+pub fn Quat.from_euler_xyz(rx: f32, ry: f32, rz: f32) -> Quat {
+    let qx = Quat.from_axis_angle(vec3(1.0f32, 0.0f32, 0.0f32), rx)
+    let qy = Quat.from_axis_angle(vec3(0.0f32, 1.0f32, 0.0f32), ry)
+    let qz = Quat.from_axis_angle(vec3(0.0f32, 0.0f32, 1.0f32), rz)
+    qy.mul(qx).mul(qz)
+}
+
+pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }
+}
+
+pub fn Quat.norm(q: Quat) -> Quat {
+    let l = std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if l > 0.00001f32 {
+        let inv = 1.0f32 / l
+        Quat { x: q.x * inv, y: q.y * inv, z: q.z * inv, w: q.w * inv }
+    } else {
+        Quat.ident()
+    }
+}
+
+/// Shortest-arc normalized linear interpolation (fast, artifact-free for skeletal animation).
+pub fn Quat.nlerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+    let sign: f32 = if dot < 0.0f32 { -1.0f32 } else { 1.0f32 }
+    Quat {
+        x: a.x + (b.x * sign - a.x) * t,
+        y: a.y + (b.y * sign - a.y) * t,
+        z: a.z + (b.z * sign - a.z) * t,
+        w: a.w + (b.w * sign - a.w) * t,
+    }.norm()
+}
+
+/// Column-major 4x4 float matrix (16 floats, matching OpenGL / WebGL2 `uniformMatrix4fv`).
+@derive(Copy, Eq, Show)
+pub struct Mat4 {
+    pub m: [f32; 16]
+}
+
+pub fn Mat4.ident() -> Mat4 {
+    Mat4 {
+        m: [
+            1.0f32, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, 1.0f32, 0.0f32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        ],
+    }
+}
+
+pub fn Mat4.mul(a: Mat4, b: Mat4) -> Mat4 {
+    let out: [f32; 16] = [0.0f32; 16]
+    for col in 0u64..4u64 {
+        let c4 = col * 4u64
+        for row in 0u64..4u64 {
+            out[c4 + row] =
+                a.m[row] * b.m[c4] +
+                a.m[4u64 + row] * b.m[c4 + 1u64] +
+                a.m[8u64 + row] * b.m[c4 + 2u64] +
+                a.m[12u64 + row] * b.m[c4 + 3u64]
+        }
+    }
+    Mat4 { m: out }
+}
+
+pub fn Mat4.from_trs(t: Vec3, q: Quat, s: Vec3) -> Mat4 {
+    let n = q.norm()
+    let xx = n.x * n.x
+    let yy = n.y * n.y
+    let zz = n.z * n.z
+    let xy = n.x * n.y
+    let xz = n.x * n.z
+    let yz = n.y * n.z
+    let wx = n.w * n.x
+    let wy = n.w * n.y
+    let wz = n.w * n.z
+    Mat4 {
+        m: [
+            (1.0f32 - 2.0f32 * (yy + zz)) * s.x,
+            (2.0f32 * (xy + wz)) * s.x,
+            (2.0f32 * (xz - wy)) * s.x,
+            0.0f32,
+            (2.0f32 * (xy - wz)) * s.y,
+            (1.0f32 - 2.0f32 * (xx + zz)) * s.y,
+            (2.0f32 * (yz + wx)) * s.y,
+            0.0f32,
+            (2.0f32 * (xz + wy)) * s.z,
+            (2.0f32 * (yz - wx)) * s.z,
+            (1.0f32 - 2.0f32 * (xx + yy)) * s.z,
+            0.0f32,
+            t.x, t.y, t.z, 1.0f32,
+        ],
+    }
+}
+
+pub fn Mat4.translate(t: Vec3) -> Mat4 {
+    let out = Mat4.ident()
+    out.m[12u64] = t.x
+    out.m[13u64] = t.y
+    out.m[14u64] = t.z
+    out
+}
+
+pub fn Mat4.perspective(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let f = 1.0f32 / std.f32.tan(fov_y_rad * 0.5f32)
+    let nf = 1.0f32 / (near - far)
+    let a = if aspect > 0.01f32 { aspect } else { 1.0f32 }
+    Mat4 {
+        m: [
+            f / a, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, f, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, (far + near) * nf, -1.0f32,
+            0.0f32, 0.0f32, 2.0f32 * far * near * nf, 0.0f32,
+        ],
+    }
+}
+
+pub fn Mat4.ortho(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat4 {
+    let rl = 1.0f32 / (right - left)
+    let tb = 1.0f32 / (top - bottom)
+    let fn_ = 1.0f32 / (far - near)
+    Mat4 {
+        m: [
+            2.0f32 * rl, 0.0f32, 0.0f32, 0.0f32,
+            0.0f32, 2.0f32 * tb, 0.0f32, 0.0f32,
+            0.0f32, 0.0f32, -2.0f32 * fn_, 0.0f32,
+            (0.0f32 - (right + left)) * rl,
+            (0.0f32 - (top + bottom)) * tb,
+            (0.0f32 - (far + near)) * fn_,
+            1.0f32,
+        ],
+    }
+}
+
+pub fn Mat4.look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
+    let f = target.sub(eye).norm()
+    let s = f.cross(up).norm()
+    let u = s.cross(f)
+    Mat4 {
+        m: [
+            s.x, u.x, 0.0f32 - f.x, 0.0f32,
+            s.y, u.y, 0.0f32 - f.y, 0.0f32,
+            s.z, u.z, 0.0f32 - f.z, 0.0f32,
+            0.0f32 - s.dot(eye),
+            0.0f32 - u.dot(eye),
+            f.dot(eye),
+            1.0f32,
+        ],
+    }
+}
+
+pub fn Mat4.push_floats(mat: Mat4, mut dst: Vec<f32>) {
+    for i in 0u64..16u64 { dst.push(mat.m[i]) }
+}
+
+// ── Binary LE helpers for vertex/index buffers & glTF/GLB parsing ────────────
+
+pub fn push_f32_le(mut out: std.bytes.Bytes, v: f32) {
+    out.push_u32_le(std.f32.to_bits(v))
+}
+
+pub fn push_u16_le(mut out: std.bytes.Bytes, v: u16) {
+    out.push_u16_le(v)
+}
+
+pub fn read_u16_le(b: [u8], off: u64) -> u16 {
+    if off + 2u64 > b.len() { return 0u16 }
+    b[off].to_u16() | (b[off + 1u64].to_u16() << 8u16)
+}
+
+pub fn read_u32_le(b: [u8], off: u64) -> u32 {
+    if off + 4u64 > b.len() { return 0u32 }
+    b[off].to_u32()
+        | (b[off + 1u64].to_u32() << 8u32)
+        | (b[off + 2u64].to_u32() << 16u32)
+        | (b[off + 3u64].to_u32() << 24u32)
+}
+
+pub fn read_f32_le(b: [u8], off: u64) -> f32 {
+    std.f32.from_bits(read_u32_le(b, off))
+}

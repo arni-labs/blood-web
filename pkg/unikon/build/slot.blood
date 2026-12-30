@@ -65,7 +65,7 @@ pub fn prepare(t: Tools, n: u64) -> Result<(), str> needs { std.sys.Fs, std.sys.
     let dir = slot_dir(t, n)
     let made: Result<(), std.sys.IoError> = try {
         std.sys.Fs.remove_tree("$dir/lib")?
-        for name in ["web", "web_build", "unikon"] { copy_sources("${t.web}/pkg/$name", "$dir/lib/$name")? }
+        for name in ["web", "web_build", "game3d", "unikon"] { copy_sources("${t.web}/pkg/$name", "$dir/lib/$name")? }
         write_text("$dir/workspace.blood", WORKSPACE)?
     }
     if made is .Err(e) { return .Err("$e") }

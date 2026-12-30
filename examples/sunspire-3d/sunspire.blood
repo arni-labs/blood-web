@@ -1,0 +1,350 @@
+/// Sunspire 3D — playable 100% Pure-Blood 3D island platformer on `game3d` + `blood-web`.
+/// Demonstrates:
+/// - Real-time 2-pass soft shadow-mapped PBR rendering over `blood-gpu`
+/// - 10-bone GPU-skinned character with distance-matched locomotion (zero foot skating)
+/// - Deterministic swept 3D wall/floor collisions (zero wall clipping) & wall-aware follow camera
+/// - Full desktop (WASD + Space + Shift + drag orbit) & touch/phone controls + WebAudio chimes
+namespace sunspire3d
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct Props {
+    pub seed: u32 = 7u32
+}
+
+@derive(Eq, Show, web.Wire)
+pub struct State {
+    pub world: game3d.World
+    pub loc: game3d.LocomotionState
+    pub gpu_ready: bool = false
+    pub audio_ready: bool = false
+    pub muted: bool = false
+    pub world_icount: u32 = 0u32
+    pub hero_icount: u32 = 0u32
+    pub star_icount: u32 = 0u32
+    pub key_w: bool = false
+    pub key_s: bool = false
+    pub key_a: bool = false
+    pub key_d: bool = false
+    pub key_jump: bool = false
+    pub key_sprint: bool = false
+    pub key_ql: bool = false
+    pub key_qr: bool = false
+    pub dragging: bool = false
+    pub last_px: f32 = 0.0f32
+    pub last_py: f32 = 0.0f32
+    pub pending_yaw: f32 = 0.0f32
+    pub pending_pitch: f32 = 0.0f32
+    pub hud_stars: u32 = 0u32
+    pub hud_state: u32 = 0u32
+    pub hud_jumps: u32 = 0u32
+    pub hud_walls: u32 = 0u32
+    pub fps: u32 = 60u32
+    pub frame_count: u32 = 0u32
+    pub gate_caught: u32 = 5u32
+    pub gate_total: u32 = 5u32
+    pub gate_ok: bool = true
+}
+
+impl Default for State {
+    fn default() -> State { init(Props {}) }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    Key(u8, bool)
+    TouchDir(u8, bool)
+    TouchJump(bool)
+    DragStart(f32, f32)
+    DragMove(f32, f32)
+    DragEnd
+    ToggleMute
+    Reset
+}
+
+pub fn init(move p: Props) -> State {
+    let seed = if p.seed == 0u32 { 7u32 } else { p.seed }
+    let (w, _wm) = game3d.build_sunspire_world(seed)
+    let gate = game3d.run_planted_bug_gate()
+    State {
+        world: move w,
+        loc: game3d.LocomotionState {},
+        gate_caught: gate.planted_caught,
+        gate_total: gate.planted_total,
+        gate_ok: gate.clean_passed && gate.planted_caught == gate.planted_total,
+    }
+}
+
+priv fn synth_chime(freq_a: f32, freq_b: f32, dur_s: f32) -> Vec<f32> {
+    let sr: u32 = 22050u32
+    let n = (dur_s * sr.to_f32()).to_u64()
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0u64..n {
+        let t = i.to_f32() / sr.to_f32()
+        let p = t / dur_s
+        let env = (1.0f32 - p) * (1.0f32 - p) * game3d.minf(1.0f32, t * 80.0f32)
+        let f = game3d.lerpf(freq_a, freq_b, p)
+        out.push(std.f32.sin(game3d.TAU * f * t) * env * 0.38f32)
+    }
+    out
+}
+
+priv fn ensure_audio(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.audio_ready { return }
+    s.audio_ready = true
+    let ab = web.AudioBuf.new()
+    ab.unlock()
+    ab.load_pcm_f32(1u32, 22050u32, 1u16, synth_chime(290.0f32, 540.0f32, 0.14f32))
+    ab.load_pcm_f32(2u32, 22050u32, 1u16, synth_chime(660.0f32, 1180.0f32, 0.24f32))
+    c.audio(ab.to_vec())
+}
+
+priv fn play_sfx(s: State, sound_id: u32, mut c: web.Cmds<Msg>) {
+    if s.muted || !s.audio_ready { return }
+    let ab = web.AudioBuf.new()
+    ab.play(sound_id, sound_id, 0.55f32, 1.0f32, 0.0f32, false, 0.0f32)
+    c.audio(ab.to_vec())
+}
+
+pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
+    match msg {
+        .Key(code, down) => {
+            if down { ensure_audio(mut s, mut c) }
+            if code == 1u8 { s.key_w = down }
+            else if code == 2u8 { s.key_s = down }
+            else if code == 3u8 { s.key_a = down }
+            else if code == 4u8 { s.key_d = down }
+            else if code == 5u8 { s.key_jump = down }
+            else if code == 6u8 { s.key_sprint = down }
+            else if code == 7u8 { s.key_ql = down }
+            else if code == 8u8 { s.key_qr = down }
+            c.skip_draw()
+        },
+        .TouchDir(dir, down) => {
+            if down { ensure_audio(mut s, mut c) }
+            if dir == 1u8 { s.key_w = down }
+            else if dir == 2u8 { s.key_s = down }
+            else if dir == 3u8 { s.key_a = down }
+            else if dir == 4u8 { s.key_d = down }
+            c.skip_draw()
+        },
+        .TouchJump(down) => {
+            if down { ensure_audio(mut s, mut c) }
+            s.key_jump = down
+            c.skip_draw()
+        },
+        .DragStart(x, y) => {
+            ensure_audio(mut s, mut c)
+            s.dragging = true
+            s.last_px = x
+            s.last_py = y
+            c.skip_draw()
+        },
+        .DragMove(x, y) => {
+            if s.dragging {
+                s.pending_yaw -= (x - s.last_px) * 0.008f32
+                s.pending_pitch += (y - s.last_py) * 0.006f32
+                s.last_px = x
+                s.last_py = y
+            }
+            c.skip_draw()
+        },
+        .DragEnd => {
+            s.dragging = false
+            c.skip_draw()
+        },
+        .ToggleMute => {
+            s.muted = !s.muted
+            let ab = web.AudioBuf.new()
+            ab.set_muted(s.muted)
+            c.audio(ab.to_vec())
+        },
+        .Reset => {
+            let (w, _wm) = game3d.build_sunspire_world(s.world.seed)
+            s.world = move w
+            s.loc = game3d.LocomotionState {}
+            s.hud_stars = 0u32
+            s.hud_state = 0u32
+            s.hud_jumps = 0u32
+            s.hud_walls = 0u32
+        },
+    }
+}
+
+pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
+    let dt = game3d.clampf(fi.dt, 0.004f32, 0.045f32)
+    s.frame_count += 1u32
+    let inst_fps = (1.0f32 / dt).to_u32()
+    s.fps = (s.fps * 7u32 + inst_fps) / 8u32
+
+    let g = web.GpuBuf.new()
+    if !s.gpu_ready {
+        s.gpu_ready = true
+        let (_w, world_mesh) = game3d.build_sunspire_world(s.world.seed)
+        let hero_mesh = game3d.build_hero_mesh()
+        let star_mesh = game3d.build_star_mesh()
+        s.world_icount = world_mesh.index_count
+        s.hero_icount = hero_mesh.index_count
+        s.star_icount = star_mesh.index_count
+        game3d.init_gpu_pipeline(mut g)
+        game3d.upload_mesh(mut g, game3d.MESH_WORLD, world_mesh)
+        game3d.upload_mesh(mut g, game3d.MESH_HERO, hero_mesh)
+        game3d.upload_mesh(mut g, game3d.MESH_STAR, star_mesh)
+    }
+
+    let mx: f32 = (if s.key_d { 1.0f32 } else { 0.0f32 }) - (if s.key_a { 1.0f32 } else { 0.0f32 })
+    let mz: f32 = (if s.key_w { 1.0f32 } else { 0.0f32 }) - (if s.key_s { 1.0f32 } else { 0.0f32 })
+    let kyaw: f32 = ((if s.key_ql { 1.0f32 } else { 0.0f32 }) - (if s.key_qr { 1.0f32 } else { 0.0f32 })) * 2.1f32 * dt
+    let inp = game3d.InputState {
+        move_x: mx,
+        move_z: mz,
+        jump: s.key_jump,
+        sprint: s.key_sprint,
+        yaw_delta: s.pending_yaw + kyaw,
+        pitch_delta: s.pending_pitch,
+    }
+    s.pending_yaw = 0.0f32
+    s.pending_pitch = 0.0f32
+
+    let prev_jumps = s.world.player.jumps_made
+    let prev_collected = s.world.collected
+
+    s.world.step(inp, dt)
+    s.loc.step(s.world.player, dt)
+
+    if s.world.player.jumps_made > prev_jumps { play_sfx(s, 1u32, mut c) }
+    if s.world.collected > prev_collected { play_sfx(s, 2u32, mut c) }
+
+    game3d.render_world_frame(
+        mut g, s.world, s.loc,
+        s.world_icount, s.hero_icount, s.star_icount,
+        fi.width, fi.height, fi.dpr,
+    )
+    c.gpu("#stage", g.to_vec())
+
+    // Only re-render lightweight DOM HUD when visible numbers change!
+    let hud_changed = s.world.collected != s.hud_stars
+        || s.loc.state != s.hud_state
+        || s.world.player.jumps_made != s.hud_jumps
+        || (s.frame_count % 30u32 == 0u32)
+    if hud_changed {
+        s.hud_stars = s.world.collected
+        s.hud_state = s.loc.state
+        s.hud_jumps = s.world.player.jumps_made
+        s.hud_walls = s.world.player.wall_hits
+    } else {
+        c.skip_draw()
+    }
+    true
+}
+
+priv fn state_label(st: u32) -> str {
+    if st == game3d.ANIM_WALK { "WALK" }
+    else if st == game3d.ANIM_RUN { "RUN" }
+    else if st == game3d.ANIM_LEAP { "LEAP" }
+    else if st == game3d.ANIM_FALL { "FALL" }
+    else { "IDLE" }
+}
+
+priv fn bind_key(mut v: web.View<Msg>, id: str, key: str, code: u8) {
+    v.on_shortcut("${id}_d", key, .{ keyup: false, shift: false, prevent: true }) { move _ => .Key(code, true) }
+    v.on_shortcut("${id}_u", key, .{ keyup: true, shift: false, prevent: false }) { move _ => .Key(code, false) }
+    if key != "Shift" {
+        v.on_shortcut("${id}_sd", key, .{ keyup: false, shift: true, prevent: true }) { move _ => .Key(code, true) }
+        v.on_shortcut("${id}_su", key, .{ keyup: true, shift: true, prevent: false }) { move _ => .Key(code, false) }
+    }
+}
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    bind_key(mut v, "w", "w", 1u8)
+    bind_key(mut v, "up", "ArrowUp", 1u8)
+    bind_key(mut v, "s", "s", 2u8)
+    bind_key(mut v, "dn", "ArrowDown", 2u8)
+    bind_key(mut v, "a", "a", 3u8)
+    bind_key(mut v, "lt", "ArrowLeft", 3u8)
+    bind_key(mut v, "d", "d", 4u8)
+    bind_key(mut v, "rt", "ArrowRight", 4u8)
+    bind_key(mut v, "sp", " ", 5u8)
+    bind_key(mut v, "sh", "Shift", 6u8)
+    bind_key(mut v, "q", "q", 7u8)
+    bind_key(mut v, "e", "e", 8u8)
+
+    v.div(class: "game-shell") { v =>
+        v.el("canvas", .{ id: "stage", class: "stage" }) { v =>
+            v.on(web.POINTER_DOWN) { ev => .Some(.DragStart(ev.x, ev.y)) }
+            v.on(web.POINTER_MOVE) { ev => .Some(.DragMove(ev.x, ev.y)) }
+            v.on(web.POINTER_UP) { _ => .Some(.DragEnd) }
+            v.on(web.POINTER_CANCEL) { _ => .Some(.DragEnd) }
+        }
+
+        // Top HUD bar
+        v.div(class: "hud-top") { v =>
+            v.div(class: "hud-group") { v =>
+                v.span(class: "chip chip-brand") { v => v.text("Sunspire 3D · Pure Blood") }
+                v.span(class: "chip chip-gold") { v => v.text("★ ${s.world.collected} / ${s.world.pickups.len()}") }
+                v.span(class: "chip") { v => v.text("${state_label(s.loc.state)} · ${s.fps} FPS") }
+                v.span(class: "chip chip-ok") { v => v.text("Gate ${s.gate_caught}/${s.gate_total}") }
+            }
+            v.div(class: "hud-group") { v =>
+                v.button("mute", if s.muted { "🔇" } else { "🔊" }, .ToggleMute, class: "hud-btn", label: "Toggle sound")
+                v.button("reset", "Reset", .Reset, class: "hud-btn")
+            }
+        }
+
+        // Telemetry data attribute for automated browser QA (no JS needed!)
+        v.div(class: "hud-hint") { v =>
+            v.attr("data-pos", "${s.world.player.pos.x},${s.world.player.pos.y},${s.world.player.pos.z}")
+            v.attr("data-state", state_label(s.loc.state))
+            v.attr("data-stars", "${s.world.collected}")
+            v.attr("data-jumps", "${s.world.player.jumps_made}")
+            v.attr("data-steps", "${s.loc.steps_counted}")
+            v.attr("data-frames", "${s.frame_count}")
+            v.text("WASD / Arrows: Move · Space: Jump · Drag or Q/E: Orbit · 0% App JS")
+        }
+
+        // Phone-friendly touch controls (48px+ targets)
+        v.div(class: "touch-pad") { v =>
+            v.div(class: "dpad") { v =>
+                v.el("button", .{ key: "t_up", class: "pad-btn pad-up", label: "Forward" }) { v =>
+                    v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(1u8, true)) }
+                    v.on(web.POINTER_UP) { _ => .Some(.TouchDir(1u8, false)) }
+                    v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(1u8, false)) }
+                    v.text("▲")
+                }
+                v.el("button", .{ key: "t_lt", class: "pad-btn pad-lt", label: "Left" }) { v =>
+                    v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(3u8, true)) }
+                    v.on(web.POINTER_UP) { _ => .Some(.TouchDir(3u8, false)) }
+                    v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(3u8, false)) }
+                    v.text("◀")
+                }
+                v.el("button", .{ key: "t_rt", class: "pad-btn pad-rt", label: "Right" }) { v =>
+                    v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(4u8, true)) }
+                    v.on(web.POINTER_UP) { _ => .Some(.TouchDir(4u8, false)) }
+                    v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(4u8, false)) }
+                    v.text("▶")
+                }
+                v.el("button", .{ key: "t_dn", class: "pad-btn pad-dn", label: "Back" }) { v =>
+                    v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(2u8, true)) }
+                    v.on(web.POINTER_UP) { _ => .Some(.TouchDir(2u8, false)) }
+                    v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(2u8, false)) }
+                    v.text("▼")
+                }
+            }
+            v.el("button", .{ key: "t_jmp", class: "jump-btn", label: "Jump" }) { v =>
+                v.on(web.POINTER_DOWN) { _ => .Some(.TouchJump(true)) }
+                v.on(web.POINTER_UP) { _ => .Some(.TouchJump(false)) }
+                v.on(web.POINTER_CANCEL) { _ => .Some(.TouchJump(false)) }
+                v.text("JUMP")
+            }
+        }
+    }
+}
+
+pub fn app() -> web.Part<State, Msg, Props> {
+    web.Part.from<State, Msg, Props>("sunspire3d", init, draw, on)
+        .on_frame(on_frame)
+}
+
+@export("bw_call")
+pub fn bw_call(op: u32, h: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
+    web.abi.serve({ mut b => b.add(app()) }, op, h, arg, input, mut out)
+}
