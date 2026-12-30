@@ -1,0 +1,35 @@
+/// The dates below are those of `date -r` on macOS for the same moments and zones.
+namespace web.browser
+
+// London in 2026: summer time from 29 March 01:00 UTC to 25 October 01:00 UTC.
+priv fn london() -> Clock {
+    Clock {
+        zone: "Europe/London", here: "UTC", now: 0, hour12: false,
+        shifts: [Shift { from: 1_760_000_000_000, minutes: 60 }, Shift { from: 1_761_440_400_000, minutes: 0 }, Shift { from: 1_774_746_000_000, minutes: 60 }, Shift { from: 1_792_890_000_000, minutes: 0 }],
+    }
+}
+
+test "a moment is shown as its zone's walls show it" {
+    let k = london()
+    assert k.civil(1_774_745_999_000) == Civil { year: 2026, month: 3, day: 29, weekday: 0, hour: 0, minute: 59 }
+    assert k.civil(1_774_746_000_000) == Civil { year: 2026, month: 3, day: 29, weekday: 0, hour: 2, minute: 0 }
+    let ny = Clock { shifts: [Shift { from: 0, minutes: -300 }], hour12: true }
+    let t = ny.civil(1_798_520_700_000)
+    assert "${t.date()} ${t.weekday_name()} ${t.month_name()} ${ny.time(1_798_520_700_000)}" == "2026-12-29 Tuesday December 12:05 AM"
+    assert Clock {}.civil(951_782_400_000).date() == "2000-02-29"
+    assert Clock {}.civil(-1).date() == "1969-12-31"
+}
+
+test "every quarter hour of a year goes to the wall and back, but for the hour that comes twice" {
+    let k = london()
+    let at: i64 = 1_767_225_600_000
+    while at < 1_798_761_600_000 {
+        let t = k.civil(at)
+        let back = k.moment(t.year, t.month, t.day, t.hour, t.minute)
+        let twice = at >= 1_792_890_000_000 && at < 1_792_893_600_000
+        assert back == (if twice { at - 3_600_000 } else { at })
+        at += 900_000
+    }
+    // 01:30 on 29 March doesn't exist: it is taken as 02:30.
+    assert k.time(k.moment(2026, 3, 29, 1, 30)) == "02:30"
+}

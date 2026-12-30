@@ -1,0 +1,155 @@
+/// `web.browser`: the time zones, the clipboard, and what the browser keeps or saves, for a page that loads
+/// `js/blood-browser.js` before the runtime. A part asks with a key, as for `Cmds.fetch`, and hears the answer in `draw`.
+namespace web.browser
+
+/// The time in one zone. The browser says when that zone's clocks change, and from then on every date is worked out
+/// here, so a list of a thousand times asks nothing more.
+@derive(Eq, Show, std.Json, web.Wire)
+pub struct Clock {
+    /// Whose time it is: `"Europe/London"`.
+    pub zone: str = "UTC"
+    /// The browser's own zone.
+    pub here: str = "UTC"
+    /// When it was asked, in milliseconds.
+    pub now: i64 = 0
+    /// If the person reads `5:00 PM` and not `17:00`.
+    pub hour12: bool = false
+    pub shifts: Vec<Shift> = []
+}
+
+/// From `from` on, the zone is `minutes` ahead of UTC.
+@derive(Copy, Eq, Show, std.Json, web.Wire)
+pub struct Shift { pub from: i64, pub minutes: i64 }
+
+/// A moment as a wall shows it.
+@derive(Copy, Eq, Show, web.Wire)
+pub struct Civil {
+    pub year: i64
+    /// 1 to 12.
+    pub month: i64
+    pub day: i64
+    /// 0 is Sunday.
+    pub weekday: i64
+    pub hour: i64
+    pub minute: i64
+}
+
+/// Asks for the clock of `zone`, or of the browser's own zone for `""` or a zone it doesn't know.
+/// It knows the clock changes from a year ago to two years ahead.
+pub fn ask_clock<M>(mut c: web.Cmds<M>, key: str, zone: str = "") {
+    c.fetch(key, "port:browser/clock?zone=${web.percent_encode(zone)}")
+}
+
+pub fn on_clock<M>(mut v: web.View<M>, key: str, send: (move Clock) -> M) {
+    v.on_fetch(key) { move r => send(decoded<Clock>(move r) ?? Clock {}) }
+}
+
+/// Asks for the name of every zone the browser knows.
+pub fn ask_zones<M>(mut c: web.Cmds<M>, key: str) { c.fetch(key, "port:browser/zones") }
+
+pub fn on_zones<M>(mut v: web.View<M>, key: str, send: (move Vec<str>) -> M) {
+    v.on_fetch(key) { move r => send(decoded<Vec<str>>(move r) ?? []) }
+}
+
+/// Copies `text`. Do it on a press. `on_done(key)` says if it went.
+pub fn copy<M>(mut c: web.Cmds<M>, key: str, text: str) {
+    c.fetch(key, "port:browser/copy", .{ method: .Post, body: .Text(text.clone()) })
+}
+
+/// Saves `text` as the file `name`. Do it on a press.
+pub fn save<M>(mut c: web.Cmds<M>, key: str, name: str, mime: str, text: str) {
+    c.fetch(key, "port:browser/save/${web.percent_encode(name)}?type=${web.percent_encode(mime)}", .{ method: .Post, body: .Text(text.clone()) })
+}
+
+/// Keeps `text` under `name` in this browser, until it is forgotten.
+pub fn keep<M>(mut c: web.Cmds<M>, name: str, text: str) {
+    c.fetch("browser:keep", "port:browser/kept/${web.percent_encode(name)}", .{ method: .Put, body: .Text(text.clone()) })
+}
+
+pub fn forget<M>(mut c: web.Cmds<M>, name: str) {
+    c.fetch("browser:keep", "port:browser/kept/${web.percent_encode(name)}", .{ method: .Delete })
+}
+
+/// Asks for what is kept under `name`. `on_kept(key)` gives it, or `None`.
+pub fn ask_kept<M>(mut c: web.Cmds<M>, key: str, name: str) { c.fetch(key, "port:browser/kept/${web.percent_encode(name)}") }
+
+pub fn on_kept<M>(mut v: web.View<M>, key: str, send: (move Option<str>) -> M) {
+    v.on_fetch(key) { move r => send(if r is .Ok(reply) { .Some(reply.text()) } else { .None }) }
+}
+
+pub fn on_done<M>(mut v: web.View<M>, key: str, send: bool -> M) {
+    v.on_fetch(key) { move r => send(r is .Ok(_)) }
+}
+
+priv fn decoded<T: std.Json>(move r: Result<web.Reply, web.FetchErr>) -> Option<T> {
+    let .Ok(reply) = r else { return .None }
+    match try { std.json.decode<T>(reply.text())? } { .Ok(x) => .Some(move x), .Err(_) => .None }
+}
+
+priv const DAY: i64 = 86_400_000
+priv const MINUTE: i64 = 60_000
+
+/// How many minutes the zone is ahead of UTC at `at`.
+pub fn Clock.offset(k: Clock, at: i64) -> i64 {
+    let minutes = if k.shifts.is_empty() { 0 } else { k.shifts[0].minutes }
+    for s in k.shifts { if s.from <= at { minutes = s.minutes } }
+    minutes
+}
+
+pub fn Clock.civil(k: Clock, at: i64) -> Civil {
+    let local = at + k.offset(at) * MINUTE
+    let days = local.div_floor(DAY)
+    let minutes = (local - days * DAY) / MINUTE
+    // Howard Hinnant's `civil_from_days`: years start in March, so that a leap day is the last of its year.
+    let z = days + 719_468
+    let era = z.div_floor(146_097)
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    Civil {
+        year: yoe + era * 400 + (if month <= 2 { 1 } else { 0 }), month, day: doy - (153 * mp + 2) / 5 + 1,
+        weekday: (days + 4) - (days + 4).div_floor(7) * 7, hour: minutes / 60, minute: minutes % 60,
+    }
+}
+
+/// When a wall in this zone shows that date and time. Of a time that comes twice it is the first, and a time that is
+/// skipped is as much later as the clocks jump.
+pub fn Clock.moment(k: Clock, year: i64, month: i64, day: i64, hour: i64, minute: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = y.div_floor(400)
+    let yoe = y - era * 400
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+    let local = days * DAY + (hour * 60 + minute) * MINUTE
+    // The offset before any change near it, then the one after, whichever shows that time.
+    let before = local - k.offset(local - DAY) * MINUTE
+    if k.offset(before) == k.offset(local - DAY) { return before }
+    let after = local - k.offset(local + DAY) * MINUTE
+    if k.offset(after) == k.offset(local + DAY) { after } else { before }
+}
+
+/// `"17:05"`, or `"5:05 PM"` for someone who reads it so.
+pub fn Clock.time(k: Clock, at: i64) -> str {
+    let t = k.civil(at)
+    let mm = if t.minute < 10 { "0${t.minute}" } else { "${t.minute}" }
+    if !k.hour12 { return "${if t.hour < 10 { "0" } else { "" }}${t.hour}:$mm" }
+    let h = if t.hour % 12 == 0 { 12 } else { t.hour % 12 }
+    "$h:$mm ${if t.hour < 12 { "AM" } else { "PM" }}"
+}
+
+/// `"2026-12-29"`.
+pub fn Civil.date(t: Civil) -> str {
+    "${t.year}-${if t.month < 10 { "0" } else { "" }}${t.month}-${if t.day < 10 { "0" } else { "" }}${t.day}"
+}
+
+pub fn Civil.weekday_name(t: Civil) -> str {
+    let names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    names[t.weekday.to_u64()].clone()
+}
+
+pub fn Civil.month_name(t: Civil) -> str {
+    let names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    names[(t.month - 1).to_u64()].clone()
+}
