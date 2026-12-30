@@ -2,7 +2,7 @@
 ///
 ///     unikon-build --web <blood-web> --work <dir> --prepare               makes the slots ready; needs the network once
 ///     unikon-build --web <blood-web> --work <dir> --source <dir> --out page.html     builds a folder that holds ui/
-///     unikon-build --web <blood-web> --work <dir> --port 3792 [--key-file FILE]      serves
+///     unikon-build --web <blood-web> --work <dir> --port 3792 [--key-file FILE] [--open]      serves
 ///
 ///     POST [/<key>]/build   {"files": {"ui/main.blood": "..."}, "media": {...}, "init": {"app": {"id", "name", "summary"}}}
 ///          ->  {"ok": true, "page": "...", "bytes", "build_ms", "ready_ms", "steps", "warnings": []}
@@ -38,6 +38,8 @@ pub struct Args {
     pub title: str
     @cli.Command(long: "port", help: "The port to serve on, at 127.0.0.1", default: "3792")
     pub port: u16
+    @cli.Command(long: "open", help: "Serve on every address of this machine, for a proxy in front of it. Needs --key-file")
+    pub open: bool
     @cli.Command(long: "key-file", help: "Answer only under /<key>/, with the key in this file", default: "")
     pub key_file: str
 }
@@ -59,7 +61,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, http.WorkerLimitExce
         if !args.source.is_empty() { return build_folder(t, args)? }
         let key = if args.key_file.is_empty() { "" } else { std.sys.Fs.read_text(args.key_file)?.trim().clone() }
         if !args.key_file.is_empty() && key.len() < 16 { std.sys.Stdio.eprintln("the key is shorter than 16 characters"); return 1 }
-        serve(t, args.slots, args.port, key)?
+        if args.open && key.is_empty() { std.sys.Stdio.eprintln("--open needs --key-file: anyone who reaches this machine could build"); return 1 }
+        serve(t, args.slots, args.port, key, args.open)?
         0
     }
 }

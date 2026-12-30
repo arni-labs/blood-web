@@ -58,8 +58,8 @@ priv layer Routes(key: str): http.Exchange {
     }
 }
 
-/// Answers builds on 127.0.0.1 until the process is told to stop.
-pub fn serve(t: Tools, slots: u64, port: u16, key: str)
+/// Answers builds until the process is told to stop, on 127.0.0.1 or, when `open`, on every address of the machine.
+pub fn serve(t: Tools, slots: u64, port: u16, key: str, open: bool)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
     fails { std.sys.IoError, http.WorkerLimitExceeded }
 {
@@ -70,9 +70,9 @@ pub fn serve(t: Tools, slots: u64, port: u16, key: str)
     let pool = http.WorkerPool.new(.{ workers: slots, offload: .{ max_in_flight: slots * 4, retry_after_secs: .Some(10) }, max_response_bytes: PAGE_BYTES * 2 })?
     defer pool.release()
     provide { Desk.Live(t, free), Handler, Routes(key), http.SseHub.None, http.Ticker.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
-        let (srv, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port, config: .{ max_body: BODY_BYTES }, drain_ms: CALL_MS })?
+        let (srv, handle) = http.BoundServer.bind(.{ addr: if open { 0u32 } else { http.LOOPBACK }, port, config: .{ max_body: BODY_BYTES }, drain_ms: CALL_MS })?
         defer handle.release()
-        std.sys.Stdio.eprintln("unikon-build: http://127.0.0.1:${srv.port()} with $slots slots")
+        std.sys.Stdio.eprintln("unikon-build: port ${srv.port()} with $slots slots")
         scope {
             let work = fork { pool.run() }
             let served: Option<()> = try srv.run()
