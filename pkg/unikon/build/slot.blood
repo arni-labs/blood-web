@@ -163,7 +163,9 @@ priv fn write_source(dir: str, s: Source, app: About) needs { std.sys.Fs } fails
     write_text("$dir/page/package.blood", PAGE_PACKAGE.replace("NAME", s.name))?
     let css: Vec<str> = []
     for file in s.css { css.push(std.json.encode("ui/$file")) }
-    write_text("$dir/page/page.blood", page_module(s.name, literal(app.name), literal(app.summary), std.text.join(css, ", ")))?
+    let addresses = [literal(at) for (_, at) in s.links]
+    if !s.links.is_empty() { write_text("$dir/ui/links.blood", links_module(s.name, s.links))? }
+    write_text("$dir/page/page.blood", page_module(s.name, literal(app.name), literal(app.summary), std.text.join(css, ", "), std.text.join(addresses, ", ")))?
 }
 
 /// `s` as a Blood string on one line.

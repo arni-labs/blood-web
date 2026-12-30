@@ -139,6 +139,7 @@ The builder takes a folder of source and writes the module and page packages its
 ```
 ui/main.blood          namespace trips, Props { host: unikon.Host } and pub fn app() -> web.Part<State, Msg, Props>
 ui/*.blood             more of the same namespace; ui/*_tests.blood are run, and a failing one stops the build
+ui/links.json          {"menu": "https://example.org/menu"}: the source has it as LINKS.menu
 ui/main.css, ui/*.css  main.css first, then by name; url("./sea.jpg") is a file beside the stylesheet
 ```
 

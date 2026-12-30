@@ -5,6 +5,8 @@ namespace unikon_build
 pub const SOURCE_BYTES: u64 = 8_000_000
 /// The file every interface starts from.
 pub const ENTRY: str = "ui/main.blood"
+/// The one file that may hold an address of another site.
+pub const LINKS: str = "ui/links.json"
 
 /// The body of a build request.
 @derive(std.Json)
@@ -44,6 +46,8 @@ pub struct Source {
     /// The stylesheets, in the order the page has them: `main.css` first, then the others by path.
     pub css: Vec<str>
     pub tests: Vec<str>
+    /// The other sites the interface links to, by name, from `ui/links.json`. Its source has them as `LINKS.<name>`.
+    pub links: Vec<(str, str)>
 }
 
 /// `r` as files to build, or one line for each thing that is wrong.
@@ -54,6 +58,7 @@ pub fn Source.of(r: Request) -> Result<Source, Vec<str>> {
     let tests: Vec<str> = []
     // A stylesheet names a kept file by its path here, and the page by its address at the host.
     let kept: Vec<(str, str)> = []
+    let links: Vec<(str, str)> = []
     let size: u64 = 0
     for path in r.media.keys_view() {
         let Some(value) = r.media.get_view(path) else { continue }
@@ -95,6 +100,17 @@ pub fn Source.of(r: Request) -> Result<Source, Vec<str>> {
             files.push(File { path: name.clone(), bytes: std.bytes.of_str(with_addresses(text.to_owned(), name, kept)) })
             continue
         }
+        if path == LINKS {
+            match try std.json.decode<Map<str, str>>(text) {
+                .Ok(all) => for key in all.keys_view() {
+                    if !is_word(key) { wrong.push("$LINKS: $key can't be a name in Blood. Use lowercase letters, digits and _."); continue }
+                    links.push((key.clone(), all.get(key) ?? ""))
+                },
+                .Err(_) => wrong.push("$LINKS: write it as an object of name to address, such as {\"menu\": \"https://example.org/menu\"}."),
+            }
+            continue
+        }
+        if path == "ui/links.blood" { wrong.push("$path: the builder writes this file, from $LINKS."); continue }
         if name.ends_with("_tests.blood") { tests.push(name.clone()) }
         files.push(File { path: move name, bytes: std.bytes.of_str(text) })
     }
@@ -114,7 +130,7 @@ pub fn Source.of(r: Request) -> Result<Source, Vec<str>> {
             },
         },
     }
-    if wrong.is_empty() { .Ok(Source { name, files: move files, css: move css, tests: move tests }) } else { .Err(move wrong) }
+    if wrong.is_empty() { .Ok(Source { name, files: move files, css: move css, tests: move tests, links: move links }) } else { .Err(move wrong) }
 }
 
 priv fn where_files_go() -> str { "a file is ui/<path>, with letters, digits, - and _ in its names." }
@@ -139,14 +155,18 @@ priv fn package_of(text: str) -> Option<str> {
         if l.is_empty() || l.starts_with("//") { continue }
         if !l.starts_with("namespace ") { return .None }
         let word = l[10..l.len()].trim().clone()
-        if word.is_empty() || word.byte(0) < 'a' || word.byte(0) > 'z' { return .None }
-        for i in 0..word.len() {
-            let c = word.byte(i)
-            if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') { return .None }
-        }
-        return .Some(word)
+        return if is_word(word) { .Some(word) } else { .None }
     }
     .None
+}
+
+priv fn is_word(w: str) -> bool {
+    if w.is_empty() || w.byte(0) < 'a' || w.byte(0) > 'z' { return false }
+    for i in 0..w.len() {
+        let c = w.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') { return false }
+    }
+    true
 }
 
 /// The host's address of a kept file: `/_m/<sha256>.<ending>`.

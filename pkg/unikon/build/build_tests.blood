@@ -54,6 +54,15 @@ test "an app's name stays a word in the program that writes its page" {
     assert literal("Trips") == "\"Trips\""
     assert literal("a\"b\\c\nd") == "\"a\\\"b\\\\c d\""
     assert literal("$$x") == "\"$$$$x\""
-    let page = page_module("trips", literal("SUMMARY NAME"), literal("\" + evil() + \""), "")
+    let page = page_module("trips", literal("SUMMARY NAME"), literal("\" + evil() + \""), "", "")
     assert page.contains("title: \"SUMMARY NAME\", description: \"\\\" + evil() + \\\"\", css: []")
+}
+
+test "links to other sites come from ui/links.json" {
+    let .Ok(s) = asked([("ui/main.blood", TRIPS), ("ui/links.json", r#"{"menu":"https://example.org/menu?lang=en"}"#)]) else { assert false; return }
+    assert s.files.len() == 1
+    assert links_module("trips", s.links).contains("pub const LINKS: Links = Links { menu: \"https://example.org/menu?lang=en\" }")
+    assert wrong([("ui/main.blood", TRIPS), ("ui/links.json", r#"{"a: str = evil(), b":"https://example.org"}"#)]).contains("can't be a name in Blood")
+    assert wrong([("ui/main.blood", TRIPS), ("ui/links.json", "[1]")]).contains("an object of name to address")
+    assert wrong([("ui/main.blood", TRIPS), ("ui/links.blood", "")]).contains("the builder writes this file")
 }

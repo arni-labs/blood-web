@@ -21,6 +21,9 @@ pub struct Page {
     pub css: Vec<str> = []
     /// Whether the app uses `web.browser`.
     pub browser: bool = false
+    /// Addresses of other sites that the app links to. UniKon opens one with a query only when the page holds it whole, and
+    /// the module is packed.
+    pub links: Vec<str> = []
 }
 
 /// What a page has for its app's name until `app-name.js` puts it in.
@@ -63,6 +66,9 @@ pub fn render(p: Page, host: unikon.Host, app: str, web_dir: str, module: str, d
     let body = web.render_html { v =>
         // The root stands beside what the host may add to the page.
         v.div(id: "root") { v => draw(host, web.IslandOptions { src: web_build.SOLO_SRC }, mut v) }
+    }
+    if inside && !p.links.is_empty() {
+        body = "$body<script type=\"application/json\">${std.json.encode(p.links).replace("<", "\\u003c")}</script>"
     }
     // UniKon writes the document around an app's page.
     let html = if inside { body } else { web.page(web.Head { title: p.title, description: p.description, more: [web.Tag.meta("unikon-app", app)] }) { v => v.html(web.Html.trusted(body)) } }
