@@ -1,0 +1,13 @@
+/// Builds the interface of a UniKon app from its Blood source: one HTML file, with no Node, npm or browser.
+Package {
+    name: "unikon_build"
+    src: "."
+    entry: "unikon_build.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: []
+    deps: [
+        Dep { name: "web" }
+        Dep { name: "web_build", caps: [.Fs, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

@@ -1,0 +1,95 @@
+/// The interface builder of UniKon, for interfaces written in Blood.
+///
+///     unikon-build --web <blood-web> --work <dir> --prepare               makes the slots ready; needs the network once
+///     unikon-build --web <blood-web> --work <dir> --source <dir> --out page.html     builds a folder that holds ui/
+///     unikon-build --web <blood-web> --work <dir> --port 3792 [--key-file FILE]      serves
+///
+///     POST [/<key>]/build   {"files": {"ui/main.blood": "..."}, "media": {...}, "init": {"app": {"id", "name", "summary"}}}
+///          ->  {"ok": true, "page": "...", "bytes", "build_ms", "ready_ms", "steps", "warnings": []}
+///              or {"ok": false, "stage": "source" | "build" | "start", "errors": "...", "steps"}
+///     GET  [/<key>]/health  ->  {"ok": true}
+///     anything else, or a wrong key  ->  404
+///
+/// Give it a user of its own and no secret in its environment: it passes nothing on, and what it runs has no capability,
+/// but a compiler is a large program to trust with a stranger's text.
+namespace unikon_build
+
+@derive(cli.Command)
+pub struct Args {
+    @cli.Command(long: "web", help: "The folder of blood-web")
+    pub web: str
+    @cli.Command(long: "work", help: "Where the builder keeps its slots")
+    pub work: str
+    @cli.Command(long: "blood", help: "The compiler", default: "blood")
+    pub blood: str
+    @cli.Command(long: "slots", help: "How many builds run at once", default: "1")
+    pub slots: u64
+    @cli.Command(long: "prepare", help: "Make the slots ready and stop")
+    pub prepare: bool
+    @cli.Command(long: "source", help: "Build this folder, which holds ui/, and stop", default: "")
+    pub source: str
+    @cli.Command(long: "out", help: "The page to write for --source", default: "page.html")
+    pub out: str
+    @cli.Command(long: "host", help: "Where the page of --source goes: kit, metal or node", default: "kit")
+    pub host: str
+    @cli.Command(long: "app", help: "The app's name at that host", default: "app")
+    pub app: str
+    @cli.Command(long: "title", help: "The title of the page of --source", default: "")
+    pub title: str
+    @cli.Command(long: "port", help: "The port to serve on, at 127.0.0.1", default: "3792")
+    pub port: u16
+    @cli.Command(long: "key-file", help: "Answer only under /<key>/, with the key in this file", default: "")
+    pub key_file: str
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, http.WorkerLimitExceeded } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.sys.Process.ignore_sigpipe()
+        let args = cli.parse_self<Args>() catch { u => return cli.report(move u) }
+        std.sys.Fs.make_dir_all(args.work)?
+        let t = Tools { blood: args.blood.clone(), web: std.sys.Fs.resolve(args.web)?, work: std.sys.Fs.resolve(args.work)?, env: [] }
+        for name in ["PATH", "BLOOD_CC", "BLOOD_WASM_LD"] { if std.sys.Env.var(name) is .Some(v) { t.env.push("$name=$v") } }
+        if args.prepare {
+            for n in 0..args.slots {
+                if prepare(t, n) is .Err(why) { std.sys.Stdio.eprintln("slot $n: $why"); return 1 }
+                std.sys.Stdio.eprintln("slot $n is ready")
+            }
+            return 0
+        }
+        if !args.source.is_empty() { return build_folder(t, args)? }
+        let key = if args.key_file.is_empty() { "" } else { std.sys.Fs.read_text(args.key_file)?.trim().clone() }
+        if !args.key_file.is_empty() && key.len() < 16 { std.sys.Stdio.eprintln("the key is shorter than 16 characters"); return 1 }
+        serve(t, args.slots, args.port, key)?
+        0
+    }
+}
+
+priv fn build_folder(t: Tools, args: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let r = Request { files: Map.new(), media: Map.new(), init: Init { app: About { name: args.title.clone() } } }
+    read_folder(args.source, "ui", mut r)?
+    let about = r.init.app.clone()
+    match Source.of(r) {
+        .Err(wrong) => { std.sys.Stdio.eprintln(std.text.join(wrong, "\n")); 1 },
+        .Ok(source) => {
+            let a = build(t, 0, source, about, Place { host: args.host.clone(), app: args.app.clone() }, std.sys.Clock.now() + CALL_MS * 1_000_000)
+            if !a.ok { std.sys.Stdio.eprintln("${a.stage}: ${a.errors}"); return 1 }
+            std.sys.Fs.write(args.out, std.bytes.of_str(a.page))?
+            std.sys.Stdio.write_out("${args.out} ${a.bytes} bytes ${std.json.encode(a.steps)}\n")?
+            0
+        },
+    }
+}
+
+/// The files under `root/at`, as a request sends them.
+priv fn read_folder(root: str, at: str, mut r: Request) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list("$root/$at")? {
+        let path = "$at/${e.name}"
+        if e.name.starts_with(".") || e.name == "package.blood" { continue }
+        if e.kind is .Dir { read_folder(root, path, mut r)?; continue }
+        let bytes = std.sys.Fs.read("$root/$path")?
+        match try std.text.from_utf8(bytes) {
+            .Ok(text) => r.files.insert(path, text),
+            .Err(_) => r.media.insert(path, .Str { value: web.base64_encode(bytes) }),
+        }
+    }
+}

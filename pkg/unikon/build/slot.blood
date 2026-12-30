@@ -1,0 +1,226 @@
+/// One place to build in: a workspace of its own with the framework's packages beside the author's, and the compiler's
+/// store, which makes every build after the first a small one. A slot does one build at a time.
+///
+/// The author's package has `caps: []`, so the compiler refuses source that would reach files, the network, the clock or C
+/// code. That is what lets its tests and its first drawing run here, as native code, under a time limit.
+namespace unikon_build
+
+/// The longest a whole build may take. The caller gives up at 55 s, and an answer after that reaches nobody.
+pub const CALL_MS: u64 = 45_000
+/// How long an interface has to draw itself: the frame it is shown in gives it this long before it says it did not start.
+priv const START_MS: u64 = 4_000
+/// The most a finished page may hold, as an app's surface.
+pub const PAGE_BYTES: u64 = 8_000_000
+/// The most an answer says about what is wrong: more is not read.
+priv const ERROR_BYTES: u64 = 6_000
+
+pub struct Tools {
+    pub blood: str
+    /// The folder of blood-web.
+    pub web: str
+    /// Where the slots are.
+    pub work: str
+    /// What the compiler needs of this process's environment: `PATH`, and where the linkers are.
+    pub env: Vec<str>
+}
+
+@derive(Copy, std.Json)
+pub struct Steps {
+    pub waited_ms: u64 = 0
+    pub write_ms: u64 = 0
+    pub check_ms: u64 = 0
+    pub test_ms: u64 = 0
+    pub module_ms: u64 = 0
+    pub page_ms: u64 = 0
+    pub start_ms: u64 = 0
+}
+
+/// A build's answer, in the words of the host's builders.
+@derive(std.Json)
+pub struct Answer {
+    pub ok: bool
+    @std.Json(omit_empty: true) pub stage: str = ""
+    @std.Json(omit_empty: true) pub errors: str = ""
+    @std.Json(omit_empty: true) pub page: str = ""
+    pub bytes: u64 = 0
+    pub build_ms: u64 = 0
+    pub ready_ms: u64 = 0
+    pub install_ms: u64 = 0
+    pub installed: Vec<str> = []
+    pub warnings: Vec<str> = []
+    pub steps: Steps
+}
+
+pub fn Answer.refused(stage: str, errors: str, steps: Steps) -> Answer {
+    let end = errors.floor_char_boundary(std.num.min(errors.len(), ERROR_BYTES))
+    Answer { ok: false, stage: stage.clone(), errors: errors[0..end].clone(), steps }
+}
+
+/// The page's host, as `unikon_page.write` takes it.
+pub struct Place { pub host: str = "kit", pub app: str = "app" }
+
+/// Makes the slot `n` ready: the framework's packages, their lock, and a first build, so that the compiler's store is
+/// warm. It needs the network once, for what the framework depends on.
+pub fn prepare(t: Tools, n: u64) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let dir = slot_dir(t, n)
+    let made: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.remove_tree("$dir/lib")?
+        for name in ["web", "web_build", "unikon"] { copy_sources("${t.web}/pkg/$name", "$dir/lib/$name")? }
+        write_text("$dir/workspace.blood", WORKSPACE)?
+    }
+    if made is .Err(e) { return .Err("$e") }
+    let files: Map<str, str> = Map.new()
+    files.insert(ENTRY.clone(), FIRST_APP.clone())
+    files.insert("ui/first_tests.blood", FIRST_TEST.clone())
+    let first = Request { files: move files, media: Map.new(), init: Init { app: About { name: "First" } } }
+    let about = first.init.app.clone()
+    let source = match Source.of(first) { .Ok(s) => s, .Err(wrong) => return .Err(std.text.join(wrong, "\n")) }
+    if (try write_source(dir, source, about)) is .Err(e) { return .Err("$e") }
+    let locked = run(t, dir, ["pkg", "lock"], 120_000)
+    if !locked.ok { return .Err(locked.said) }
+    // A cold store takes longer than a call has.
+    let answer = build(t, n, source, about, Place {}, std.sys.Clock.now() + 600_000_000_000)
+    if answer.ok { .Ok(()) } else { .Err(answer.errors) }
+}
+
+/// Builds `source` in the slot `n`, to be answered by `until` on the monotonic clock.
+pub fn build(t: Tools, n: u64, source: Source, app: About, place: Place, until: u64) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let dir = slot_dir(t, n)
+    let steps = Steps {}
+    let started = std.sys.Clock.now()
+    if (try write_source(dir, source, app)) is .Err(e) { return Answer.refused("build", "The builder could not write the source: $e", steps) }
+    steps.write_ms = (std.sys.Clock.now() - started) / 1_000_000
+
+    let checked = run(t, dir, ["check", "--all-errors"], left(until))
+    steps.check_ms = checked.ms
+    if !checked.ok { return Answer.refused("build", checked.said, steps) }
+
+    // Three compilers on one store: 7 s side by side where they took 12 in turn.
+    // No --lto full: it took 30 s where this takes 4, for a module that is no smaller once gzipped (measured on a board of
+    // 1,400 lines, 29 Dec 2026).
+    let (tested, module, writer) = scope {
+        let tests = fork { run_tests(t, dir, source.tests, until) }
+        let module = fork { run(t, dir, ["build", "${source.name}_wasm.bw_call", "-o", "app.wasm", "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--opt", "z"], left(until)) }
+        let writer = run(t, dir, ["build", "${source.name}_page.main", "-o", "page.out", "--dev"], left(until))
+        (joined(tests.join()), joined(module.join()), move writer)
+    }
+    steps.test_ms = tested.ms
+    steps.module_ms = module.ms
+    steps.page_ms = writer.ms
+    for step in [tested, module, writer] { if !step.ok { return Answer.refused("build", step.said, steps) } }
+
+    let packed: Result<(), std.sys.IoError> = try { std.sys.Fs.write("$dir/app.wasm.gz", std.compress.gzip.compress_level(std.sys.Fs.read("$dir/app.wasm")?, 9))? }
+    if packed is .Err(e) { return Answer.refused("build", "The builder could not pack the module: $e", steps) }
+    let shown = run_with(dir, "$dir/page.out", [place.host.clone(), place.app.clone(), t.web.clone(), "app.wasm.gz", "page.html"], [], std.num.min(START_MS, left(until)))
+    steps.start_ms = shown.ms
+    if shown.late { return Answer.refused("start", "The interface was still drawing after $START_MS ms, and was stopped.", steps) }
+    if !shown.ok { return Answer.refused("start", shown.said, steps) }
+    let html: Option<str> = try std.sys.Fs.read_text("$dir/page.html")
+    let Some(html) = html else { return Answer.refused("start", "The page could not be read.", steps) }
+    let bytes = html.len()
+    if bytes > PAGE_BYTES {
+        return Answer.refused("build", "The finished interface is $bytes bytes; at most $PAGE_BYTES, the size of an app's surface. Keep its media small.", steps)
+    }
+    Answer { ok: true, bytes, page: move html, build_ms: (std.sys.Clock.now() - started) / 1_000_000 - steps.start_ms, ready_ms: steps.start_ms, steps }
+}
+
+priv fn joined(move r: Result<Ran, std.tasks.NoError>) -> Ran {
+    match move r { .Ok(ran) => ran, .Err(_) => Ran { ok: false, said: "The builder is stopping.", ms: 0 } }
+}
+
+priv fn run_tests(t: Tools, dir: str, files: [str], until: u64) -> Ran needs { std.sys.Process, std.sys.Clock } {
+    let all = Ran { ok: true, said: "", ms: 0 }
+    for file in files {
+        let r = run(t, dir, ["test", "ui/$file", "--engine", "native"], left(until))
+        all.ms += r.ms
+        if !r.ok { return Ran { ok: false, said: "A test of the interface fails.\n${r.said}", ms: all.ms } }
+    }
+    all
+}
+
+/// How long a step may take, in ms: what is left of the call.
+priv fn left(until: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now + 1_000_000 < until { (until - now) / 1_000_000 } else { 1 }
+}
+
+priv fn slot_dir(t: Tools, n: u64) -> str { "${t.work}/slot-$n" }
+
+/// The author's files, and the two packages around them: the module that the browser runs and the program that writes the
+/// page. Nothing of the build before stays.
+priv fn write_source(dir: str, s: Source, app: About) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for old in ["ui", "wasm", "page", "app.wasm", "app.wasm.gz", "page.out", "page.html"] { std.sys.Fs.remove_tree("$dir/$old")? }
+    for f in s.files {
+        let path = "$dir/ui/${f.path}"
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? dir)?
+        std.sys.Fs.write_atomic(path, f.bytes)?
+    }
+    std.sys.Fs.make_dir_all("$dir/wasm")?
+    std.sys.Fs.make_dir_all("$dir/page")?
+    write_text("$dir/ui/package.blood", UI_PACKAGE.replace("NAME", s.name))?
+    write_text("$dir/wasm/package.blood", WASM_PACKAGE.replace("NAME", s.name))?
+    write_text("$dir/wasm/wasm.blood", WASM_MODULE.replace("NAME", s.name))?
+    write_text("$dir/page/package.blood", PAGE_PACKAGE.replace("NAME", s.name))?
+    let css: Vec<str> = []
+    for file in s.css { css.push(std.json.encode("ui/$file")) }
+    write_text("$dir/page/page.blood", page_module(s.name, literal(app.name), literal(app.summary), std.text.join(css, ", ")))?
+}
+
+/// `s` as a Blood string on one line.
+pub fn literal(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        if c < 32 { out.push(" "); continue }
+        if c == '"' || c == '\\' { out.push("\\") }
+        if c == '$' { out.push("$$") }
+        out.push(std.text.from_scalar(c))
+    }
+    out.push("\"")
+    out
+}
+
+priv fn write_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))? }
+
+/// The files of a package that a build reads. Its tests and the packages for servers stay behind.
+priv fn copy_sources(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for e in std.sys.Fs.list(from)? {
+        if e.name == "dev" || e.name == "http" || e.name == "build" || e.name.ends_with("_tests.blood") { continue }
+        if e.kind is .Dir { copy_sources("$from/${e.name}", "$to/${e.name}")? } else { std.sys.Fs.write_atomic("$to/${e.name}", std.sys.Fs.read("$from/${e.name}")?)? }
+    }
+}
+
+priv struct Ran { ok: bool, said: str, ms: u64, late: bool = false }
+
+/// The compiler, with the slot's own store.
+priv fn run(t: Tools, dir: str, args: [str], ms: u64) -> Ran needs { std.sys.Process } {
+    let env: Vec<str> = ["HOME=${t.work}", "TMPDIR=$dir", "NO_COLOR=1", "BLOOD_TOOLCHAIN=local"]
+    for e in t.env { env.push(e.clone()) }
+    // `pkg` opens no store, and refuses to be given one.
+    let all: Vec<str> = if args[0] == "pkg" { [] } else { ["--db", "$dir/db"] }
+    for a in args { all.push(a.clone()) }
+    run_with(dir, t.blood, all, env, ms)
+}
+
+/// One child with nothing of this process's environment, killed with everything it started when its time is over.
+priv fn run_with(dir: str, program: str, args: [str], env: [str], ms: u64) -> Ran needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    std.sys.in_dir(mut cmd, dir)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let vars: Vec<str> = []
+    for e in env { vars.push(e.clone()) }
+    cmd.env = .Some(move vars)
+    cmd.timeout_ns = ms * 1_000_000
+    let started = std.perf.now_ns()
+    let out = std.sys.Process.run_status(cmd) catch {
+        e => {
+            let took = (std.perf.now_ns() - started) / 1_000_000
+            let late = e.kind is .TimedOut
+            return Ran { ok: false, said: if late { "The build was stopped: it has ${CALL_MS / 1000} s in all. Send the same source again: what was compiled is kept." } else { "$e" }, ms: took, late }
+        },
+    }
+    let ok = out.status is .Code { code: 0 }
+    // The compiler says what is wrong on stderr; a test says it on stdout.
+    let said = if ok { "" } else { "${out.stderr.trim()}\n${out.stdout.trim()}".trim().replace("$dir/", "") }
+    Ran { ok, said, ms: (std.perf.now_ns() - started) / 1_000_000 }
+}

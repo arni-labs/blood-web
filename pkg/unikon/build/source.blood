@@ -1,0 +1,174 @@
+/// What a build is asked for, and what is wrong with it. Nothing here touches the disk.
+namespace unikon_build
+
+/// The most a request holds, as intake counts an interface's source and media.
+pub const SOURCE_BYTES: u64 = 8_000_000
+/// The file every interface starts from.
+pub const ENTRY: str = "ui/main.blood"
+
+/// The body of a build request.
+@derive(std.Json)
+pub struct Request {
+    /// Path to text: `.blood`, `.css` and the other text files, each under `ui/`.
+    @std.Json(default: true) pub files: Map<str, str>
+    /// Path to base64, or to where the host already keeps the file: `{"hash", "mime"}`.
+    @std.Json(default: true) pub media: Map<str, std.json.Value>
+    @std.Json(default: true) pub init: Init
+}
+
+@derive(Default, std.Json)
+pub struct Init { @std.Json(default: true) pub app: About }
+
+@derive(Default, std.Json)
+pub struct About {
+    pub id: str = ""
+    pub name: str = ""
+    pub summary: str = ""
+}
+
+/// Where the host keeps a file that was sent before.
+@derive(std.Json)
+priv struct Kept { hash: str, mime: str }
+
+pub struct File {
+    /// Its path under `ui/`.
+    pub path: str
+    pub bytes: Vec<u8>
+}
+
+/// A request that can be built.
+pub struct Source {
+    /// The author's package, from the first `namespace` line of `ui/main.blood`.
+    pub name: str
+    pub files: Vec<File>
+    /// The stylesheets, in the order the page has them: `main.css` first, then the others by path.
+    pub css: Vec<str>
+    pub tests: Vec<str>
+}
+
+/// `r` as files to build, or one line for each thing that is wrong.
+pub fn Source.of(r: Request) -> Result<Source, Vec<str>> {
+    let wrong: Vec<str> = []
+    let files: Vec<File> = []
+    let css: Vec<str> = []
+    let tests: Vec<str> = []
+    // A stylesheet names a kept file by its path here, and the page by its address at the host.
+    let kept: Vec<(str, str)> = []
+    let size: u64 = 0
+    for path in r.media.keys_view() {
+        let Some(value) = r.media.get_view(path) else { continue }
+        let Some(name) = under_ui(path) else {
+            wrong.push("$path: ${where_files_go()}")
+            continue
+        }
+        if name.ends_with(".blood") || name.ends_with(".css") {
+            wrong.push("$path: send this file's text in files, not in media.")
+            continue
+        }
+        match value {
+            .Str { value: text } => {
+                size += text.len()
+                match try std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) {
+                    .Ok(bytes) => files.push(File { path: name, bytes: move bytes }),
+                    .Err(_) => wrong.push("$path: send a media file as base64."),
+                }
+            },
+            _ => match address(value, name) {
+                .Some(at) => kept.push((name, at)),
+                .None => wrong.push("$path: send a media file as base64, or as the hash and mime the host gave for it."),
+            },
+        }
+    }
+    for path in r.files.keys_view() {
+        let Some(text) = r.files.get_view(path) else { continue }
+        size += text.len()
+        let Some(name) = under_ui(path) else {
+            wrong.push("$path: ${where_files_go()}")
+            continue
+        }
+        if name == "package.blood" || name.ends_with("/package.blood") || name.ends_with("workspace.blood") {
+            wrong.push("$path: the builder writes the package. An interface has web and unikon, and reaches nothing else.")
+            continue
+        }
+        if name.ends_with(".css") {
+            css.push(name.clone())
+            files.push(File { path: name.clone(), bytes: std.bytes.of_str(with_addresses(text.to_owned(), name, kept)) })
+            continue
+        }
+        if name.ends_with("_tests.blood") { tests.push(name.clone()) }
+        files.push(File { path: move name, bytes: std.bytes.of_str(text) })
+    }
+    if size > SOURCE_BYTES { wrong.push("The source and media are $size bytes; at most $SOURCE_BYTES.") }
+    css.sort_by({ a, b => if a == "main.css" { .Less } else if b == "main.css" { .Greater } else { std.text.cmp(a, b) } })
+    tests.sort()
+    let name = match r.files.get_view(ENTRY) {
+        .None => {
+            wrong.push("There is no $ENTRY: the interface starts there, with pub fn app() -> web.Part<State, Msg, Props>.")
+            ""
+        },
+        .Some(text) => match package_of(text) {
+            .Some(n) => n,
+            .None => {
+                wrong.push("$ENTRY: begin it with a namespace of one lowercase word, such as: namespace trips")
+                ""
+            },
+        },
+    }
+    if wrong.is_empty() { .Ok(Source { name, files: move files, css: move css, tests: move tests }) } else { .Err(move wrong) }
+}
+
+priv fn where_files_go() -> str { "a file is ui/<path>, with letters, digits, - and _ in its names." }
+
+/// The path under `ui/`, when it is one that is written there and nowhere else.
+priv fn under_ui(path: str) -> Option<str> {
+    if !path.starts_with("ui/") { return .None }
+    let rest = path[3..path.len()].clone()
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '/'
+        if !plain { return .None }
+    }
+    for part in rest.split("/") { if part.starts_with(".") { return .None } }
+    if web_build.is_safe_rel_path(rest) { .Some(rest) } else { .None }
+}
+
+/// The word after `namespace` on the first line that is code.
+priv fn package_of(text: str) -> Option<str> {
+    for line in text.lines() {
+        let l = line.trim()
+        if l.is_empty() || l.starts_with("//") { continue }
+        if !l.starts_with("namespace ") { return .None }
+        let word = l[10..l.len()].trim().clone()
+        if word.is_empty() || word.byte(0) < 'a' || word.byte(0) > 'z' { return .None }
+        for i in 0..word.len() {
+            let c = word.byte(i)
+            if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') { return .None }
+        }
+        return .Some(word)
+    }
+    .None
+}
+
+/// The host's address of a kept file: `/_m/<sha256>.<ending>`.
+priv fn address(value: std.json.Value, name: str) -> Option<str> {
+    let Ok(k) = try std.json.decode<Kept>(std.json.encode(value)) else { return .None }
+    if k.hash.len() != 64 || k.mime.is_empty() { return .None }
+    for i in 0..64 {
+        let c = k.hash.byte(i)
+        if !((c >= 'a' && c <= 'f') || (c >= '0' && c <= '9')) { return .None }
+    }
+    let dot = name.len()
+    for i in 0..name.len() { if name.byte(i) == '.' { dot = i } }
+    .Some("/_m/${k.hash}${name[dot..name.len()]}")
+}
+
+/// `css`, the stylesheet at `path`, with the files that the host keeps at their addresses.
+priv fn with_addresses(move css: str, path: str, kept: [(str, str)]) -> str {
+    let end: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { end = i + 1 } }
+    let out = move css
+    for (name, at) in kept {
+        if name.starts_with(path[0..end]) { out = out.replace("url(\"./${name[end..name.len()]}\")", "url(\"$at\")") }
+    }
+    out
+}

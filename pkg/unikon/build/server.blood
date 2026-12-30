@@ -1,0 +1,84 @@
+/// The builder behind an address.
+namespace unikon_build
+
+priv const R_BUILD: u32 = 1
+priv const R_HEALTH: u32 = 2
+/// JSON may take two bytes for one of the source's, and the page comes back the same way.
+priv const BODY_BYTES: u64 = SOURCE_BYTES * 2
+
+/// Lends each free slot to one build.
+priv shareable service Desk {
+    fn answer(r: Request, until: u64) -> Answer
+}
+
+priv layer Desk.Live(t: Tools, free: std.sync.Channel<u64>): Desk needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    fn answer(r: Request, until: u64) -> Answer {
+        let about = r.init.app.clone()
+        let source = match Source.of(r) {
+            .Ok(s) => s,
+            .Err(wrong) => return Answer.refused("source", std.text.join(wrong, "\n"), Steps {}),
+        }
+        let asked = std.sys.Clock.now()
+        let slot = free.recv() catch { std.sync.ChannelClosed { .. } => return Answer.refused("build", "The builder is stopping. Send the interface again in a minute.", Steps {}) }
+        let waited = (std.sys.Clock.now() - asked) / 1_000_000
+        let a = build(t, slot, source, about, Place {}, until)
+        let _ = free.send(slot)
+        a.steps.waited_ms = waited
+        a
+    }
+}
+
+priv layer Handler: http.WorkerHandler needs { Desk, std.sys.Clock } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let until = std.sys.Clock.now() + CALL_MS * 1_000_000
+        let answer = match try std.text.from_utf8_slice(req.body_bytes()) {
+            .Ok(text) => match try std.json.decode<Request>(text) {
+                .Ok(r) => Desk.answer(r, until),
+                .Err(bad) => Answer.refused("source", "The request is not a build's: $bad", Steps {}),
+            },
+            .Err(_) => Answer.refused("source", "The request is not UTF-8.", Steps {}),
+        }
+        .Reply(http.Response.text(200, std.json.encode(answer)).with_content_type("application/json; charset=utf-8"))
+    }
+}
+
+priv layer Routes(key: str): http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let at = if key.is_empty() { "" } else { "/{key}" }
+        b.add_with_plan(.Post, "$at/build", R_BUILD, .Worker { max_bytes: .Some(BODY_BYTES) })?
+        b.add_with_plan(.Get, "$at/health", R_HEALTH, .Discard)?
+    }
+    // Before the body is read, so a stranger's is not.
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if key.is_empty() || std.crypto.ct_eq(std.bytes.of_str(req.param(0) ?? ""), std.bytes.of_str(key)) { .Proceed } else { .Reply(http.Response.status(404)) }
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(r) { return .Reply(move r) }
+        .Reply(http.Response.text(200, "{\"ok\":true}").with_content_type("application/json; charset=utf-8"))
+    }
+}
+
+/// Answers builds on 127.0.0.1 until the process is told to stop.
+pub fn serve(t: Tools, slots: u64, port: u16, key: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.tasks.Tasks }
+    fails { std.sys.IoError, http.WorkerLimitExceeded }
+{
+    let free = std.sync.Channel.new<u64>(slots)
+    defer free.release()
+    for n in 0..slots { let _ = free.send(n) }
+    // What waits longer than a call has is not worth keeping: a build takes about ten seconds, so four can wait for a slot.
+    let pool = http.WorkerPool.new(.{ workers: slots, offload: .{ max_in_flight: slots * 4, retry_after_secs: .Some(10) }, max_response_bytes: PAGE_BYTES * 2 })?
+    defer pool.release()
+    provide { Desk.Live(t, free), Handler, Routes(key), http.SseHub.None, http.Ticker.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
+        let (srv, handle) = http.BoundServer.bind(.{ addr: http.LOOPBACK, port, config: .{ max_body: BODY_BYTES }, drain_ms: CALL_MS })?
+        defer handle.release()
+        std.sys.Stdio.eprintln("unikon-build: http://127.0.0.1:${srv.port()} with $slots slots")
+        scope {
+            let work = fork { pool.run() }
+            let served: Option<()> = try srv.run()
+            pool.close()
+            work.join()
+            if served is .None { std.sys.Stdio.eprintln("unikon-build: the server stopped") }
+        }
+    }
+}

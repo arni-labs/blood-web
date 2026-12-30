@@ -148,6 +148,13 @@ jobs:
           bun js/test-worker.mjs
           bun js/test.mjs
 
+      - name: Build an interface from its source alone
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$BLOOD_BIN" --db "$BLOOD_DB" build unikon_build.main -o target/unikon-build
+          ./target/unikon-build --web . --work "$RUNNER_TEMP/unikon-build" --blood "$BLOOD_BIN" --prepare
+
       - name: Cross-target IR check (aarch64-apple-darwin)
         shell: bash
         run: |

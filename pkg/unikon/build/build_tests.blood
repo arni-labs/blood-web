@@ -1,0 +1,59 @@
+/// What a build takes and refuses before a compiler is asked, and that an author's words never become code.
+namespace unikon_build
+
+priv const TRIPS: str = "/// Trips.\nnamespace trips\n\npub fn app() -> () { }\n"
+
+priv fn asked(files: [(str, str)], media: str = "{}") -> Result<Source, Vec<str>> {
+    let words = ["${std.json.encode(k)}:${std.json.encode(t)}" for (k, t) in files]
+    match try std.json.decode<Request>("{\"files\":{${std.text.join(words, ",")}},\"media\":$media,\"dress\":\"p{}\"}") {
+        .Ok(r) => Source.of(r),
+        .Err(e) => .Err(["$e"]),
+    }
+}
+
+priv fn wrong(files: [(str, str)], media: str = "{}") -> str {
+    match asked(files, media) { .Ok(_) => "", .Err(w) => std.text.join(w, "\n") }
+}
+
+test "the package is the namespace of ui/main.blood, and main.css comes first" {
+    let .Ok(s) = asked([("ui/main.blood", TRIPS), ("ui/a.css", "a{}"), ("ui/main.css", "m{}"), ("ui/trip_tests.blood", "namespace trips")]) else { assert false; return }
+    assert s.name == "trips"
+    assert s.css == ["main.css", "a.css"]
+    assert s.tests == ["trip_tests.blood"]
+    assert s.files.len() == 4
+}
+
+test "a file goes under ui/ and nowhere else" {
+    for path in ["main.blood", "ui/../workspace.blood", "ui//etc/x", "ui/.git/config", "/ui/x.css", "ui/a b.css", "ui/x\\y.css", "ui/"] {
+        assert wrong([("ui/main.blood", TRIPS), (path.clone(), "x")]).contains(where_files_go())
+    }
+    assert wrong([("ui/main.blood", TRIPS), ("ui/package.blood", "Package { caps: [.Fs] }")]).contains("the builder writes the package")
+    assert wrong([("ui/main.blood", TRIPS), ("ui/deep/workspace.blood", "")]).contains("the builder writes the package")
+    assert wrong([("ui/main.blood", TRIPS)], r#"{"ui/x.blood":"bmFtZXNwYWNl"}"#).contains("not in media")
+}
+
+test "an interface starts at ui/main.blood, in a namespace of one word" {
+    assert wrong([("ui/app.blood", TRIPS)]).contains("There is no ui/main.blood")
+    for first in ["", "pub fn app() -> () { }", "namespace a.b", "namespace Trips", "namespace trips; namespace x", "namespace 7up"] {
+        assert wrong([("ui/main.blood", first.clone())]).contains("namespace of one lowercase word")
+    }
+}
+
+test "a file the host keeps is asked for at the host" {
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let css = "i{background:url(\"./img/sea.jpg\")}"
+    let .Ok(s) = asked([("ui/main.blood", TRIPS), ("ui/main.css", css)], "{\"ui/img/sea.jpg\":{\"hash\":\"$hash\",\"mime\":\"image/jpeg\",\"bytes\":9}}") else { assert false; return }
+    let page = ""
+    for f in s.files { if f.path == "main.css" { page = std.text.from_utf8_lossy(f.bytes) } }
+    assert page == "i{background:url(\"/_m/$hash.jpg\")}"
+    assert wrong([("ui/main.blood", TRIPS)], r#"{"ui/a.png":{"hash":"../../x","mime":"image/png"}}"#).contains("send a media file as base64")
+    assert wrong([("ui/main.blood", TRIPS)], r#"{"ui/a.png":"not base64!"}"#).contains("as base64")
+}
+
+test "an app's name stays a word in the program that writes its page" {
+    assert literal("Trips") == "\"Trips\""
+    assert literal("a\"b\\c\nd") == "\"a\\\"b\\\\c d\""
+    assert literal("$$x") == "\"$$$$x\""
+    let page = page_module("trips", literal("SUMMARY NAME"), literal("\" + evil() + \""), "")
+    assert page.contains("title: \"SUMMARY NAME\", description: \"\\\" + evil() + \\\"\", css: []")
+}

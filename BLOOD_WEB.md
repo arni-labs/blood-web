@@ -129,6 +129,33 @@ out/trips-page metal trips        blood-web out/trips.wasm.gz out/trips-metal.ht
 The page has its CSS, fonts, runtime and module inside, and asks for nothing but records. Pass the module gzipped: some
 hosts compress nothing, and it is most of the page.
 
+A page for a machine or a node has the app's name in one place, `<meta name="unikon-app" content="trips">`. Whoever serves
+the same page for another app writes another name there. Nothing is compiled again.
+
+### Only the screens: `pkg/unikon/build`
+
+The builder takes a folder of source and writes the module and page packages itself, so an app is just `ui/`:
+
+```
+ui/main.blood          namespace trips, Props { host: unikon.Host } and pub fn app() -> web.Part<State, Msg, Props>
+ui/*.blood             more of the same namespace; ui/*_tests.blood are run, and a failing one stops the build
+ui/main.css, ui/*.css  main.css first, then by name; url("./sea.jpg") is a file beside the stylesheet
+```
+
+```sh
+blood build unikon_build.main -o out/unikon-build
+out/unikon-build --web . --work out/work --prepare                          # once: fetches what blood-web depends on
+out/unikon-build --web . --work out/work --source trips --out trips.html    # trips/ui/… → one page
+out/unikon-build --web . --work out/work --slots 2 --port 3792 --key-file k # the same over HTTP: main.blood has the contract
+```
+
+It checks, tests, compiles, opens the interface as a browser would, and answers with the page or with the compiler's
+words. The author's package has no capability, so source that reaches for a file, the network or C code is refused by the
+compiler. Run the server as a user of its own all the same, on a machine that limits its memory: a loop that allocates is
+stopped by the clock, after four seconds.
+
+A picture goes in the stylesheet. Source can't name a file beside it yet.
+
 ## Test without a browser
 
 `web.Probe` draws, presses, types and answers, through the same passes as the browser, in well under a millisecond.
