@@ -103,6 +103,10 @@ priv fn raw_part() -> Part<CState, CMsg> {
 
 priv fn islands_raw(mut b: Bundle) { b.add(raw_part()) }
 
+priv fn islands_sends(mut b: Bundle) {
+    b.add(Part.new("sends", c_draw, c_on).on_mount { _, _, c => c.send(.SetNote(41i64)); c.send(.Inc) })
+}
+
 priv fn islands_v2_reset(mut b: Bundle) {
     b.add(Part.new("counter", c_draw_v2, c_on_v2))
 }
@@ -219,6 +223,19 @@ test "raw html in an island has the element around it that it is adopted as" {
     let adopt = call_abi(islands_raw, ABI_ADOPT, h, 1u32, empty)
     assert count_op(adopt, OP_ADOPT_EL) == 2u32
     assert count_op(adopt, OP_ADOPT_TEXT) == 0u32
+}
+
+test "what on_mount sends is heard before the first draw" {
+    let empty: [u8; 0] = []
+    let scratch: [u8; 16] = [0u8; 16]
+    let h = web.abi.serve(islands_sends, ABI_INIT, 0u64, 0u32, empty, mut scratch)
+    let ow = WireOut.new()
+    ow.str("sends")
+    ow.u8(0u8)
+    ow.bytes(empty)
+    let _ = call_abi(islands_sends, ABI_OPEN, h, 1u32, ow.into_vec())
+    let drawn = std.text.from_utf8_lossy(call_abi(islands_sends, ABI_COMMIT, h, 1u32, empty))
+    assert drawn.contains("42")
 }
 
 test "adopt emits zero create ops and snapshot/restore preserves state and diffs in place" {

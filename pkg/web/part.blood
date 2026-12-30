@@ -324,30 +324,7 @@ priv fn run_event<S: Wire + Storable, M: Storable, P>(
         return []
     }
 
-    let queue = move routed
-    let on_fn = part.on
-    let all_skip = !local_dirty
-    let rounds: u32 = 0u32
-    while !queue.is_empty() && rounds < 16u32 {
-        rounds += 1u32
-        let batch = move queue
-        queue = []
-        for msg in move batch {
-            let cmds = Cmds.new<M>()
-            on_fn(mut state, move msg, mut cmds)
-            if !cmds.skip { all_skip = false }
-            for i in 0..cmds.refreshes.len() {
-                entry.store.mark_refresh(cmds.refreshes[i])
-                all_skip = false
-            }
-            for hc in move cmds.host {
-                entry.pending_cmds.push(move hc)
-            }
-            for qm in move cmds.queued {
-                queue.push(move qm)
-            }
-        }
-    }
+    let all_skip = settle(mut state, part.on, move routed, mut entry.store, mut entry.pending_cmds) && !local_dirty
     if all_skip && entry.pending_cmds.is_empty() {
         let _ = std.hot.try_box_put<S>(entry.state_box, move state)
         return []
@@ -356,6 +333,29 @@ priv fn run_event<S: Wire + Storable, M: Storable, P>(
     let out = run_commit_with_state(mut entry, part, state, false)
     let _ = std.hot.try_box_put<S>(entry.state_box, move state)
     out
+}
+
+/// Hears `queue`, and what each message sends in turn. False once one of them wants a draw.
+priv fn settle<S: Storable, M: Storable>(mut state: S, on: fn(mut S, move M, mut Cmds<M>) -> (), move queue: Vec<M>, mut store: Store, mut asked: Vec<HostCmd>) -> bool {
+    let all_skip = true
+    let rounds: u32 = 0u32
+    while !queue.is_empty() && rounds < 16u32 {
+        rounds += 1u32
+        let batch = move queue
+        queue = []
+        for msg in move batch {
+            let cmds = Cmds.new<M>()
+            on(mut state, move msg, mut cmds)
+            if !cmds.skip { all_skip = false }
+            for i in 0..cmds.refreshes.len() {
+                store.mark_refresh(cmds.refreshes[i])
+                all_skip = false
+            }
+            for hc in move cmds.host { asked.push(move hc) }
+            for qm in move cmds.queued { queue.push(move qm) }
+        }
+    }
+    all_skip
 }
 
 pub fn Bundle.add<S: Wire + Storable, M: Storable, P: Wire + Default + Storable>(
@@ -385,6 +385,7 @@ pub fn Bundle.add<S: Wire + Storable, M: Storable, P: Wire + Default + Storable>
             let env = Env { motion: if reduced { .Reduced } else { .Full } }
             mf(mut state, env, mut cmds)
             for hc in move cmds.host { pending.push(move hc) }
+            let _ = settle(mut state, part.on, move cmds.queued, mut store, mut pending)
         }
         let entry = IslandEntry {
             id: b.arg,
