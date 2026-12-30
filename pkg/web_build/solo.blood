@@ -8,6 +8,7 @@ pub const SOLO_SRC: str = "#bw-wasm"
 /// `html` with everything it needs inside. It is a document (from `web.page`), or a fragment (from `web.render_html`)
 /// for a host that writes the document around it.
 /// `scripts` are ES modules in the order they run, and the last is `js/blood-solo.min.js`.
+/// `wasm` is the module, or what `gzip -9` makes of it: then the page is half as large, on hosts that compress nothing too.
 pub fn solo(html: str, css: str, scripts: [str], wasm: [u8]) -> str {
     let n = html.len()
     let head_end = html.find("</head>") ?? 0
@@ -28,6 +29,27 @@ pub fn solo(html: str, css: str, scripts: [str], wasm: [u8]) -> str {
         out.push_str("</script>")
     }
     out.push_str(html[body_end..n])
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// `css`, a file of the folder `dir`, with each `url("./…")` in it as a `data:` URL: its fonts and pictures come along.
+pub fn inline_css(css: str, dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let start = "url(\"./"
+    let out = std.bytes.Bytes.with_capacity(css.len())
+    let at: u64 = 0
+    while true {
+        let from = css.find_from(start, at) ?? css.len()
+        if from == css.len() { break }
+        let name_from = from + start.len()
+        let to = css.find_from("\"", name_from) ?? css.len()
+        let name = css[name_from..to].clone()
+        let kind = if name.ends_with(".woff2") { "font/woff2" } else if name.ends_with(".svg") { "image/svg+xml" } else if name.ends_with(".png") { "image/png" } else { "application/octet-stream" }
+        out.push_str(css[at..from])
+        out.push_str("url(\"data:$kind;base64,")
+        push_base64(mut out, std.sys.Fs.read("$dir/$name")?)
+        at = to
+    }
+    out.push_str(css[at..css.len()])
     std.text.from_utf8_lossy(out.view_of())
 }
 

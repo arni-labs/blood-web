@@ -384,6 +384,7 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
   const origDoc = globalThis.document;
   globalThis.document = {
     createElement: (t) => new FakeNode(t, 1),
+    createElementNS: (ns, t) => Object.assign(new FakeNode(t, 1), { ns }),
     createTextNode: (s) => new FakeNode("#text", 3, s),
     createDocumentFragment: () => new FakeNode("#frag", 11),
   };
@@ -439,6 +440,9 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
   e.op(10); e.u32(1); e.str("padProp"); e.str(pad);
   // CMD_CAP audio with trailing binary payload
   e.op(38); e.u8(3); e.str(""); e.bin([0xde, 0xad, 0xbe, 0xef]);
+  // A drawing is made in SVG's namespace.
+  e.op(1); e.u32(2); e.str("svg"); e.u64(0);
+  e.op(4); e.u32(0); e.u32(2);
   const mountP = e.done(1);
 
   const clr = makeEnc();
@@ -466,6 +470,8 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
     const inst = mountIsland(root, rt, 1, "s");
     const tbody = root.childNodes[0];
     assert.equal(tbody.childNodes.length, 2);
+    assert.equal(tbody.ns, undefined);
+    assert.equal(root.childNodes[1].ns, "http://www.w3.org/2000/svg");
     const r1 = tbody.childNodes[0], r2 = tbody.childNodes[1];
     assert.equal(r1.childNodes[1].childNodes[0].childNodes[0].nodeValue, "a—b");
     assert.equal(r2.childNodes[1].childNodes[0].childNodes[0].nodeValue, "😀ok");

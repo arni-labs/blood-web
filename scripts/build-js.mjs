@@ -7,6 +7,7 @@
 //   js/blood-net.min.js     Lazy net/SSE/timer/route/shortcut chunk
 //   js/blood-core.min.js    Core BWOP v4 runtime (lazy-imports *.min.js chunks)
 //   js/blood-boot.min.js    Single-request boot + core bundle (lazy-imports *.min.js chunks)
+//   js/blood-browser.min.js Host port for the browser's own things (`web.browser`)
 //   js/blood-solo.min.js    Boot + core + net + motion in one module with no imports (for `web_build.solo_page`)
 // With --all, also rebuilds blood-{worker,canvas2d,gpu,audio,worklet}.min.js.
 import { writeFileSync } from "node:fs";
@@ -53,6 +54,8 @@ await buildOne("js/blood-net.js", "js/blood-net.min.js");
 await buildOne("js/blood-core.js", "js/blood-core.min.js", true);
 await buildOne("js/blood-boot.js", "js/blood-boot.min.js", true);
 await buildOne("js/blood-boot.js", "js/blood-solo.min.js");
+await buildOne("js/blood-browser.js", "js/blood-browser.min.js");
+await buildOne("pkg/unikon/kit-port.js", "pkg/unikon/kit-port.min.js");
 
 if (all) {
   for (const name of ["worker", "canvas2d", "gpu", "audio", "worklet"]) {

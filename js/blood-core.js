@@ -87,6 +87,8 @@ class Writer {
   done() { return this.buf.subarray(0, this.p); }
 }
 
+// The elements that are drawn only in SVG's namespace. A page's body uses these names for nothing else, so the name alone tells.
+const SVG_RE = /^(svg|g|path|circle|ellipse|line|poly(line|gon)|rect|text(Path)?|tspan|defs|use|symbol|marker|title|desc|image|stop|mask|pattern|clipPath|(linear|radial)Gradient|filter|fe[A-Z]\w*|animate(Motion|Transform)?|foreignObject)$/;
 const FORM_VAL_RE = /^(INPUT|TEXTAREA|SELECT|OPTION)$/i;
 const CAP_NAMES = ["", "canvas2d", "gpu", "audio"];
 
@@ -127,8 +129,11 @@ class Reader {
 export async function loadWasmInstance(url, opts = {}) {
   const init = opts.noStore ? { cache: "no-store" } : undefined;
   // `#id`: the module is on the page itself, in base64, as the text of that element (`web_build.solo`).
-  if (url[0] === "#") url = `data:application/wasm;base64,${document.getElementById(url.slice(1)).textContent}`;
-  const resp = await fetch(url, init);
+  const inside = url[0] === "#" ? document.getElementById(url.slice(1)).textContent : "";
+  if (inside) url = `data:application/wasm;base64,${inside}`;
+  let resp = await fetch(url, init);
+  // "H4sI" is how gzip starts in base64.
+  if (inside.startsWith("H4sI")) resp = new Response(resp.body.pipeThrough(new DecompressionStream("gzip")), { headers: resp.headers });
   if (!resp.ok) throw new Error(`WASM fetch failed: HTTP ${resp.status} (${url})`);
   const ct = resp.headers?.get?.("content-type") || "";
   let wasmBytes = Number(resp.headers?.get?.("content-length")) || 0;
@@ -528,7 +533,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
       switch (op) {
         case 1: { // CREATE_EL
           const h = r.u32(), tag = r.str(), keyId = r.u64();
-          const el = document.createElement(tag);
+          const el = SVG_RE.test(tag) ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
           trackNode(h, el);
           if (keyId !== 0n) setKey(el, keyId);
           created++;
@@ -748,8 +753,11 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
         case 33: { // DEF_TEMPLATE
           const id = r.u32(), html = r.str();
           const t = document.createElement("template");
-          t.innerHTML = html;
-          templates.set(id, { proto: t.content ? t.content.firstChild : t.firstChild, steps: null, refs: null, leaf: false });
+          // A part of a drawing is parsed as one only inside `<svg>`.
+          const part = html.slice(0, 4) !== "<svg" && SVG_RE.test(/^<([\w]+)/.exec(html)?.[1] ?? "");
+          t.innerHTML = part ? `<svg>${html}</svg>` : html;
+          const top = (t.content ?? t).firstChild;
+          templates.set(id, { proto: part ? top.firstChild : top, steps: null, refs: null, leaf: false });
           lastTplId = -1;
           break;
         }
