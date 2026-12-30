@@ -1,0 +1,49 @@
+/// `web.Probe` does what a person's browser does, with a part that has one of each control.
+namespace web
+
+@derive(Eq, Show, Default, Wire)
+priv struct S { name: str = "", size: str = "", on: bool = false, sent: str = "" }
+
+priv enum M { Name(str), Size(str), On(bool), Send(Form) }
+
+priv fn form() -> Part<S, M, Empty> { Part.new("form", draw_form, on_form) }
+
+priv fn draw_form(s: S, mut v: View<M>) {
+    v.form("f", "/f", { move f => .Send(move f) }) { v =>
+        v.field("name", "Name", s.name, max_len: 5, inputmode: "numeric") { move x => .Name(move x) }
+        v.field("note", "Note", "", kind: .Area, rows: 4) { move x => .Name(move x) }
+        v.el("select", label: "Size") { v =>
+            v.on(CHANGE) { ev => .Some(.Size(ev.value.clone())) }
+            v.el("option") { v => v.text("L") }
+        }
+        v.checkbox("on", "On", s.on, { on => .On(on) })
+        v.submit("Go", disabled: s.name == "")
+    }
+    v.p { v => v.text("${s.name} ${s.size} ${s.on} ${s.sent}") }
+}
+
+priv fn on_form(mut s: S, move m: M, mut _c: Cmds<M>) {
+    match move m {
+        .Name(x) => s.name = move x,
+        .Size(x) => s.size = move x,
+        .On(x) => s.on = x,
+        .Send(f) => s.sent = f.get("how") ?? "",
+    }
+}
+
+test "typing, picking, ticking and submitting reach the part with what was entered" {
+    let p = Probe.open(form())?
+    assert p.fill("Name", "é 1")
+    assert p.change("Size", InputEv { value: "L" })
+    assert p.change("On", InputEv { checked: true })
+    let f = Form.new()
+    f.add("how", "a & b")
+    assert p.submit(f)
+    assert p.text().ends_with("é 1 L true a & b")
+    assert !p.fill("Nobody", "x")
+}
+
+test "a field says how much it takes and how it is typed" {
+    let html = Probe.open(form())?.html()
+    assert html.contains("maxlength=\"5\"") && html.contains("inputmode=\"numeric\"") && html.contains("rows=\"4\"")
+}

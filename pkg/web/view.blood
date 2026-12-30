@@ -222,6 +222,10 @@ pub fn View.field<M>(
         v.core.set_attr_known("name", name)
         if !o.placeholder.is_empty() { v.core.set_attr("placeholder", o.placeholder.to_owned()) }
         if !o.autocomplete.is_empty() { v.core.set_attr("autocomplete", o.autocomplete.to_owned()) }
+        if !o.inputmode.is_empty() { v.core.set_attr("inputmode", o.inputmode.to_owned()) }
+        if !o.hint.is_none() { v.core.set_attr("aria-describedby", "bw-${o.hint.raw()}") }
+        if is_area && o.rows != 0 { v.core.set_attr("rows", "${o.rows}") }
+        if o.max_len != 0 { v.core.set_attr("maxlength", "${o.max_len}") }
         if o.required { v.core.set_attr_known("required", "") }
         if o.readonly { v.core.set_attr_known("readonly", "") }
         if !o.error.is_empty() { v.core.set_attr_known("aria-invalid", "true") }

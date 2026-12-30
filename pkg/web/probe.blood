@@ -55,12 +55,12 @@ pub fn Probe.press<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, label: st
 
 /// Types `value` into the field labelled `label`, in place of what is there.
 pub fn Probe.fill<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, label: str, value: str) -> bool {
-    p.act(label, EV_INPUT, encode(InputEv { value: value.clone() }))
+    p.act(label, EV_INPUT, encode_raw(InputEv { value: value.clone() }))
 }
 
 /// Ticks or picks in the control labelled `label`, which listens to `change`.
 pub fn Probe.change<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, label: str, ev: InputEv) -> bool {
-    p.act(label, EV_CHANGE, encode(ev))
+    p.act(label, EV_CHANGE, encode_raw(ev))
 }
 
 /// Submits the form on the screen with `form`. False if there is none.

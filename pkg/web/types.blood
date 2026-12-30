@@ -111,6 +111,10 @@ pub struct FieldOptions {
     pub inputmode: view str = ""
     pub error: view str = ""
     pub hint: Id = Id.none()
+    /// The most characters it takes. 0: any number.
+    pub max_len: u32 = 0
+    /// How many lines an `.Area` shows. 0: two, as the browser has it.
+    pub rows: u32 = 0
     pub required: bool = false
     pub disabled: bool = false
     pub readonly: bool = false
