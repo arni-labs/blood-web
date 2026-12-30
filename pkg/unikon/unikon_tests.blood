@@ -74,7 +74,7 @@ priv fn metal() -> Host { .Metal { app: "bookings" } }
 test "inside UniKon a list comes from the kit, in its order and with the moves the person may make" {
     let p = web.Probe.open(slots(.Kit))?
     let sent = p.take_sent()
-    let key = query_key(p.state.slots.query)
+    let key = p.state.slots.key()
     assert sent[0].url == "port:unikon/list/slot?q=${web.percent_encode("{\"limit\":200,\"places\":[\"open\"],\"order\":{\"by\":\"starts\",\"desc\":false},\"where\":{\"starts\":{\"gt\":100}}}")}"
     assert sent[1].url == "port:unikon/me"
     assert p.text() == "One moment…"
@@ -94,7 +94,7 @@ test "inside UniKon a list comes from the kit, in its order and with the moves t
 
 test "a machine gives pages of every record, and the feed filters and sorts them" {
     let p = web.Probe.open(slots(metal()))?
-    let key = query_key(p.state.slots.query)
+    let key = p.state.slots.key()
     assert p.take_sent()[0].url == "/automatons/bookings/Slot?top=200&after="
     p.answer(key, 200, "{\"ok\":true,\"rows\":[{\"id\":\"b\",\"status\":\"Open\",\"row\":{\"starts\":300,\"label\":\"B\"},\"updated\":9},{\"id\":\"x\",\"status\":\"Booked\",\"row\":{\"starts\":300},\"updated\":9}],\"next\":\"k 2\"}")
     assert p.take_sent()[0].url == "/automatons/bookings/Slot?top=200&after=k%202"
@@ -111,7 +111,7 @@ test "a node filters and sorts by itself" {
     let sent = p.take_sent()
     assert sent.len() == 1
     assert sent[0].url == "/automatons/bookings/Slot?$$top=200&$$filter=${web.percent_encode("starts gt 100 and (status eq 'Open')")}&$$orderby=starts"
-    p.answer(query_key(p.state.slots.query), 200, "{\"rows\":[{\"id\":\"a\",\"position\":3,\"fields\":{\"status\":\"Open\",\"starts\":200,\"label\":\"A\",\"updated\":5}}],\"next\":null,\"count\":1}")
+    p.answer(p.state.slots.key(), 200, "{\"rows\":[{\"id\":\"a\",\"position\":3,\"fields\":{\"status\":\"Open\",\"starts\":200,\"label\":\"A\",\"updated\":5}}],\"next\":null,\"count\":1}")
     assert p.text() == "A at 200"
     assert p.state.slots.rows[0].moved == 5
 }
@@ -122,7 +122,7 @@ priv fn moved(thing: str) -> web.net.EventEv {
 
 test "a live event reads its own list again, once, however many come while it is read" {
     let p = web.Probe.open(slots(metal()))?
-    let key = query_key(p.state.slots.query)
+    let key = p.state.slots.key()
     p.answer(key, 200, "{\"rows\":[],\"next\":null}")
     let _ = p.take_sent()
     p.event("unikon:live", moved("Booking"))
@@ -144,7 +144,7 @@ test "a live event reads its own list again, once, however many come while it is
 
 test "a refusal is told in the host's words, and a broken answer never empties the screen" {
     let p = web.Probe.open(slots(metal()))?
-    let key = query_key(p.state.slots.query)
+    let key = p.state.slots.key()
     p.answer(key, 200, "{\"rows\":[{\"id\":\"a\",\"status\":\"Open\",\"row\":{\"starts\":200,\"label\":\"A\"}}],\"next\":null}")
     p.answer("take", 422, "{\"ok\":false,\"code\":\"refused\",\"reason\":\"That time was just taken. Please pick another.\",\"would_pass\":null}")
     assert p.text() == "Sign inThat time was just taken. Please pick another.A at 200"
@@ -163,6 +163,16 @@ test "making a record: the browser names it on a machine, and the host elsewhere
     for h in [Host.Kit, metal(), Host.Node { app: "bookings" }] { h.add(mut c, "k", "Slot", "open_slot", NoInput {}) }
     assert [h.url.clone() for h in c.host] == ["port:unikon/add/slot/open_slot", "/automatons/bookings/Slot/bw:uuid/open_slot", "/automatons/bookings/tdata/Slot/App.open_slot"]
     for h in c.host { assert h.method == "POST" && h.headers == [("Idempotency-Key", "bw:uuid")] }
+}
+
+test "a list that is full is read again with room for more" {
+    let c = web.Cmds.new<Msg>()
+    let f: Feed<Slot> = Feed.of(Query { thing: "Slot", limit: 1 })
+    f.read(metal(), mut c)
+    f.take(metal(), mut c, .Ok(web.Reply { status: 200, body: std.bytes.of_str("{\"rows\":[{\"id\":\"a\",\"status\":\"Open\",\"row\":{\"starts\":1}}],\"next\":null}").clone() }))
+    assert f.rows.len() == 1 && f.more()
+    f.grow(metal(), mut c, 5)
+    assert f.query.limit == 6 && !f.more() && c.host.len() == 2
 }
 
 test "names and values keep their meaning in an address, a filter and a status" {

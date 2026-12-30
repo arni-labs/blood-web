@@ -46,6 +46,9 @@ pub fn Feed.read<T, M>(mut f: Feed<T>, h: Host, mut c: web.Cmds<M>) {
     c.fetch(query_key(f.query), query_url(f.query, h, ""))
 }
 
+/// The name of this list's request, for `web.Probe.answer`.
+pub fn Feed.key<T>(f: Feed<T>) -> str { query_key(f.query) }
+
 /// Whether there may be more than the list holds.
 pub fn Feed.more<T>(f: Feed<T>) -> bool { f.rows.len() >= f.query.limit && f.query.limit < MOST }
 
