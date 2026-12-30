@@ -484,6 +484,19 @@ test "rewrite_css_urls rebases matching url() targets only" {
     assert rewrite_css_urls("a{src:url(\"", from, to) == "a{src:url(\""
 }
 
+test "a stylesheet brings the files beside it, and reaches no others" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("ui/img")?
+        std.sys.Fs.write("ui/img/a.svg", std.bytes.of_str("Man"))?
+        std.sys.Fs.write("key", std.bytes.of_str("secret"))?
+        assert inline_css("i{background:url(\"./img/a.svg\")}", "ui")? == "i{background:url(\"data:image/svg+xml;base64,TWFu\")}"
+        for name in ["../key", "img/../../key", "/key"] {
+            let r = try inline_css("i{background:url(\"./$name\")}", "ui")
+            assert r is .Err(e) && e.kind is .Denied
+        }
+    }
+}
+
 test "solo puts everything into one document, and a script or style can't end early" {
     let doc = "<html><head><title>t</title></head><body><p>hi</p></body></html>"
     let page = solo(doc, "p{color:red}</style>", ["a='</script>'", "b"], std.bytes.of_str("Man!"))
