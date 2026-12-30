@@ -69,6 +69,7 @@
       if (what === "clock") return json(clock(q.get("zone"), +q.get("from"), +q.get("to")));
       if (what === "zones") return json([...new Set([...(Intl.supportedValuesOf?.("timeZone") ?? []), "UTC"])].sort());
       if (what === "origin") return text(location.origin);
+      if (what === "top") { scrollTo({ top: 0, behavior: "instant" }); return text(""); }
       if (what === "copy") return text("", (await copy(words(body))) ? 200 : 403);
       if (what === "save") { save(name, q.get("type"), words(body)); return text(""); }
       if (what === "kept") {

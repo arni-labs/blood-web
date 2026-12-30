@@ -102,7 +102,7 @@ unikon.refusal(mut v, s.answer)
 
 ### The browser: `web.browser`
 
-Zones and dates, copying, saving a file, and what is kept in this browser. Set `browser: true` in the page builder.
+Zones and dates, copying, saving a file, going to the top, and what is kept in this browser. Set `browser: true` in the page builder.
 `web.browser.ask_clock(mut c, "clock", zone)` brings a `Clock` that knows when that zone's clocks change, and from then on
 `clock.time(at)`, `clock.long_day(at)` and `clock.moment(…)` are worked out in Blood.
 
@@ -169,6 +169,10 @@ has found a label that is missing. Then open the page in a real browser: a Probe
 
 - `let xs = [a, b]` is an array of a fixed size. Write `let xs: Vec<str> = [a, b]` to push to it.
 - A `v.el { v => … }` closure can't borrow a local. Pass it to a helper function, or read it from the state.
+- A class put together from parts goes inside the element: `v.div { v => v.class("badge $tone") }`. As an argument,
+  `class: "badge $tone"`, it is refused for not living long enough.
+- Write an app's helpers for its own message, `v: web.View<Msg>`. One that is generic over the message can't take words
+  made on the spot.
 - `priv` on a method (`priv fn State.x`) hides it from the other files of the package, and `priv` on a plain function
   does not. Leave `priv` off a method that another file calls.
 - `$` in a string is written `$$`.

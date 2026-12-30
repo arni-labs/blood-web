@@ -60,6 +60,9 @@ pub fn on_origin<M>(mut v: web.View<M>, key: str, send: (move str) -> M) {
     v.on_fetch(key) { move r => send(if r is .Ok(reply) { reply.text() } else { "" }) }
 }
 
+/// Shows the top of the page, as when another view of it is opened.
+pub fn to_top<M>(mut c: web.Cmds<M>) { c.fetch("browser:top", "port:browser/top") }
+
 /// Copies `text`. Do it on a press. `on_done(key)` says if it went.
 pub fn copy<M>(mut c: web.Cmds<M>, key: str, text: str) {
     c.fetch(key, "port:browser/copy", .{ method: .Post, body: .Text(text.clone()) })
