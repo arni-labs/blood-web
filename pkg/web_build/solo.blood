@@ -1,0 +1,48 @@
+/// A page as one file: its CSS, its runtime and its WASM are in the HTML, and nothing else is requested.
+/// For hosts that keep one document per page, or that let a page reach no server.
+namespace web_build
+
+/// The `IslandOptions.src` of every island on a page made by `solo`.
+pub const SOLO_SRC: str = "#bw-wasm"
+
+/// `html` with everything it needs inside. It is a document (from `web.page`), or a fragment (from `web.render_html`)
+/// for a host that writes the document around it.
+/// `scripts` are ES modules in the order they run, and the last is `js/blood-solo.min.js`.
+pub fn solo(html: str, css: str, scripts: [str], wasm: [u8]) -> str {
+    let n = html.len()
+    let head_end = html.find("</head>") ?? 0
+    let body_end = html.find("</body>") ?? n
+    let out = std.bytes.Bytes.with_capacity(n + css.len() + wasm.len() * 4 / 3 + 65536)
+    out.push_str(html[0..head_end])
+    out.push_str("<style>")
+    out.push_str(css.replace("</style", "<\\/style"))
+    out.push_str("</style>")
+    out.push_str(html[head_end..body_end])
+    // After what the reader sees, so that the browser draws the page before it has read the module.
+    out.push_str("<data id=\"bw-wasm\" hidden>")
+    push_base64(mut out, wasm)
+    out.push_str("</data>")
+    for s in scripts {
+        out.push_str("<script type=\"module\">")
+        out.push_str(s.replace("</script", "<\\/script"))
+        out.push_str("</script>")
+    }
+    out.push_str(html[body_end..n])
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn push_base64(mut out: std.bytes.Bytes, bytes: [u8]) {
+    let digits = std.bytes.of_str("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+    let n = bytes.len()
+    let i: u64 = 0
+    while i < n {
+        let a = bytes[i].to_u64()
+        let b = if i + 1 < n { bytes[i + 1].to_u64() } else { 0 }
+        let c = if i + 2 < n { bytes[i + 2].to_u64() } else { 0 }
+        out.push_byte(digits[a >> 2])
+        out.push_byte(digits[((a & 3) << 4) | (b >> 4)])
+        out.push_byte(if i + 1 < n { digits[((b & 15) << 2) | (c >> 6)] } else { '=' })
+        out.push_byte(if i + 2 < n { digits[c & 63] } else { '=' })
+        i += 3
+    }
+}

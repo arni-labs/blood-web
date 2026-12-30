@@ -126,6 +126,8 @@ class Reader {
 
 export async function loadWasmInstance(url, opts = {}) {
   const init = opts.noStore ? { cache: "no-store" } : undefined;
+  // `#id`: the module is on the page itself, in base64, as the text of that element (`web_build.solo`).
+  if (url[0] === "#") url = `data:application/wasm;base64,${document.getElementById(url.slice(1)).textContent}`;
   const resp = await fetch(url, init);
   if (!resp.ok) throw new Error(`WASM fetch failed: HTTP ${resp.status} (${url})`);
   const ct = resp.headers?.get?.("content-type") || "";

@@ -483,3 +483,10 @@ test "rewrite_css_urls rebases matching url() targets only" {
     assert rewrite_css_urls("a{src:url(", from, to) == "a{src:url("
     assert rewrite_css_urls("a{src:url(\"", from, to) == "a{src:url(\""
 }
+
+test "solo puts everything into one document, and a script or style can't end early" {
+    let doc = "<html><head><title>t</title></head><body><p>hi</p></body></html>"
+    let page = solo(doc, "p{color:red}</style>", ["a='</script>'", "b"], std.bytes.of_str("Man!"))
+    assert page == "<html><head><title>t</title><style>p{color:red}<\\/style></style></head><body><p>hi</p><data id=\"bw-wasm\" hidden>TWFuIQ==</data><script type=\"module\">a='<\\/script>'</script><script type=\"module\">b</script></body></html>"
+    assert solo("<p>hi</p>", "", ["b"], std.bytes.of_str("Ma")) == "<style></style><p>hi</p><data id=\"bw-wasm\" hidden>TWE=</data><script type=\"module\">b</script>"
+}
