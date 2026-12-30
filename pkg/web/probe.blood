@@ -1,0 +1,185 @@
+/// `web.Probe`: a `Part` on a screen that isn't there, for native tests. It draws, presses, types and answers requests
+/// through the same draw and route passes as the browser, without one, and a whole flow takes well under a millisecond.
+///
+///     let p = web.Probe.open(counter())?
+///     assert p.press("+")
+///     assert p.html().contains("1")
+namespace web
+
+pub struct Probe<S, M, P> {
+    part: Part<S, M, P>
+    pub state: S
+    /// What the part asked the browser for, oldest first: fetches, focus, navigation. `take_sent` empties it.
+    pub sent: Vec<HostCmd>
+}
+
+/// Mounts `part` with the props it has from `Part.with`, or the default ones.
+pub fn Probe.open<S: Storable, M: Storable, P: Default + Storable>(move part: Part<S, M, P>, env: Env = Env {}) -> Probe<S, M, P> fails { NotFound } {
+    let props = std.mem.replace(mut part.props, .None) ?? Default.default<P>()
+    let .Some(state) = make_initial(part, move props) else { fail NotFound {} }
+    let p = Probe { part, state: move state, sent: [] }
+    if p.part.mount_fn is .Some(mount) {
+        let c = Cmds.new<M>()
+        mount(mut p.state, env, mut c)
+        p.settle(move c)
+    }
+    p
+}
+
+/// The screen now, as the server would write it.
+pub fn Probe.html<S: Storable, M: Storable, P>(p: Probe<S, M, P>) -> str {
+    let v = View.from_core<M>(ViewCore.new_ssr(1024u64))
+    let draw = p.part.draw
+    draw(p.state, mut v)
+    let View { core, routed: _ } = v
+    core.into_ssr_html()
+}
+
+/// The words on the screen now, without markup.
+pub fn Probe.text<S: Storable, M: Storable, P>(p: Probe<S, M, P>) -> str {
+    let t = p.tree()
+    let out = std.bytes.Bytes.new()
+    let at = t.first_root
+    while at != NO_NODE {
+        push_words(t, at, mut out)
+        at = t.nodes[at.to_u64()].next_sib
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Presses what is labelled `label`: by its accessible name, or else by its words. False if nothing that can be pressed
+/// is called so, or it is disabled.
+pub fn Probe.press<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, label: str) -> bool {
+    p.act(label, EV_CLICK, [])
+}
+
+/// Types `value` into the field labelled `label`, in place of what is there.
+pub fn Probe.fill<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, label: str, value: str) -> bool {
+    p.act(label, EV_INPUT, encode(InputEv { value: value.clone() }))
+}
+
+/// Ticks or picks in the control labelled `label`, which listens to `change`.
+pub fn Probe.change<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, label: str, ev: InputEv) -> bool {
+    p.act(label, EV_CHANGE, encode(ev))
+}
+
+/// Submits the form on the screen with `form`. False if there is none.
+pub fn Probe.submit<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, form: Form) -> bool {
+    p.act("", EV_SUBMIT, std.bytes.of_str(form.to_urlencoded()))
+}
+
+/// Answers the request `key` with `status` and `body`. Status 0 is no connection.
+pub fn Probe.answer<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, key: str, status: u16, body: str) {
+    let w = WireOut.new()
+    w.u8(if status == 0u16 { 0u8 } else { 1u8 })
+    w.u16(status)
+    w.bytes(std.bytes.of_str(body))
+    p.route(.Fetch { key: key.clone() }, w.into_vec())
+}
+
+/// Sends an event of the stream `key`.
+pub fn Probe.event<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, key: str, ev: web.net.EventEv) {
+    let w = WireOut.new()
+    match ev {
+        .Open => w.u8(0u8),
+        .Event { id, name, data } => {
+            w.u8(1u8)
+            w.str(id)
+            w.str(name)
+            w.str(data)
+        },
+        .Retrying(n) => { w.u8(2u8); w.u32(n) },
+        .Stopped(status) => { w.u8(3u8); w.u16(status) },
+    }
+    p.route(.Sse { key: key.clone() }, w.into_vec())
+}
+
+/// Lets the time of `View.after(key)` come.
+pub fn Probe.wake<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, key: str) { p.route(.Timer { key: key.clone() }, []) }
+
+pub fn Probe.take_sent<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>) -> Vec<HostCmd> { std.mem.replace(mut p.sent, []) }
+
+fn Probe.tree<S: Storable, M: Storable, P>(p: Probe<S, M, P>) -> Tree {
+    let v = View.from_core<M>(ViewCore.new_render(Store.new(), false))
+    let draw = p.part.draw
+    draw(p.state, mut v)
+    let View { core, routed: _ } = v
+    let ViewCore { tree, .. } = core
+    tree
+}
+
+fn Probe.act<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, label: str, code: u8, move payload: Vec<u8>) -> bool {
+    let t = p.tree()
+    let found: u64 = 0u64
+    for n in 0..t.nodes.len() {
+        let node = t.nodes[n]
+        let off = node.handler_off.to_u64()
+        for h in off..(off + node.handler_len.to_u64()) {
+            if t.handlers[h].ev_code != code || found != 0u64 { continue }
+            if label != "" && name_of(t, n.to_u32()) != label { continue }
+            if attr_of(t, n, "disabled") is .Some(_) { continue }
+            found = t.handlers[h].id
+        }
+    }
+    if found == 0u64 { return false }
+    p.route(.Dom { handler_id: found, ev_code: code }, move payload)
+    true
+}
+
+fn Probe.route<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, move target: RouteTarget, move payload: Vec<u8>) {
+    let v = View.from_core<M>(ViewCore.new_route(Store.new(), move target, move payload))
+    let draw = p.part.draw
+    draw(p.state, mut v)
+    let View { core: _, routed } = v
+    let c = Cmds.new<M>()
+    c.queued = move routed
+    p.settle(move c)
+}
+
+/// Handles queued messages until none is left, as `Bundle` does.
+fn Probe.settle<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, move c: Cmds<M>) {
+    let on = p.part.on
+    let Cmds { host, queued: queue, .. } = c
+    for h in move host { p.sent.push(move h) }
+    let rounds: u32 = 0u32
+    while !queue.is_empty() && rounds < 16u32 {
+        rounds += 1u32
+        let batch = move queue
+        queue = []
+        for m in move batch {
+            let cmds = Cmds.new<M>()
+            on(mut p.state, move m, mut cmds)
+            for h in move cmds.host { p.sent.push(move h) }
+            for q in move cmds.queued { queue.push(move q) }
+        }
+    }
+}
+
+priv fn span_text(t: Tree, s: StrSpan) -> str {
+    std.text.from_utf8_lossy(t.strs.view_of()[s.off.to_u64()..(s.off + s.len).to_u64()])
+}
+
+priv fn attr_of(t: Tree, n: u64, name: str) -> Option<str> {
+    let off = t.nodes[n].attr_off.to_u64()
+    for i in off..(off + t.nodes[n].attr_len.to_u64()) {
+        if span_text(t, t.attrs[i].name) == name { return .Some(span_text(t, t.attrs[i].val)) }
+    }
+    .None
+}
+
+priv fn name_of(t: Tree, n: u32) -> str {
+    if attr_of(t, n.to_u64(), "aria-label") is .Some(l) { return l }
+    let out = std.bytes.Bytes.new()
+    push_words(t, n, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn push_words(t: Tree, n: u32, mut out: std.bytes.Bytes) {
+    let node = t.nodes[n.to_u64()]
+    if node.kind is .Text { out.push_str(span_text(t, node.text)); return }
+    let at = node.first_child
+    while at != NO_NODE {
+        push_words(t, at, mut out)
+        at = t.nodes[at.to_u64()].next_sib
+    }
+}
