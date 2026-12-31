@@ -299,7 +299,7 @@ pub fn build_kona_world_mesh(zones: [ZoneState], landmarks: [LandmarkState]) -> 
     let grid_n: u32 = 58u32
     let cols = grid_n + 1u32
     let step = (half * 2.0f32) / grid_n.to_f32()
-    let base = mb.vcount.to_u16()
+    let base = mb.vcount
 
     // 1. Continuous Photorealistic Volcanic Island Heightfield
     for iz in 0u32..cols {
@@ -338,10 +338,10 @@ pub fn build_kona_world_mesh(zones: [ZoneState], landmarks: [LandmarkState]) -> 
     }
     for iz in 0u32..grid_n {
         for ix in 0u32..grid_n {
-            let a = base + (iz * cols + ix).to_u16()
-            let b = a + 1u16
-            let c = a + cols.to_u16()
-            let d = c + 1u16
+            let a = base + (iz * cols + ix)
+            let b = a + 1u32
+            let c = a + cols
+            let d = c + 1u32
             mb.tri(a, c, b)
             mb.tri(b, c, d)
         }
@@ -426,10 +426,10 @@ pub fn build_kona_ocean_mesh(zones: [ZoneState]) -> game3d.MeshData {
     }
     for iz in 0u32..grid_n {
         for ix in 0u32..grid_n {
-            let a = (iz * cols + ix).to_u16()
-            let b = a + 1u16
-            let c = a + cols.to_u16()
-            let d = c + 1u16
+            let a = iz * cols + ix
+            let b = a + 1u32
+            let c = a + cols
+            let d = c + 1u32
             mb.tri(a, c, b)
             mb.tri(b, c, d)
         }
@@ -569,7 +569,7 @@ pub fn render_kona_frame(
     g.uniform_1i("u_skinned", 0i32)
     g.uniform_mat4("u_model", ident.m)
     bind_kona_attribs(mut g, game3d.MESH_WORLD)
-    g.draw_elements(web.GPU_TRIANGLES, game3d.MESH_WORLD, counts.world, false, 0u32)
+    g.draw_elements(web.GPU_TRIANGLES, game3d.MESH_WORLD, counts.world, true, 0u32)
     g.polygon_offset(0.0f32, 0.0f32)
 
     // ── Pass 2: HDR Physical Rayleigh/Mie Sky Dome ──
@@ -607,7 +607,7 @@ pub fn render_kona_frame(
     g.uniform_3f("u_tint", 1.0f32, 1.0f32, 1.0f32)
     g.uniform_1f("u_emissive", 0.0f32)
     bind_kona_attribs(mut g, game3d.MESH_WORLD)
-    g.draw_elements(web.GPU_TRIANGLES, game3d.MESH_WORLD, counts.world, false, 0u32)
+    g.draw_elements(web.GPU_TRIANGLES, game3d.MESH_WORLD, counts.world, true, 0u32)
 
     // Draw glowing hex selection ring on selected zone & crimson warning rings on storm target zones!
     if counts.ring > 0u32 {
@@ -627,7 +627,7 @@ pub fn render_kona_frame(
                 g.uniform_3f("u_tint", 1.0f32, 0.88f32, 0.42f32)
                 g.uniform_1f("u_emissive", 1.35f32)
             }
-            g.draw_elements(web.GPU_TRIANGLES, MESH_KONA_RING, counts.ring, false, 0u32)
+            g.draw_elements(web.GPU_TRIANGLES, MESH_KONA_RING, counts.ring, true, 0u32)
         }
     }
 
@@ -657,7 +657,7 @@ pub fn render_kona_frame(
             g.uniform_3f("u_tint", tint.x * 0.45f32 + 0.55f32, tint.y * 0.45f32 + 0.55f32, tint.z * 0.45f32 + 0.55f32)
             let hm = game3d.Mat4.from_trs(game3d.vec3(px, py, pz), game3d.Quat.from_axis_angle(game3d.Vec3.up(), elapsed * 0.35f32 + ei.to_f32()), game3d.vec3(0.95f32, 0.95f32, 0.95f32))
             g.uniform_mat4("u_model", hm.m)
-            g.draw_elements(web.GPU_TRIANGLES, game3d.MESH_HERO, counts.hero, false, 0u32)
+            g.draw_elements(web.GPU_TRIANGLES, game3d.MESH_HERO, counts.hero, true, 0u32)
         }
     }
 
@@ -676,7 +676,7 @@ pub fn render_kona_frame(
             let by = 13.5f32 + fi * 1.0f32 + std.f32.sin(elapsed * 1.5f32 + fi) * 0.8f32
             let bm = game3d.Mat4.from_trs(game3d.vec3(bx, by, bz), game3d.Quat.from_euler_xyz(0.0f32, 0.0f32 - ang, 0.22f32), game3d.Vec3.one())
             g.uniform_mat4("u_model", bm.m)
-            g.draw_elements(web.GPU_TRIANGLES, game3d.MESH_BIRD, counts.bird, false, 0u32)
+            g.draw_elements(web.GPU_TRIANGLES, game3d.MESH_BIRD, counts.bird, true, 0u32)
         }
     }
 
@@ -694,7 +694,7 @@ pub fn render_kona_frame(
         g.uniform_1f("u_glow", 0.35f32)
         g.uniform_4f("u_env", atmo.wind, atmo.overcast, atmo.flash, 0.0f32)
         bind_kona_attribs(mut g, game3d.MESH_OCEAN)
-        g.draw_elements(web.GPU_TRIANGLES, game3d.MESH_OCEAN, counts.ocean, false, 0u32)
+        g.draw_elements(web.GPU_TRIANGLES, game3d.MESH_OCEAN, counts.ocean, true, 0u32)
     }
 
     // ── Pass 5: Additive HDR Sky Beams (Ripe Crops!) & Jagged 3D Storm Lightning Bolts ──
@@ -703,6 +703,7 @@ pub fn render_kona_frame(
     g.set_cull(web.GPU_CULL_NONE)
     g.use_program(game3d.PROG_BEAM)
     g.uniform_mat4("u_vp", vp.m)
+    g.uniform_3f("u_cam_pos", cam_eye.x, cam_eye.y, cam_eye.z)
     g.uniform_1f("u_time", elapsed)
 
     if counts.beam > 0u32 {
@@ -712,7 +713,7 @@ pub fn render_kona_frame(
             if zones[i].status != "Ripe" { continue }
             let bm = game3d.Mat4.from_trs(game3d.vec3(zones[i].wx, zones[i].wy, zones[i].wz), game3d.Quat.ident(), game3d.vec3(0.75f32, 0.65f32, 0.75f32))
             g.uniform_mat4("u_model", bm.m)
-            g.draw_elements(web.GPU_TRIANGLES, game3d.MESH_BEAM, counts.beam, false, 0u32)
+            g.draw_elements(web.GPU_TRIANGLES, game3d.MESH_BEAM, counts.beam, true, 0u32)
         }
     }
 
@@ -722,7 +723,7 @@ pub fn render_kona_frame(
         let bx = if std.f32.sin(elapsed * 3.9f32) >= 0.0f32 { -4.5f32 } else { 5.2f32 }
         let lm = game3d.Mat4.from_trs(game3d.vec3(bx, 5.5f32, -2.5f32), game3d.Quat.from_axis_angle(game3d.Vec3.up(), elapsed * 0.7f32), game3d.vec3(1.1f32, 1.0f32, 1.1f32))
         g.uniform_mat4("u_model", lm.m)
-        g.draw_elements(web.GPU_TRIANGLES, game3d.MESH_LIGHTNING, counts.lightning, false, 0u32)
+        g.draw_elements(web.GPU_TRIANGLES, game3d.MESH_LIGHTNING, counts.lightning, true, 0u32)
     }
 
     // ── Pass 6: Half-Res Depth-Aware Volumetric 3D Cloud Sea Hugging Mauna Loa ──

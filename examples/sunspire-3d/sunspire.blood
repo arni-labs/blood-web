@@ -125,7 +125,7 @@ priv fn make_atoll_world(seed: u32, title_mode: bool) -> game3d.World {
     for i in 0u64..7u64 {
         let (bx, bz) = pts[i]
         let by = if i == 0u64 { 0.72f32 } else { game3d.island_height(bx, bz) + 0.48f32 }
-        w.pickups.push(game3d.Pickup { pos: game3d.vec3(bx, by + 1.15f32, bz), radius: 1.25f32, points: 100u32 })
+        w.pickups.push(game3d.Pickup { pos: game3d.vec3(bx, by + 1.15f32, bz), radius: 1.25f32, stay_lit: true, points: 100u32 })
     }
     w
 }

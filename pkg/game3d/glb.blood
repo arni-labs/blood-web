@@ -1,5 +1,8 @@
 /// Pure-Blood binary `.glb` (glTF 2.0) parser for models & rigged characters exported by
-/// `anomalyco/bloodshot` and `Bndrwe/bob`. Zero JavaScript, zero FFI, `caps: []`.
+/// `anomalyco/bloodshot`. Zero JavaScript, zero FFI, `caps: []`.
+///
+/// Forward convention: `game3d` characters face `-Z` at `yaw == 0` (`+Z` is behind, `+X` is right,
+/// `+Y` is up). Export or orient `.glb` heroes facing `-Z` so locomotion moves them forward rather than backwards.
 namespace game3d
 
 pub const GLB_MAGIC: u32 = 0x46546c67u32       // "glTF"
@@ -175,18 +178,19 @@ pub fn parse_glb(bytes: [u8]) -> Result<(Vec<MeshData>, GlbSummary), str> {
 
             let ibuf = std.bytes.Bytes.new()
             let icount: u32 = 0u32
-            let is_u32 = vcount > 65535u64
+            // Always emit u32 indices (`UNSIGNED_INT`) so procedural and GLB meshes share one uniform format with no 65,535-vertex ceiling.
+            let is_u32 = true
             if prim.indices >= 0i64 && prim.indices.to_u64() < doc.accessors.len() {
                 let iacc = doc.accessors[prim.indices.to_u64()]
                 icount = iacc.count.to_u32()
                 for ii in 0u64..iacc.count {
                     let idx_val = read_acc_index(doc, bin, prim.indices, ii)
-                    if is_u32 { ibuf.push_u32_le(idx_val) } else { ibuf.push_u16_le(idx_val.to_u16()) }
+                    ibuf.push_u32_le(idx_val)
                 }
             } else {
                 icount = vcount.to_u32()
                 for ii in 0u64..vcount {
-                    if is_u32 { ibuf.push_u32_le(ii.to_u32()) } else { ibuf.push_u16_le(ii.to_u16()) }
+                    ibuf.push_u32_le(ii.to_u32())
                 }
             }
 

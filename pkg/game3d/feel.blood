@@ -4,6 +4,29 @@
 /// hit-stop, camera trauma shake, FOV kicks, and optional composable post-processing styles.
 namespace game3d
 
+/// How long a touch/key tap stays latched, in seconds.
+/// A quick finger tap often starts and ends between two animation frames; latching ensures the next frame sees it.
+pub const TAP_SECS: f32 = 0.16f32
+
+/// One directional or action button: currently held down, or tapped just now.
+@derive(Copy, Eq, Show, Default, web.Wire)
+pub struct Held {
+    pub down: bool = false
+    pub tap: f32 = 0.0f32
+}
+
+pub fn Held.press(mut h: Held, down: bool) {
+    if down && !h.down { h.tap = TAP_SECS }
+    h.down = down
+}
+
+/// Returns whether this control counts on the current frame and consumes `dt` from any pending tap latch.
+pub fn Held.take(mut h: Held, dt: f32) -> bool {
+    let on = h.down || h.tap > 0.0f32
+    h.tap = maxf(0.0f32, h.tap - dt)
+    on
+}
+
 pub const WEATHER_TRADES: u32 = 0u32
 pub const WEATHER_GOLDEN: u32 = 1u32
 pub const WEATHER_KONA_STORM: u32 = 2u32

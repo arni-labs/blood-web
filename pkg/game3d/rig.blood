@@ -2,6 +2,9 @@
 ///
 /// Advances walk/run stride phase by actual metres travelled (`player.step_dist`), blends bone
 /// quaternions cleanly across state changes, and outputs a flat `mat4` bone palette for GPU skinning.
+///
+/// Forward convention: `yaw == 0` faces `-Z` (`+Z` is behind the character, `+X` is right, `+Y` is up).
+/// Custom character meshes and rigs must be built facing `-Z` (eyes/nose/toes toward `-Z`, backpack toward `+Z`).
 namespace game3d
 
 pub const MAX_BONES: u64 = 16u64

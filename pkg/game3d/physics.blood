@@ -66,11 +66,15 @@ pub struct FollowCam {
     pub target: Vec3 = Vec3 { x: 0.0f32, y: 1.2f32, z: 0.0f32 }
 }
 
+/// Collectible item or awakenable beacon.
+/// By default (`stay_lit: false`), taking a pickup removes it from the scene (e.g. coins, fish, stars).
+/// Set `stay_lit: true` for landmarks/shrines/lanterns that stay visible and glow gold once awakened.
 @derive(Copy, Eq, Show, web.Wire)
 pub struct Pickup {
     pub pos: Vec3
     pub radius: f32 = 0.75f32
     pub taken: bool = false
+    pub stay_lit: bool = false
     pub points: u32 = 10u32
 }
 

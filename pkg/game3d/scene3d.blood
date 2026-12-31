@@ -54,7 +54,7 @@ pub fn MeshBuilder.new() -> MeshBuilder {
 
 pub fn MeshBuilder.push_vert(
     mut mb: MeshBuilder, p: Vec3, n: Vec3, r: f32, g: f32, b: f32, bone: u32 = 0u32
-) -> u16 {
+) -> u32 {
     mb.push_v(p, n, r, g, b, 1.0f32, bone, MAT_STONE, 0.0f32)
 }
 
@@ -91,7 +91,7 @@ pub fn MeshBuilder.finish(move mb: MeshBuilder, skinned: bool) -> MeshData {
         verts: std.bytes.Bytes.into_vec(move mb.verts),
         indices: std.bytes.Bytes.into_vec(move mb.indices),
         index_count: mb.icount,
-        is_u32: false,
+        is_u32: true,
         skinned,
         base_color: [1.0f32, 1.0f32, 1.0f32, 1.0f32],
         roughness: 0.7f32,
@@ -99,7 +99,8 @@ pub fn MeshBuilder.finish(move mb: MeshBuilder, skinned: bool) -> MeshData {
     }
 }
 
-/// Default hero mesh (upgraded to the sculpted 10-bone sunhat island explorer).
+/// Default hero mesh (sculpted 10-bone sunhat island explorer).
+/// Forward convention: faces `-Z` at `yaw == 0` (`+Z` is behind, `+X` is right, `+Y` is up).
 pub fn build_hero_mesh() -> MeshData { build_sculpted_hero_mesh() }
 
 /// Default collectible mesh (upgraded to the faceted glowing Sun Crystal).
@@ -233,13 +234,13 @@ pub fn render_aaa_frame(
     g.uniform_1i("u_skinned", 0i32)
     g.uniform_mat4("u_model", ident.m)
     bind_mesh_attribs(mut g, MESH_WORLD)
-    g.draw_elements(web.GPU_TRIANGLES, MESH_WORLD, counts.world, false, 0u32)
+    g.draw_elements(web.GPU_TRIANGLES, MESH_WORLD, counts.world, true, 0u32)
 
     g.uniform_1i("u_skinned", 1i32)
     g.uniform_mat4("u_model", hero_model.m)
     g.uniform_mat4v("u_bones[0]", skin_palette)
     bind_mesh_attribs(mut g, MESH_HERO)
-    g.draw_elements(web.GPU_TRIANGLES, MESH_HERO, counts.hero, false, 0u32)
+    g.draw_elements(web.GPU_TRIANGLES, MESH_HERO, counts.hero, true, 0u32)
     g.polygon_offset(0.0f32, 0.0f32)
 
     // ── Pass 2: HDR Scene FBO — Physical Rayleigh + Mie Sky Dome ──
@@ -278,13 +279,13 @@ pub fn render_aaa_frame(
     g.uniform_3f("u_tint", 1.0f32, 1.0f32, 1.0f32)
     g.uniform_1f("u_emissive", 0.0f32)
     bind_mesh_attribs(mut g, MESH_WORLD)
-    g.draw_elements(web.GPU_TRIANGLES, MESH_WORLD, counts.world, false, 0u32)
+    g.draw_elements(web.GPU_TRIANGLES, MESH_WORLD, counts.world, true, 0u32)
 
     g.uniform_1i("u_skinned", 1i32)
     g.uniform_mat4("u_model", hero_model.m)
     g.uniform_mat4v("u_bones[0]", skin_palette)
     bind_mesh_attribs(mut g, MESH_HERO)
-    g.draw_elements(web.GPU_TRIANGLES, MESH_HERO, counts.hero, false, 0u32)
+    g.draw_elements(web.GPU_TRIANGLES, MESH_HERO, counts.hero, true, 0u32)
 
     if w.player.gliding && counts.glider > 0u32 {
         g.uniform_1i("u_skinned", 0i32)
@@ -292,14 +293,15 @@ pub fn render_aaa_frame(
         let gm = Mat4.from_trs(w.player.pos.add(vec3(0.0f32, 2.08f32, 0.0f32)), Quat.from_euler_xyz(0.12f32, w.player.yaw, w.player.lean * 0.65f32), Vec3.one())
         g.uniform_mat4("u_model", gm.m)
         bind_mesh_attribs(mut g, MESH_GLIDER)
-        g.draw_elements(web.GPU_TRIANGLES, MESH_GLIDER, counts.glider, false, 0u32)
+        g.draw_elements(web.GPU_TRIANGLES, MESH_GLIDER, counts.glider, true, 0u32)
     }
 
     g.uniform_1i("u_skinned", 0i32)
     bind_mesh_attribs(mut g, MESH_STAR)
     for i in 0u64..w.pickups.len() {
-        let p = w.pickups[i].pos
         let taken = w.pickups[i].taken
+        if taken && !w.pickups[i].stay_lit { continue }
+        let p = w.pickups[i].pos
         let bob = std.f32.sin(w.elapsed * (if taken { 1.8f32 } else { 3.1f32 }) + i.to_f32() * 1.1f32) * 0.22f32
         let spin = w.elapsed * (if taken { 1.2f32 } else { 2.3f32 }) + i.to_f32() * 0.9f32
         let sc = if taken { 1.25f32 } else { 1.0f32 }
@@ -313,7 +315,7 @@ pub fn render_aaa_frame(
         }
         let m = Mat4.from_trs(vec3(p.x, p.y + lift + bob, p.z), Quat.from_euler_xyz(0.18f32, spin, 0.14f32), vec3(sc, sc, sc))
         g.uniform_mat4("u_model", m.m)
-        g.draw_elements(web.GPU_TRIANGLES, MESH_STAR, counts.crystal, false, 0u32)
+        g.draw_elements(web.GPU_TRIANGLES, MESH_STAR, counts.crystal, true, 0u32)
     }
 
     if counts.bird > 0u32 {
@@ -330,7 +332,7 @@ pub fn render_aaa_frame(
             let yaw = 0.0f32 - ang
             let bm = Mat4.from_trs(vec3(bx, by, bz), Quat.from_euler_xyz(0.0f32, yaw, 0.22f32), Vec3.one())
             g.uniform_mat4("u_model", bm.m)
-            g.draw_elements(web.GPU_TRIANGLES, MESH_BIRD, counts.bird, false, 0u32)
+            g.draw_elements(web.GPU_TRIANGLES, MESH_BIRD, counts.bird, true, 0u32)
         }
     }
 
@@ -348,7 +350,7 @@ pub fn render_aaa_frame(
         g.uniform_1f("u_glow", glow)
         g.uniform_4f("u_env", atmo.wind, atmo.overcast, atmo.flash, 0.0f32)
         bind_mesh_attribs(mut g, MESH_OCEAN)
-        g.draw_elements(web.GPU_TRIANGLES, MESH_OCEAN, counts.ocean, false, 0u32)
+        g.draw_elements(web.GPU_TRIANGLES, MESH_OCEAN, counts.ocean, true, 0u32)
     }
 
     // ── Pass 5: Additive HDR Awakened Beacon Sky Beams + Jagged 3D Storm Lightning Bolts ──
@@ -357,17 +359,18 @@ pub fn render_aaa_frame(
     g.set_cull(web.GPU_CULL_NONE)
     g.use_program(PROG_BEAM)
     g.uniform_mat4("u_vp", vp.m)
+    g.uniform_3f("u_cam_pos", cam_eye.x, cam_eye.y, cam_eye.z)
     g.uniform_1f("u_time", w.elapsed)
 
     if counts.beam > 0u32 {
         g.uniform_1f("u_boost", 1.85f32)
         bind_mesh_attribs(mut g, MESH_BEAM)
         for i in 0u64..w.pickups.len() {
-            if !w.pickups[i].taken { continue }
+            if !w.pickups[i].taken || !w.pickups[i].stay_lit { continue }
             let p = w.pickups[i].pos
             let bm = Mat4.from_trs(vec3(p.x, p.y - 0.5f32, p.z), Quat.ident(), Vec3.one())
             g.uniform_mat4("u_model", bm.m)
-            g.draw_elements(web.GPU_TRIANGLES, MESH_BEAM, counts.beam, false, 0u32)
+            g.draw_elements(web.GPU_TRIANGLES, MESH_BEAM, counts.beam, true, 0u32)
         }
     }
 
@@ -378,7 +381,7 @@ pub fn render_aaa_frame(
         let bolt_z = -12.0f32
         let lm = Mat4.from_trs(vec3(bolt_x, 4.2f32, bolt_z), Quat.from_axis_angle(Vec3.up(), w.elapsed * 0.7f32), vec3(1.1f32, 1.0f32, 1.1f32))
         g.uniform_mat4("u_model", lm.m)
-        g.draw_elements(web.GPU_TRIANGLES, MESH_LIGHTNING, counts.lightning, false, 0u32)
+        g.draw_elements(web.GPU_TRIANGLES, MESH_LIGHTNING, counts.lightning, true, 0u32)
     }
 
     // ── Pass 6: Half-Res Depth-Aware Volumetric 3D Cloud Sea ──

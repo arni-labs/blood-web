@@ -77,11 +77,12 @@ pub fn island_normal(x: f32, z: f32) -> Vec3 {
 }
 
 /// Extended vertex push packing material ID (`a_joints.z`), wind sway (`a_joints.w`), and AO (`a_col.a`).
+/// Returns a `u32` vertex index (supports meshes beyond 65,535 vertices via WebGL 2 `UNSIGNED_INT`).
 pub fn MeshBuilder.push_v(
     mut mb: MeshBuilder, p: Vec3, n: Vec3, r: f32, g: f32, b: f32,
     ao: f32 = 1.0f32, bone: u32 = 0u32, mat: f32 = 0.0f32, wind: f32 = 0.0f32
-) -> u16 {
-    let idx = mb.vcount.to_u16()
+) -> u32 {
+    let idx = mb.vcount
     push_f32_le(mut mb.verts, p.x); push_f32_le(mut mb.verts, p.y); push_f32_le(mut mb.verts, p.z)
     push_f32_le(mut mb.verts, n.x); push_f32_le(mut mb.verts, n.y); push_f32_le(mut mb.verts, n.z)
     push_f32_le(mut mb.verts, r); push_f32_le(mut mb.verts, g); push_f32_le(mut mb.verts, b); push_f32_le(mut mb.verts, ao)
@@ -92,8 +93,8 @@ pub fn MeshBuilder.push_v(
     idx
 }
 
-pub fn MeshBuilder.tri(mut mb: MeshBuilder, i0: u16, i1: u16, i2: u16) {
-    mb.indices.push_u16_le(i0); mb.indices.push_u16_le(i1); mb.indices.push_u16_le(i2)
+pub fn MeshBuilder.tri(mut mb: MeshBuilder, i0: u32, i1: u32, i2: u32) {
+    mb.indices.push_u32_le(i0); mb.indices.push_u32_le(i1); mb.indices.push_u32_le(i2)
     mb.icount += 3u32
 }
 
@@ -114,7 +115,7 @@ pub fn MeshBuilder.add_ellipsoid(
     mut mb: MeshBuilder, c: Vec3, rad: Vec3, segs: u32, rings: u32,
     r: f32, g: f32, b: f32, ao_bot: f32 = 0.70f32, bone: u32 = 0u32, mat: f32 = 0.0f32, wind: f32 = 0.0f32
 ) {
-    let base = mb.vcount.to_u16()
+    let base = mb.vcount
     let cols = segs + 1u32
     for iy in 0u32..(rings + 1u32) {
         let v = iy.to_f32() / rings.to_f32()
@@ -136,10 +137,10 @@ pub fn MeshBuilder.add_ellipsoid(
     }
     for iy in 0u32..rings {
         for ix in 0u32..segs {
-            let a = base + (iy * cols + ix).to_u16()
-            let b0 = a + 1u16
-            let c0 = a + cols.to_u16()
-            let d = c0 + 1u16
+            let a = base + (iy * cols + ix)
+            let b0 = a + 1u32
+            let c0 = a + cols
+            let d = c0 + 1u32
             mb.tri(a, b0, c0)
             mb.tri(b0, d, c0)
         }
@@ -159,7 +160,7 @@ pub fn MeshBuilder.add_tube(
     let ref_v = if absf(up.y) < 0.92f32 { Vec3.up() } else { vec3(1.0f32, 0.0f32, 0.0f32) }
     let right = up.cross(ref_v).norm()
     let fwd = right.cross(up).norm()
-    let base = mb.vcount.to_u16()
+    let base = mb.vcount
     let cols = segs + 1u32
 
     for ix in 0u32..cols {
@@ -171,23 +172,23 @@ pub fn MeshBuilder.add_tube(
         let _ = mb.push_v(p1.add(rad_dir.scale(r1)), rad_dir, col1.x, col1.y, col1.z, 1.0f32, bone, mat, w1)
     }
     for ix in 0u32..segs {
-        let a = base + (ix * 2u32).to_u16()
-        let b = a + 1u16
-        let c = a + 2u16
-        let d = a + 3u16
+        let a = base + (ix * 2u32)
+        let b = a + 1u32
+        let c = a + 2u32
+        let d = a + 3u32
         mb.tri(a, b, c)
         mb.tri(b, d, c)
     }
     if cap_top && r1 > 0.005f32 {
         let ctr = mb.push_v(p1, up, col1.x, col1.y, col1.z, 1.0f32, bone, mat, w1)
-        let ring = mb.vcount.to_u16()
+        let ring = mb.vcount
         for ix in 0u32..cols {
             let th = (ix.to_f32() / segs.to_f32()) * TAU
             let rad_dir = right.scale(std.f32.cos(th)).add(fwd.scale(std.f32.sin(th)))
             let _ = mb.push_v(p1.add(rad_dir.scale(r1)), up, col1.x, col1.y, col1.z, 1.0f32, bone, mat, w1)
         }
         for ix in 0u32..segs {
-            mb.tri(ctr, ring + ix.to_u16() + 1u16, ring + ix.to_u16())
+            mb.tri(ctr, ring + ix + 1u32, ring + ix)
         }
     }
 }
@@ -200,7 +201,7 @@ pub fn MeshBuilder.add_hex_tile(
     let bevel = minf(0.14f32, (y_top - y_bot) * 0.25f32)
     let r_in = radius - bevel * 0.85f32
     let ctr = mb.push_v(vec3(cx, y_top, cz), Vec3.up(), top_col.x, top_col.y, top_col.z, 1.0f32, 0u32, mat, 0.0f32)
-    let ring_top: Vec<u16> = []
+    let ring_top: Vec<u32> = []
     for i in 0u32..6u32 {
         let th = (i.to_f32() / 6.0f32) * TAU + 0.5235988f32
         let px = cx + std.f32.cos(th) * r_in
@@ -229,7 +230,7 @@ pub fn MeshBuilder.add_hex_tile(
 
 /// Builds the smooth sculpted tropical-volcanic island terrain mesh with biome vertex colors & AO.
 pub fn MeshBuilder.add_island_terrain(mut mb: MeshBuilder, grid_n: u32, half_size: f32) {
-    let base = mb.vcount.to_u16()
+    let base = mb.vcount
     let cols = grid_n + 1u32
     let step = (half_size * 2.0f32) / grid_n.to_f32()
     for iz in 0u32..cols {
@@ -271,10 +272,10 @@ pub fn MeshBuilder.add_island_terrain(mut mb: MeshBuilder, grid_n: u32, half_siz
     }
     for iz in 0u32..grid_n {
         for ix in 0u32..grid_n {
-            let a = base + (iz * cols + ix).to_u16()
-            let b = a + 1u16
-            let c = a + cols.to_u16()
-            let d = c + 1u16
+            let a = base + (iz * cols + ix)
+            let b = a + 1u32
+            let c = a + cols
+            let d = c + 1u32
             mb.tri(a, c, b)
             mb.tri(b, c, d)
         }
@@ -453,6 +454,7 @@ pub fn MeshBuilder.add_flower_cluster(mut mb: MeshBuilder, x: f32, y: f32, z: f3
 
 /// Sculpted 10-bone GPU-skinned island explorer (rounded head, woven sunhat with coral ribbon,
 /// expressive eyes, tapered teal tunic, coral scarf, rounded pack + bedroll, tapered limbs & boots).
+/// Forward convention: faces `-Z` at `yaw == 0` (eyes/toes toward `-Z`, backpack toward `+Z`).
 pub fn build_sculpted_hero_mesh() -> MeshData {
     let mb = MeshBuilder.new()
     let skin = vec3(0.95f32, 0.79f32, 0.66f32)
@@ -541,17 +543,17 @@ pub fn build_ocean_mesh(grid_n: u32, half_size: f32) -> MeshData {
     }
     for iz in 0u32..grid_n {
         for ix in 0u32..grid_n {
-            let a = (iz * cols + ix).to_u16()
-            let b = a + 1u16
-            let c = a + cols.to_u16()
-            let d = c + 1u16
+            let a = iz * cols + ix
+            let b = a + 1u32
+            let c = a + cols
+            let d = c + 1u32
             mb.tri(a, c, b); mb.tri(b, c, d)
         }
     }
     mb.finish(false)
 }
 
-/// Tapered golden sky-beam cylinder drawn additively above each awakened Sun Beacon.
+/// Tapered golden sky-beam cylinder drawn additively above each awakened Sun Beacon (`stay_lit: true`).
 pub fn build_beam_mesh() -> MeshData {
     let mb = MeshBuilder.new()
     let segs: u32 = 12u32
@@ -564,8 +566,8 @@ pub fn build_beam_mesh() -> MeshData {
         let _ = mb.push_v(vec3(c * 0.22f32, 26.0f32, s * 0.22f32), n, 1.0f32, 0.96f32, 0.72f32, 0.0f32, 0u32, MAT_CRYSTAL, 1.0f32)
     }
     for ix in 0u32..segs {
-        let a = (ix * 2u32).to_u16()
-        let b = a + 1u16; let c = a + 2u16; let d = a + 3u16
+        let a = ix * 2u32
+        let b = a + 1u32; let c = a + 2u32; let d = a + 3u32
         mb.tri(a, c, b); mb.tri(c, d, b)
         mb.tri(a, b, c); mb.tri(c, b, d)
     }
