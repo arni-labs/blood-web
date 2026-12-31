@@ -72,6 +72,8 @@ pub const GPU_OP_CREATE_TEXTURE_R8: u8 = 46u8
 pub const GPU_OP_CREATE_TEXTURE_F32: u8 = 47u8
 pub const GPU_OP_UNIFORM_3FV: u8 = 48u8
 pub const GPU_OP_DELETE_VAO: u8 = 49u8
+pub const GPU_OP_CREATE_SCENE_FBO_MS: u8 = 50u8
+pub const GPU_OP_RESOLVE_FBO: u8 = 51u8
 
 pub const GPU_F32: u8 = 0u8
 pub const GPU_U8: u8 = 1u8
@@ -607,5 +609,30 @@ pub fn GpuBuf.uniform_3fv(mut b: GpuBuf, name: str, vals: [f32]) {
     b.push_str_ref(name)
     b.push_var(vals.len().to_u32())
     for i in 0..vals.len() { b.push_f32(vals[i]) }
+    b.count += 1u32
+}
+
+/// Ensures a multisampled offscreen scene framebuffer backed by MSAA color + `DEPTH_COMPONENT24`
+/// renderbuffers (`RGBA16F` when `hdr` and `EXT_color_buffer_float` are available, else `RGBA8`;
+/// `samples` clamped to `MAX_SAMPLES`), paired with a single-sample resolve texture `col_tex_id`.
+/// No-op when `(col_tex_id, w, h, samples, hdr)` already matches. Resolve into `col_tex_id` with `resolve_fbo`.
+pub fn GpuBuf.create_scene_fbo_ms(
+    mut b: GpuBuf, fbo_id: u32, col_tex_id: u32, w: u32, h: u32, samples: u32, hdr: bool
+) {
+    b.ops.push_byte(GPU_OP_CREATE_SCENE_FBO_MS)
+    b.push_var(fbo_id)
+    b.push_var(col_tex_id)
+    b.push_var(w)
+    b.push_var(h)
+    b.push_var(samples)
+    b.ops.push_byte(if hdr { 1u8 } else { 0u8 })
+    b.count += 1u32
+}
+
+/// Resolves a multisampled scene framebuffer created by `create_scene_fbo_ms` into its `col_tex_id`
+/// via `blitFramebuffer` and invalidates the MSAA renderbuffers for tile-based mobile GPUs.
+pub fn GpuBuf.resolve_fbo(mut b: GpuBuf, fbo_id: u32) {
+    b.ops.push_byte(GPU_OP_RESOLVE_FBO)
+    b.push_var(fbo_id)
     b.count += 1u32
 }

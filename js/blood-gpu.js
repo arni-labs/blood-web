@@ -51,6 +51,8 @@ const OP_CREATE_TEXTURE_R8 = 46;
 const OP_CREATE_TEXTURE_F32 = 47;
 const OP_UNIFORM_3FV = 48;
 const OP_DELETE_VAO = 49;
+const OP_CREATE_SCENE_FBO_MS = 50;
+const OP_RESOLVE_FBO = 51;
 
 const ATTRIB_TYPES = [0x1406, 0x1401, 0x1400, 0x1403, 0x1402]; // FLOAT, UNSIGNED_BYTE, BYTE, UNSIGNED_SHORT, SHORT
 
@@ -193,6 +195,14 @@ function uniformLoc(progEntry, name) {
 
 function currentEntry(st) {
   return st.currentProgram ? st.programs.get(st.currentProgram) || null : null;
+}
+
+function deleteFboEntry(gl, entry) {
+  if (!entry) return;
+  if (entry.fbo) gl.deleteFramebuffer(entry.fbo);
+  if (entry.resolveFbo) gl.deleteFramebuffer(entry.resolveFbo);
+  if (entry.colorRb) gl.deleteRenderbuffer(entry.colorRb);
+  if (entry.depthRb) gl.deleteRenderbuffer(entry.depthRb);
 }
 
 function setBlend(gl, mode) {
@@ -665,7 +675,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
         count++;
         continue;
       }
-      if (existing) gl.deleteFramebuffer(existing.fbo);
+      if (existing) deleteFboEntry(gl, existing);
       const oldCol = st.textures.get(colTexId);
       if (oldCol) gl.deleteTexture(oldCol.tex);
       if (depthTexId) {
@@ -703,6 +713,77 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, prev);
       st.fbos.set(fboId, { fbo, texId: colTexId, depthTexId, w, h, hdr: wantHdr });
+    } else if (op === OP_CREATE_SCENE_FBO_MS) {
+      const fboId = u(), colTexId = u(), w = Math.max(1, u()), h = Math.max(1, u()), wantSamples = u(), wantHdr = bytes[p++] === 1;
+      const canHdr = wantHdr && !!gl.getExtension("EXT_color_buffer_float");
+      if (canHdr) gl.getExtension("OES_texture_float_linear");
+      const colorFmt = canHdr ? gl.RGBA16F : gl.RGBA8;
+      let maxSamples = gl.getParameter(gl.MAX_SAMPLES) || 0;
+      if (gl.getInternalformatParameter) {
+        try {
+          const supported = gl.getInternalformatParameter(gl.RENDERBUFFER, colorFmt, gl.SAMPLES);
+          if (supported && supported.length > 0) {
+            let hi = 0;
+            for (let k = 0; k < supported.length; k++) if (supported[k] > hi) hi = supported[k];
+            maxSamples = Math.min(maxSamples, hi);
+          } else if (supported) {
+            maxSamples = 0;
+          }
+        } catch {}
+      }
+      const samples = Math.min(wantSamples, maxSamples);
+      const existing = st.fbos.get(fboId);
+      if (existing && existing.ms && existing.texId === colTexId && existing.w === w && existing.h === h && existing.samples === samples && existing.hdr === canHdr) {
+        count++;
+        continue;
+      }
+      if (existing) deleteFboEntry(gl, existing);
+      const oldCol = st.textures.get(colTexId);
+      if (oldCol) gl.deleteTexture(oldCol.tex);
+      const ctex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, ctex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, colorFmt, w, h, 0, gl.RGBA, canHdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      st.textures.set(colTexId, { tex: ctex, w, h });
+      const prev = st.currentFbo ? (st.fbos.get(st.currentFbo)?.fbo ?? null) : null;
+      const resolveFbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, resolveFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, ctex, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        console.error("blood-gpu: msaa resolve framebuffer " + fboId + " incomplete");
+      }
+      const colorRb = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, colorRb);
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, colorFmt, w, h);
+      const depthRb = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, depthRb);
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, w, h);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, colorRb);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthRb);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        console.error("blood-gpu: msaa scene framebuffer " + fboId + " incomplete");
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, prev);
+      st.fbos.set(fboId, { fbo, resolveFbo, colorRb, depthRb, texId: colTexId, w, h, hdr: canHdr, samples, ms: true });
+    } else if (op === OP_RESOLVE_FBO) {
+      const fboId = u();
+      const entry = st.fbos.get(fboId);
+      if (entry && entry.ms && entry.resolveFbo) {
+        const prev = st.currentFbo ? (st.fbos.get(st.currentFbo)?.fbo ?? null) : null;
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, entry.fbo);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, entry.resolveFbo);
+        gl.blitFramebuffer(0, 0, entry.w, entry.h, 0, 0, entry.w, entry.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        if (gl.invalidateFramebuffer) {
+          gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT]);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, prev);
+      }
     } else {
       throw new Error("blood-gpu: unknown BWGL op " + op);
     }
