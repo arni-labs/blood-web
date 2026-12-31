@@ -264,8 +264,8 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       const dataBytes = blobRef();
       const dynamic = bytes[p++] === 1;
       const old = st.buffers.get(id);
-      if (old) gl.deleteBuffer(old.buf);
-      const buf = gl.createBuffer();
+      // Refilled in place: attributes that point at this buffer stay bound.
+      const buf = old ? old.buf : gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.bufferData(gl.ARRAY_BUFFER, dataBytes, dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
       st.buffers.set(id, { buf, dynamic, size: dataBytes.byteLength });
@@ -501,8 +501,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       const dataBytes = blobRef();
       const dynamic = bytes[p++] === 1;
       const old = st.indexBuffers.get(id);
-      if (old) gl.deleteBuffer(old.buf);
-      const buf = gl.createBuffer();
+      const buf = old ? old.buf : gl.createBuffer();
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buf);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, dataBytes, dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
       st.indexBuffers.set(id, { buf, dynamic, size: dataBytes.byteLength });

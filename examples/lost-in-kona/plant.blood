@@ -8,9 +8,11 @@ pub const TUFTS: u64 = 2u64
 
 pub fn new_layers() -> Vec<world3d.Layer> {
     let l: Vec<world3d.Layer> = Vec.new()
-    l.push(world3d.Layer.new(64.0, 1000.0f32, 7.0f32, 27.0f32, true))
+    l.push(world3d.Layer.new(64.0, 1000.0f32, 4.4f32, 18.0f32, true))
     l.push(world3d.Layer.new(32.0, 250.0f32, 14.0f32, 60.0f32, true))
     l.push(world3d.Layer.new(16.0, 56.0f32, 26.0f32, 60.0f32, false))
+    l.push(world3d.Layer.new(256.0, 2600.0f32, 6.0f32, 24.0f32, true))
+    l.push(world3d.Layer.new(5200.0, 44000.0f32, 3.5f32, 11.0f32, false))
     l
 }
 
@@ -48,25 +50,30 @@ pub fn Seeds.of(p: world3d.Props) -> Seeds {
     Seeds { ids: move ids }
 }
 
-priv struct Dice { at: u32 }
-priv fn Dice.of(i: i32, j: i32, n: u32) -> Dice {
+pub struct Dice { at: u32 }
+pub fn Dice.of(i: i32, j: i32, n: u32) -> Dice {
     let a = (i.to_i64() * 73856093i64 + j.to_i64() * 19349663i64 + n.to_i64() * 83492791i64) & 0x7fffffffi64
     let d = Dice { at: a.to_u32() }
     let _ = d.roll()
     d
 }
-priv fn Dice.roll(mut d: Dice) -> f32 {
+pub fn Dice.roll(mut d: Dice) -> f32 {
     d.at = d.at.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
     let k = d.at ^ (d.at >> 15u32)
     (k.wrapping_mul(2246822519u32) >> 8u32).to_f32() / 16777216.0f32
 }
-priv fn Dice.span(mut d: Dice, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * d.roll() }
+pub fn Dice.span(mut d: Dice, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * d.roll() }
+
+/// A slow uneven swell, 0..1, that gathers stones into heaps.
+priv fn ripple(x: f32, y: f32) -> f32 {
+    0.5f32 + 0.25f32 * std.f32.sin(x * 0.19f32 + 1.7f32 * std.f32.sin(y * 0.071f32)) + 0.25f32 * std.f32.sin(y * 0.23f32 + 1.9f32 * std.f32.sin(x * 0.083f32))
+}
 
 /// The ground at one spot.
 @derive(Copy)
-priv struct Soil { h: f32, bare: f32, sand: f32, wood: f32, lush: f32, road: f32, shore: f32, west: bool }
+priv struct Soil { h: f32, bare: f32, sand: f32, wood: f32, lush: f32, road: f32, shore: f32, west: bool, town: bool, heap: f32 }
 
-pub fn plant_cell(s: Seeds, land: world3d.Terrain, n: u64, i: i32, j: i32, size: f64) -> world3d.Cell {
+pub fn plant_cell(s: Seeds, town: Town, land: world3d.Terrain, n: u64, i: i32, j: i32, size: f64) -> world3d.Cell {
     let x0 = i.to_f64() * size
     let y0 = j.to_f64() * size
     let c = world3d.Cell { i: i, j: j, grain: 0u32, top: 0.0f32, low: 0.0f32, stands: Vec.new() }
@@ -80,6 +87,8 @@ pub fn plant_cell(s: Seeds, land: world3d.Terrain, n: u64, i: i32, j: i32, size:
     // Coffee grows on the Kona slope, between Kaloko and Hōnaunau.
     let west = x0 < 27500.0 && y0 > 66000.0 && y0 < 103000.0
     let step: f32 = if n == TREES { 9.15f32 } else if n == STONES { 3.2f32 } else { 1.34f32 }
+    let lots = town.near(x0.to_f32(), y0.to_f32(), size.to_f32())
+    let town_here = lots.len() > 1u64
     let across = (size.to_f32() / step).to_u32()
     let dice = Dice.of(i, j, n.to_u32())
     let top = -1000.0f32
@@ -96,14 +105,16 @@ pub fn plant_cell(s: Seeds, land: world3d.Terrain, n: u64, i: i32, j: i32, size:
             if shore < -7.0f32 { continue }
             let soil = Soil {
                 h: tile.height_at(u, v), bare: tile.ground_at(0u64, u, v), sand: tile.ground_at(1u64, u, v), wood: tile.ground_at(2u64, u, v),
-                lush: tile.ground_at(3u64, u, v), road: tile.road_at(u, v) * gap, shore: shore, west: west,
+                lush: tile.ground_at(3u64, u, v), road: tile.road_at(u, v) * gap, shore: shore, west: west, town: town_here,
+                heap: ripple(x0.to_f32() + px, y0.to_f32() + py),
             }
             let pick = if n == TREES { tree_at(soil, mut dice) } else if n == STONES { stone_at(soil, mut dice, row) } else { tuft_at(soil, mut dice) }
             let .Some(p) = pick else { continue }
+            if !lots.is_empty() && covered(lots, x0.to_f32() + px, y0.to_f32() + py, if n == TREES { 2.6f32 } else { 0.5f32 }) { continue }
             let hue = dice.roll()
             c.stands.push(world3d.Stand {
                 model: s.ids[p.0], x: px, y: py, h: soil.h - 0.06f32, yaw: dice.span(0.0f32, 6.283f32),
-                wide: p.1 * dice.span(0.92f32, 1.08f32), tall: p.1 * dice.span(0.88f32, 1.14f32), deep: p.1 * dice.span(0.92f32, 1.08f32),
+                wide: p.1 * dice.span(0.92f32, 1.08f32), tall: p.1 * (if p.0 >= BOULDER { dice.span(0.55f32, 1.0f32) } else { dice.span(0.88f32, 1.14f32) }), deep: p.1 * (if p.0 >= BOULDER { dice.span(0.75f32, 1.35f32) } else { dice.span(0.92f32, 1.08f32) }),
                 tint: leaf_tint(hue, soil.lush), trim: 0x808080u32,
             })
             top = std.f32.max(top, soil.h)
@@ -126,7 +137,18 @@ priv fn leaf_tint(hue: f32, lush: f32) -> u32 {
 priv fn tree_at(s: Soil, mut d: Dice) -> Option<(u64, f32)> {
     let r = d.roll()
     let q = d.roll()
-    if s.road < 2.6f32 || s.shore < 4.5f32 || s.h < 0.7f32 { return .None }
+    if s.road < (if s.town { 1.5f32 } else { 2.6f32 }) || s.shore < 4.5f32 || s.h < 0.7f32 { return .None }
+    // Streets and gardens in town: palms and shade trees along the kerb, fruit and flower trees in the yards.
+    if s.town && s.h < 420.0f32 {
+        let street = s.road < 7.5f32
+        if r > (if street { 0.34f32 } else { 0.16f32 }) + s.wood * 0.4f32 { return .None }
+        if q < (if s.h < 60.0f32 { 0.52f32 } else { 0.26f32 }) { return .Some((PALM, d.span(0.7f32, 1.15f32))) }
+        if q < 0.62f32 { return .Some((PALM_YOUNG, d.span(0.7f32, 1.05f32))) }
+        if q < 0.74f32 { return .Some((POINCIANA, d.span(0.5f32, 0.8f32))) }
+        if q < 0.86f32 { return .Some((MANGO, d.span(0.5f32, 0.8f32))) }
+        if q < 0.94f32 { return .Some((MONKEYPOD, d.span(0.5f32, 0.8f32))) }
+        return .Some((BANANA, d.span(0.85f32, 1.15f32)))
+    }
     let seaside = s.shore < 90.0f32 && s.h < 14.0f32
     // Palms line beaches even where the map shows no wood.
     let wood = std.f32.smoothstep(0.26f32, 0.62f32, s.wood)
@@ -161,15 +183,22 @@ priv fn stone_at(s: Soil, mut d: Dice, row: u32) -> Option<(u64, f32)> {
     let q = d.roll()
     let some_stone = BOULDER + (q * 3.99f32).to_u64()
     if s.road < 1.0f32 { return .None }
-    // Wave-worn basalt along every rocky shore.
-    if s.shore < 7.5f32 {
+    // Wave-worn basalt along every rocky shore: heaps of a few big ones among many small.
+    if s.shore < 8.5f32 {
         if s.sand > 0.35f32 || s.h > 7.0f32 { return .None }
-        let p: f32 = if s.shore < -4.0f32 { 0.25f32 } else if s.shore < 4.5f32 { 0.86f32 } else { 0.45f32 }
+        let heap = s.heap
+        let p: f32 = (if s.shore < -3.0f32 { 0.26f32 } else if s.shore < 4.0f32 { 0.92f32 } else { 0.40f32 }) * std.f32.smoothstep(0.10f32, 0.55f32, heap)
         if r > p { return .None }
-        return .Some((some_stone, d.span(0.85f32, 1.75f32)))
+        if q < 0.22f32 { return .Some((BOULDER + 4u64, d.span(0.55f32, 1.05f32))) }
+        let k = d.roll()
+        return .Some((BOULDER + (d.roll() * 3.99f32).to_u64(), 0.35f32 + 1.55f32 * k * k * (0.5f32 + heap)))
     }
     if s.shore < 30.0f32 && s.h < 9.0f32 && s.bare < 0.6f32 && r < 0.16f32 { return .Some((NAUPAKA, d.span(0.8f32, 1.35f32))) }
     if s.sand > 0.3f32 { return .None }
+    // Hedges and flower beds around houses.
+    if s.town && s.road > 1.6f32 && s.h < 700.0f32 && r < 0.15f32 {
+        return .Some((if q < 0.36f32 { HIBISCUS } else if q < 0.62f32 { TI } else if q < 0.84f32 { LILY } else { NAUPAKA }, d.span(0.7f32, 1.15f32)))
+    }
     if s.bare > 0.55f32 {
         if r < 0.020f32 { return .Some((some_stone, d.span(0.4f32, 1.5f32))) }
         return if r < 0.034f32 && s.h < 2400.0f32 { .Some((BUNCHGRASS, d.span(0.7f32, 1.1f32))) } else { .None }

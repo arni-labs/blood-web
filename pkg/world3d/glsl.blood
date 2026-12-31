@@ -109,7 +109,7 @@ void main() {
   float tone = clamp(g.a + (wide.a - 0.5) * 0.34 + (huge.a - 0.5) * 0.16, 0.0, 1.0);
 
   // Plants: gold bunch grass on the dry side, lime and deep green where it rains.
-  vec3 dry = mix(vec3(0.40, 0.29, 0.095), vec3(0.31, 0.285, 0.075), wide.a);
+  vec3 dry = mix(vec3(0.385, 0.295, 0.125), vec3(0.285, 0.275, 0.090), wide.a);
   vec3 lush = mix(vec3(0.115, 0.235, 0.026), vec3(0.185, 0.315, 0.036), wide.a);
   vec3 plant = mix(dry, lush, smoothstep(0.16, 0.62, tone));
   plant *= 0.86 + 0.26 * mix(0.5, turf.b, near);
@@ -117,17 +117,20 @@ void main() {
   vec3 young = mix(vec3(0.050, 0.042, 0.043), vec3(0.082, 0.068, 0.066), lavaB.a);
   vec3 old = mix(vec3(0.165, 0.098, 0.066), vec3(0.235, 0.150, 0.098), lavaB.a);
   vec3 rock = mix(young, old, smoothstep(0.12, 0.80, g.a + (lavaC.b - 0.5) * 0.4));
-  rock *= mix(1.0, 0.50 + 0.72 * lavaA.b, near) * mix(1.0, 0.72 + 0.42 * lavaB.b, mid);
+  float flow = mix(lavaB.b, turf.b * 0.4 + wide.b * 0.6, 0.55);
+  // Fresh lava keeps its ropes and cracks; old cinder has worn smooth.
+  float worn = smoothstep(0.25, 0.75, g.a);
+  rock *= mix(1.0, mix(0.50 + 0.72 * lavaA.b, 0.80 + 0.20 * lavaA.b + 0.16 * (turf.b - 0.4), worn), near) * mix(1.0, 0.80 + 0.32 * flow, mid * (1.0 - smoothstep(300.0, 1600.0, dist) * 0.8));
   vec3 grain = mix(vec3(0.075, 0.066, 0.068), vec3(0.56, 0.45, 0.31), smoothstep(0.2, 0.7, g.a));
   grain *= 0.94 + 0.10 * turf.a;
 
   vec2 bend = slope;
-  bend += tilt(lavaA) * bare * (1.0 - sand) * near * 0.85;
-  bend += tilt(lavaB) * bare * (1.0 - sand) * mid * 0.60;
+  bend += tilt(lavaA) * bare * (1.0 - sand) * near * mix(0.85, 0.22, worn);
+  bend += tilt(lavaB) * bare * (1.0 - sand) * mid * 0.26 + tilt(wide) * bare * (1.0 - sand) * mid * 0.30;
   bend += tilt(turf) * (1.0 - bare) * (1.0 - sand) * near * 0.30;
 
   vec3 col = mix(plant, rock, bare);
-  float ao = mix(1.0, mix(1.0, 0.45 + 0.55 * lavaA.b, near), bare * (1.0 - sand));
+  float ao = mix(1.0, mix(1.0, mix(0.45 + 0.55 * lavaA.b, 1.0, worn * 0.8), near), bare * (1.0 - sand));
   col = mix(col, grain, sand);
 
   // Woods far off: round crowns pressed together. Close by, real trees stand here instead.
@@ -159,7 +162,8 @@ void main() {
   float wet = 1.0 - smoothstep(0.3, 4.5, shore + (turf.a - 0.5) * 2.0);
   col *= mix(1.0, mix(0.62, 0.72, sand), wet * step(u_tile.x, 12.0));
   if (shore < 0.0) {
-    float reef = smoothstep(0.35, 0.65, g.r + (lavaB.b - 0.5) * 0.9 + (wide.a - 0.5) * 0.9);
+    float reef = smoothstep(0.38, 0.66, g.r + (texture(u_turf, m / 80.0).a - 0.5) * 1.1 + (wide.a - 0.5) * 0.9);
+    bend *= 0.25;
     col = mix(vec3(0.62, 0.60, 0.46), vec3(0.085, 0.10, 0.075), reef * 0.9);
   }
 
@@ -231,7 +235,7 @@ void main() {
 
   // Foam: a soft line at the edge, and two rings that roll in and fade.
   float s = -shore;
-  float lace = texture(u_lava, m / 10.0 + vec2(t * 0.01, 0.0)).b;
+  float lace = mix(0.5, texture(u_turf, m / 16.0 + vec2(t * 0.01, 0.0)).b, 0.8);
   float swell = texture(u_turf, m / 160.0).a;
   float edge = 1.0 - smoothstep(0.15, 1.5 + 1.2 * swell, s + (lace - 0.5) * 1.3);
   float phase = fract(t * 0.085 + swell * 1.4);
@@ -280,12 +284,6 @@ uniform mat4 u_ray;
 uniform sampler2D u_turf;
 out vec4 o_col;
 //LIGHT
-float puff(vec2 p) {
-  float a = texture(u_turf, p * 0.11).a;
-  float b = texture(u_turf, p * 0.31 + 0.37).a;
-  float c = texture(u_turf, p * 0.83 + 0.11).b;
-  return a * 0.62 + b * 0.28 + c * 0.13;
-}
 void main() {
   vec4 q = u_ray * vec4(v_uv * 2.0 - 1.0, 1.0, 1.0);
   vec3 d = normalize(q.xyz / q.w);
@@ -296,15 +294,12 @@ void main() {
   c = mix(haze_colour(d), c, smoothstep(-0.01, 0.30, d.y + 0.02));
   float s = max(dot(d, u_sun), 0.0);
   c += u_sun_col * (pow(s, 900.0) * 6.0 + pow(s, 60.0) * 0.10 + pow(s, 6.0) * 0.05);
-  // Fair-weather cumulus: flat grey bases, bright round tops, thinning toward the horizon.
-  if (d.y > 0.012) {
-    vec2 p = d.xz / (d.y + 0.14) * 1.35 + vec2(u_air.z * 0.0011, u_air.z * 0.0005);
-    float h = puff(p);
-    float lift = puff(p - u_sun.xz * 0.16 - vec2(0.0, 0.03));
-    float cover = smoothstep(0.545, 0.66, h) * smoothstep(0.012, 0.09, d.y);
-    float bright = clamp(0.62 + (h - lift) * 3.2, 0.0, 1.0);
-    vec3 cloud = mix(vec3(0.60, 0.68, 0.84), vec3(1.30, 1.26, 1.20), bright);
-    c = mix(c, mix(haze_colour(d), cloud, smoothstep(0.0, 0.22, d.y) * 0.75 + 0.25), cover * 0.94);
+  // Thin high streaks only: the cumulus are sculpted and stand in the world.
+  if (d.y > 0.05) {
+    vec2 p = d.xz / (d.y + 0.22) + vec2(u_air.z * 0.0004, 0.0);
+    p = vec2(p.x * 0.9 + p.y * 0.5, p.y * 0.9 - p.x * 0.5);
+    float h = texture(u_turf, p * vec2(0.035, 0.12)).a * 0.7 + texture(u_turf, p * vec2(0.09, 0.31) + 0.4).a * 0.3;
+    c = mix(c, vec3(1.0, 1.02, 1.05), smoothstep(0.50, 0.78, h) * smoothstep(0.05, 0.4, d.y) * 0.34);
   }
   o_col = vec4(finish(c), 1.0);
 }

@@ -61,12 +61,18 @@ pub fn Island.bake(w: Island, k: world3d.TileKey, square: Option<Square>) -> Opt
     let road_reach = 4.0f32 * g + 1.0f32
     let least = if g > 25.0f32 { 4.0f32 } else if g > 12.0f32 { 2.8f32 } else { 0.0f32 }
     if k.level >= 3u32 { stamp_all(win, mut roads, a.roads, road_reach, least) }
-    if k.level >= 7u32 { stamp_all(win, mut roads, a.paths, road_reach, 0.0f32) }
+    if k.level >= 7u32 {
+        // A footway that runs along a street is part of its verge, not a second street.
+        let walks: Vec<f32> = Vec.filled(AREA, FAR)
+        stamp_all(win, mut walks, a.paths, road_reach, 0.0f32)
+        for i in 0..AREA { roads[i] = std.f32.min(roads[i], walks[i] + std.f32.clamp(6.5f32 - roads[i], 0.0f32, 6.5f32)) }
+    }
 
     let beach: Vec<f32> = Vec.filled(AREA, FAR)
     let lawn: Vec<f32> = Vec.filled(AREA, FAR)
     let farm: Vec<f32> = Vec.filled(AREA, FAR)
     let roof: Vec<f32> = Vec.filled(AREA, FAR)
+    let quay: Vec<f32> = Vec.filled(AREA, FAR)
     let edge = std.f32.max(2.0f32 * g, 6.0f32)
     if k.level >= 4u32 {
         for s in a.shapes {
@@ -77,6 +83,7 @@ pub fn Island.bake(w: Island, k: world3d.TileKey, square: Option<Square>) -> Opt
                 .Orchard => win.shape_field(mut farm, s, edge)
                 .Paved => if k.level >= 6u32 { win.shape_field(mut roads, s, road_reach) }
                 .Roof => if k.level >= 6u32 { win.shape_field(mut roof, s, edge) }
+                .Quay => win.shape_field(mut quay, s, edge)
                 .Pond => {}
             }
         }
@@ -95,6 +102,8 @@ pub fn Island.bake(w: Island, k: world3d.TileKey, square: Option<Square>) -> Opt
             let (lat, lon) = w.grid.to_degrees(bx.to_f64(), by.to_f64())
             let sea = shore[i] < 0.0f32
             height[i] = shaped_height(height[i], shore[i], if shore[i] < -60.0f32 { w.floor_height(lat, lon) } else { -4.0f32 }, beach[i])
+            // A pier is a model of its own; the ground stays under its deck.
+            if quay[i] < 2.0f32 { height[i] = std.f32.min(height[i], 1.7f32) }
 
             let m = w.mix(lat, lon, gap)
             let (bright, lush) = w.tone(x, y, std.f32.max(g, 30.0f32))
@@ -105,16 +114,23 @@ pub fn Island.bake(w: Island, k: world3d.TileKey, square: Option<Square>) -> Opt
             let dark = (1.0f32 - std.f32.smoothstep(0.24f32, 0.36f32, light)) * (1.0f32 - std.f32.smoothstep(0.53f32, 0.58f32, lush))
             let bare = std.f32.clamp(m.bare + dark * (m.shrub + m.grass) * 0.9f32 + m.shrub * 0.12f32, 0.0f32, 1.0f32)
             let trees = std.f32.clamp(m.tree + m.shrub * 0.22f32 + m.built * 0.16f32, 0.0f32, 1.0f32)
-            let sand = soft(beach[i], std.f32.max(g, 3.0f32))
+            let sand = std.f32.max(soft(beach[i], std.f32.max(g, 3.0f32)), court_sand(x, y, shore[i]))
             let mown = soft(lawn[i], std.f32.max(g * 0.7f32, 1.5f32))
             let crop = soft(farm[i], std.f32.max(g * 0.7f32, 3.0f32))
             let clear = std.f32.max(soft(roof[i] - 2.5f32, 2.0f32), soft(roads[i] - 2.0f32, 2.0f32))
             let keep = (1.0f32 - sand) * (1.0f32 - mown)
             let rock_tone = std.f32.clamp((std.f32.lerp(light, 0.34f32, cloud) - 0.14f32) * 2.6f32, 0.0f32, 1.0f32)
-            let wet = std.f32.clamp((std.f32.lerp(lush, 0.56f32, cloud) - 0.49f32) * 7.0f32 + m.tree * 0.25f32, 0.0f32, 1.0f32)
+            // Gardens and hotel lawns are watered, though the coast itself is dry.
+            let watered = if k.level >= 6u32 && height[i] < 120.0f32 { std.f32.smoothstep(0.10f32, 0.45f32, w.mix(lat, lon, 70.0).built) * 0.62f32 } else { 0.0f32 }
+            let wet = std.f32.clamp((std.f32.lerp(lush, 0.56f32, cloud) - 0.49f32) * 7.0f32 + m.tree * 0.25f32 + std.f32.max(m.built * 0.38f32, watered), 0.0f32, 1.0f32)
             let plant_tone = std.f32.max(wet, std.f32.max(mown * 0.85f32, crop * 0.7f32))
+            // Above the last bushes the mountain is cinder, whatever stands on it.
+            let alpine = std.f32.smoothstep(2700.0f32, 3200.0f32, height[i])
+            let bare = std.f32.max(bare, alpine)
+            let m = Mix { tree: m.tree * (1.0f32 - alpine), shrub: m.shrub, grass: m.grass, built: m.built * (1.0f32 - alpine), bare: m.bare }
+            let keep = std.f32.max(keep, alpine)
             let rock = bare * keep * (1.0f32 - crop * 0.8f32) * (1.0f32 - m.built * 0.6f32)
-            let tone = if sand > 0.5f32 { sand_tone(lat, lon) } else { std.f32.lerp(plant_tone, rock_tone, rock) }
+            let tone = if sand > 0.5f32 { sand_tone(lat, lon) } else { std.f32.lerp(std.f32.lerp(plant_tone, rock_tone, rock), 0.72f32, alpine * 0.8f32) }
             let at = i * 4u64
             t.ground[at] = byte(if sea { std.f32.lerp(0.55f32, 0.0f32, sand) } else { rock })
             t.ground[at + 1u64] = byte(sand)
@@ -141,6 +157,14 @@ priv fn byte(v: f32) -> u8 { (std.f32.clamp(v, 0.0f32, 1.0f32) * 255.0f32 + 0.5f
 
 /// 1 inside, 0 outside, over a soft edge.
 priv fn soft(d: f32, width: f32) -> f32 { std.f32.clamp(0.5f32 - d / width, 0.0f32, 1.0f32) }
+
+/// The royal grounds at Hōnaunau are floored with coral sand, inside a rim of black lava.
+priv fn court_sand(x: f32, y: f32, shore: f32) -> f32 {
+    let dx = (x - 23165.0f32) / 105.0f32
+    let dy = (y - 70035.0f32) / 85.0f32
+    let d = std.f32.sqrt(dx * dx + dy * dy) + (noise(x / 17.0f32, y / 17.0f32, 5u32) - 0.5f32) * 0.5f32
+    (1.0f32 - std.f32.smoothstep(0.80f32, 1.02f32, d)) * std.f32.smoothstep(7.0f32, 15.0f32, shore)
+}
 
 /// Coral sand is pale; the beaches of Kaʻū and Puna are black lava sand.
 priv fn sand_tone(lat: f64, lon: f64) -> f32 { if lat < 19.38 && lon > -155.7 { 0.06f32 } else { 0.92f32 } }

@@ -8,6 +8,7 @@ pub fn main() -> u8 {
         let all: Vec<Sculpt> = []
         all_flora(mut all)
         all_rocks(mut all)
+        all_built(mut all)
         for s in all {
             std.sys.Stdio.eprintln("${s.name}: ${s.lods[0].idx.len() / 3} / ${s.lods[1].idx.len() / 3} / ${s.lods[2].idx.len() / 3} triangles, radius ${s.lods[0].radius()}")
         }

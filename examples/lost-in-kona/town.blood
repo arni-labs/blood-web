@@ -1,0 +1,215 @@
+/// The buildings: every mapped house in its true place, and the landmarks people know, each with a
+/// sculpted model of its own. Clouds are models too, so they are placed here as well.
+namespace kona3d
+
+pub const HOUSES: u64 = 3u64
+pub const CLOUDS: u64 = 4u64
+
+/// One mapped building, facing the street. `yaw` turns its width axis counter-clockwise from east.
+@derive(Copy, web.Wire)
+pub struct Lot { pub x: f32, pub y: f32, pub yaw: f32, pub w: f32, pub d: f32, pub h: f32, pub kind: u32 }
+
+@derive(web.Wire, std.Default)
+pub struct Town { pub lots: Vec<Lot> = [], pub ids: Vec<u32> = [], pub own: Vec<u32> = [] }
+
+const BUILT: [str; 10] = ["cottage", "ranch", "walkup", "shop", "hall", "pavilion", "tank", "cloud_a", "cloud_b", "seawall"]
+
+/// A landmark: model, place, facing in degrees, size, and a fixed height above the sea (or 0 for the ground's).
+priv struct Mark { model: str, x: f32, y: f32, turn: f32, wide: f32, tall: f32, deep: f32, level: f32 }
+
+const MARKS: [Mark; 29] = [
+    Mark { model: "hulihee", x: 14953.8, y: 94331.8, turn: 118.0, wide: 1.10, tall: 1.05, deep: 1.12, level: 0.0 },
+    Mark { model: "mokuaikaua", x: 15024.2, y: 94360.6, turn: 121.6, wide: 1.03, tall: 1.0, deep: 1.05, level: 0.0 },
+    Mark { model: "kona_inn", x: 15046.0, y: 94196.0, turn: -54.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+    Mark { model: "pier", x: 14690.0, y: 94315.0, turn: 0.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.01 },
+    Mark { model: "ahuena", x: 14637.4, y: 94286.8, turn: -145.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.6 },
+    Mark { model: "st_peter", x: 17713.3, y: 87850.9, turn: -66.3, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+    Mark { model: "hale", x: 23179.7, y: 70066.4, turn: -166.8, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+    Mark { model: "obelisk", x: 21047.1, y: 76710.9, turn: 20.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+    Mark { model: "dome", x: 70401.5, y: 114043.2, turn: 200.0, wide: 32.0, tall: 36.0, deep: 32.0, level: 0.0 },
+    Mark { model: "dome", x: 69543.8, y: 113785.9, turn: 170.0, wide: 30.0, tall: 30.0, deep: 30.0, level: 0.0 },
+    Mark { model: "dome", x: 69653.7, y: 114088.1, turn: 90.0, wide: 30.0, tall: 45.0, deep: 30.0, level: 0.0 },
+    Mark { model: "dome", x: 70337.0, y: 113793.1, turn: 30.0, wide: 20.0, tall: 23.0, deep: 20.0, level: 0.0 },
+    Mark { model: "dome", x: 69787.1, y: 114130.0, turn: 140.0, wide: 35.0, tall: 36.0, deep: 35.0, level: 0.0 },
+    Mark { model: "dome", x: 69840.0, y: 114196.7, turn: 140.0, wide: 35.0, tall: 36.0, deep: 35.0, level: 0.0 },
+    Mark { model: "dome", x: 70382.0, y: 113884.4, turn: 60.0, wide: 38.0, tall: 48.0, deep: 38.0, level: 0.0 },
+    Mark { model: "canoe", x: 23205.0, y: 70098.0, turn: 40.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+    Mark { model: "canoe", x: 23212.0, y: 70094.0, turn: 36.0, wide: 0.9, tall: 0.9, deep: 0.9, level: 0.0 },
+    Mark { model: "canoe", x: 14644.0, y: 94356.0, turn: 70.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+    Mark { model: "canoe", x: 14640.0, y: 94360.0, turn: 74.0, wide: 1.1, tall: 1.0, deep: 1.1, level: 0.0 },
+    Mark { model: "canoe", x: 14635.0, y: 94363.0, turn: 72.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+    Mark { model: "great_wall", x: 23209.0, y: 70046.0, turn: 97.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+    Mark { model: "great_wall", x: 23210.2, y: 70036.0, turn: 97.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+    Mark { model: "great_wall", x: 23211.4, y: 70026.0, turn: 97.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+    Mark { model: "great_wall", x: 23212.6, y: 70016.0, turn: 97.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+    Mark { model: "great_wall", x: 23213.8, y: 70006.0, turn: 97.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+    Mark { model: "great_wall", x: 23215.0, y: 69996.0, turn: 97.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+    Mark { model: "great_wall", x: 23216.2, y: 69986.0, turn: 97.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+    Mark { model: "great_wall", x: 23217.4, y: 69976.0, turn: 97.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+    Mark { model: "great_wall", x: 23218.6, y: 69966.0, turn: 97.0, wide: 1.0, tall: 1.0, deep: 1.0, level: 0.0 },
+]
+/// The sea wall along Aliʻi Drive, from the pier to the palace.
+const SEAWALL: [(f32, f32); 7] = [(14702.0, 94404.0), (14716.0, 94414.0), (14737.0, 94411.0), (14783.0, 94413.0), (14812.0, 94413.0), (14846.0, 94410.0), (14904.0, 94350.0)]
+
+const WALLS: [u32; 10] = [0xf4efe4, 0xefe3c6, 0xdfe6d6, 0xd3e2e6, 0xf3dcc4, 0xf0d9a8, 0xe9cdb8, 0xe6e4dc, 0xc9d8c4, 0xf7f3ea]
+const ROOFS: [u32; 8] = [0xa9adb0, 0x4f8a68, 0xb4553f, 0x7d5a48, 0x5d7f95, 0xc9c5bb, 0x8c8f8e, 0x9c4c3a]
+
+/// A tint that turns the models' plain paint into the colour asked for.
+priv fn paint(c: u32) -> u32 {
+    let out = 0u32
+    for k in 0..3u32 { out = out | (std.num.min((((c >> (k * 8u32)) & 255u32) * 142u32) / 255u32, 255u32) << (k * 8u32)) }
+    out
+}
+
+priv fn real(b: [u8], at: u64) -> f32 { std.f32.from_bits(world3d.read_u32(b, at)) }
+
+pub fn Town.receive(mut t: Town, b: [u8]) {
+    if b.len() < 8u64 || world3d.read_u32(b, 0u64) != 0x31485742u32 { return }
+    let n = std.num.min(world3d.read_u32(b, 4u64).to_u64(), (b.len() - 8u64) / 28u64)
+    t.lots.clear()
+    for i in 0..n {
+        let at = 8u64 + i * 28u64
+        t.lots.push(Lot { x: real(b, at), y: real(b, at + 4u64), yaw: real(b, at + 8u64), w: real(b, at + 12u64), d: real(b, at + 16u64), h: real(b, at + 20u64), kind: world3d.read_u32(b, at + 24u64) })
+    }
+}
+
+pub fn Town.learn(mut t: Town, p: world3d.Props) {
+    t.ids.clear()
+    t.own.clear()
+    for n in BUILT { t.ids.push(p.model(n)) }
+    for m in MARKS { t.own.push(p.model(m.model)) }
+}
+
+/// The buildings that reach into a square, so that nothing is planted inside a house.
+pub fn Town.near(t: Town, x: f32, y: f32, size: f32) -> Vec<Lot> {
+    let out: Vec<Lot> = Vec.new()
+    for l in t.lots {
+        let r = std.f32.max(l.w, l.d) * 0.75f32 + 2.0f32
+        if l.x > x - r && l.x < x + size + r && l.y > y - r && l.y < y + size + r { out.push(l) }
+    }
+    for m in MARKS {
+        if m.model == "canoe" { continue }
+        let (w, d): (f32, f32) = if m.model == "great_wall" { (10.0, 6.0) } else if m.model == "kona_inn" { (54.0, 14.0) } else if m.model == "mokuaikaua" { (40.0, 17.0) } else if m.model == "pier" { (62.0, 160.0) } else if m.model == "dome" { (40.0, 40.0) } else { (28.0, 17.0) }
+        if m.x > x - w && m.x < x + size + w && m.y > y - w && m.y < y + size + w { out.push(Lot { x: m.x, y: m.y, yaw: m.turn * 0.0174533f32, w: w, d: d, h: 0.0f32, kind: 9u32 }) }
+    }
+    // The landward arm of the pier.
+    if x < 14720.0f32 && x + size > 14625.0f32 && y < 94400.0f32 && y + size > 94320.0f32 { out.push(Lot { x: 14668.0f32, y: 94362.0f32, yaw: 0.42f32, w: 74.0f32, d: 50.0f32, h: 0.0f32, kind: 9u32 }) }
+    out
+}
+
+/// Whether a point lies in or within `pad` metres of one of these buildings.
+pub fn covered(lots: [Lot], x: f32, y: f32, pad: f32) -> bool {
+    for l in lots {
+        let (dx, dy) = (x - l.x, y - l.y)
+        let (c, s) = (std.f32.cos(l.yaw), std.f32.sin(l.yaw))
+        if std.f32.abs(dx * c + dy * s) < l.w * 0.5f32 + pad && std.f32.abs(dy * c - dx * s) < l.d * 0.5f32 + pad { return true }
+    }
+    false
+}
+
+/// Floor level of a building: near the highest ground under it, so that no slope comes in by the door.
+priv fn floor_under(land: world3d.Terrain, x: f32, y: f32, yaw: f32, w: f32, d: f32) -> f32 {
+    let (c, s) = (std.f32.cos(yaw), std.f32.sin(yaw))
+    let top = land.height(ISLAND, x.to_f64(), y.to_f64())
+    let sum = top
+    for k in 0..4u32 {
+        let a = (if k % 2u32 == 0u32 { 0.5f32 } else { -0.5f32 }) * w
+        let b = (if k < 2u32 { 0.5f32 } else { -0.5f32 }) * d
+        let h = land.height(ISLAND, (x + a * c - b * s).to_f64(), (y + a * s + b * c).to_f64())
+        top = std.f32.max(top, h)
+        sum += h
+    }
+    std.f32.lerp(sum * 0.2f32, top, 0.55f32)
+}
+
+pub fn Town.cell(t: Town, land: world3d.Terrain, i: i32, j: i32, size: f64) -> world3d.Cell {
+    let x0 = i.to_f64() * size
+    let y0 = j.to_f64() * size
+    let side = size.to_f32()
+    let (left, low) = (x0.to_f32(), y0.to_f32())
+    let c = world3d.Cell { i: i, j: j, grain: land.level_at(ISLAND, x0 + size * 0.5, y0 + size * 0.5), top: -1000.0f32, low: 9000.0f32, stands: Vec.new() }
+    if t.ids.is_empty() { return c }
+    for l in t.lots {
+        if l.x < left || l.x >= left + side || l.y < low || l.y >= low + side { continue }
+        let h = floor_under(land, l.x, l.y, l.yaw, l.w, l.d)
+        t.raise(mut c, l, l.x - left, l.y - low, h)
+    }
+    for k in 0..MARKS.len() {
+        let m: view Mark = MARKS[k]
+        if m.x < left || m.x >= left + side || m.y < low || m.y >= low + side { continue }
+        let reach = if m.model == "canoe" { 1.0f32 } else if m.model == "dome" { m.wide * 0.7f32 } else { 9.0f32 }
+        let h = if m.level > 0.0f32 { m.level } else { floor_under(land, m.x, m.y, m.turn * 0.0174533f32, reach, reach) }
+        c.add(world3d.Stand { model: t.own[k], x: m.x - left, y: m.y - low, h: h, yaw: m.turn * 0.0174533f32, wide: m.wide, tall: m.tall, deep: m.deep, tint: 0x808080u32, trim: 0x808080u32 }, 34.0f32)
+    }
+    for k in 1..SEAWALL.len() {
+        let (a, b) = (SEAWALL[k - 1u64], SEAWALL[k])
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+        let long = std.f32.sqrt(dx * dx + dy * dy)
+        let n = std.num.max((long / 9.6f32 + 0.5f32).to_u64(), 1u64)
+        for q in 0..n {
+            let u = (q.to_f32() + 0.5f32) / n.to_f32()
+            let (x, y) = (a.0 + dx * u, a.1 + dy * u)
+            if x < left || x >= left + side || y < low || y >= low + side { continue }
+            let h = std.f32.max(land.height(ISLAND, x.to_f64(), y.to_f64()), 1.5f32)
+            c.add(world3d.Stand { model: t.ids[9u64], x: x - left, y: y - low, h: h, yaw: std.f32.atan2(dy, dx), wide: long / n.to_f32() / 10.0f32, tall: 1.0f32, deep: 1.0f32, tint: 0x808080u32, trim: 0x808080u32 }, 3.0f32)
+        }
+    }
+    if c.stands.is_empty() { c.top = 0.0f32; c.low = 0.0f32 }
+    c
+}
+
+/// Picks the model that suits a building, and repeats it along a long one and up a tall one.
+priv fn Town.raise(t: Town, mut c: world3d.Cell, l: Lot, x: f32, y: f32, h: f32) {
+    let luck = ((l.x * 13.0f32 + l.y * 7.0f32).to_i64() % 9973i64).to_u32()
+    let area = l.w * l.d
+    let small = area < 45.0f32
+    let (at, w, d, tall): (u64, f32, f32, f32) = match l.kind {
+        1u32 => (2, 24.0, 12.0, 6.6),
+        2u32 => (4, 40.0, 26.0, 6.0),
+        3u32 => (5, 9.0, 7.0, 3.6),
+        4u32 => (6, 1.0, 1.0, 1.0),
+        6u32 => (3, 14.0, 11.0, 4.6),
+        _ => if small || luck % 5u32 < 2u32 { (1, 14.0, 8.6, 3.4) } else { (0, 12.0, 9.0, 3.4) },
+    }
+    let along = if l.kind == 4u32 { 1u64 } else { std.num.max((l.w / (w * 1.45f32) + 0.5f32).to_u64(), 1u64) }
+    let floors = if l.kind == 1u32 { std.num.max((l.h / 6.6f32 + 0.4f32).to_u64(), 1u64) } else { 1u64 }
+    let wide = l.w / along.to_f32() / w
+    let deep = l.d / d
+    let up = if l.kind == 4u32 { 6.0f32 } else if l.kind == 1u32 { l.h / floors.to_f32() / tall } else if l.kind == 2u32 { std.f32.clamp(std.f32.sqrt(area) / 32.0f32, 0.6f32, 1.25f32) } else { std.f32.clamp((wide + deep) * 0.5f32, 0.62f32, 1.18f32) }
+    let wall = paint(WALLS[(luck % 10u32).to_u64()])
+    let roof = paint(if l.kind == 2u32 { 0xd9d5cbu32 } else { ROOFS[(luck / 10u32 % 8u32).to_u64()] })
+    for f in 0..floors { for k in 0..along {
+        let off = ((k.to_f32() + 0.5f32) / along.to_f32() - 0.5f32) * l.w
+        c.add(world3d.Stand {
+            model: t.ids[at], x: x + off * std.f32.cos(l.yaw), y: y + off * std.f32.sin(l.yaw), h: h + f.to_f32() * 6.6f32 * up, yaw: l.yaw,
+            wide: wide, tall: up, deep: deep, tint: wall, trim: roof,
+        }, 10.0f32)
+    } }
+}
+
+/// Fair-weather clouds: they gather along the slopes, and the high mountains stand clear above them.
+pub fn Town.clouds(t: Town, land: world3d.Terrain, i: i32, j: i32, size: f64) -> world3d.Cell {
+    let c = world3d.Cell { i: i, j: j, grain: 20u32, top: 2300.0f32, low: 1200.0f32, stands: Vec.new() }
+    if t.ids.is_empty() { return c }
+    let d = Dice.of(i, j, 77u32)
+    let x0 = i.to_f64() * size
+    let y0 = j.to_f64() * size
+    let ground = land.height(ISLAND, x0 + size * 0.5, y0 + size * 0.5)
+    if ground > 1150.0f32 { return c }
+    if d.roll() > (if ground > 150.0f32 { 0.72f32 } else { 0.34f32 }) { return c }
+    let n = 1u32 + (d.roll() * 2.9f32).to_u32()
+    let x = d.span(0.25f32, 0.75f32) * size.to_f32()
+    let y = d.span(0.25f32, 0.75f32) * size.to_f32()
+    let big = d.span(0.55f32, 1.35f32)
+    let level = 1580.0f32 + d.span(-90.0f32, 160.0f32)
+    for k in 0..n {
+        let s = big * (if k == 0u32 { 1.0f32 } else { d.span(0.4f32, 0.75f32) })
+        let a = d.span(0.0f32, 6.283f32)
+        let r = if k == 0u32 { 0.0f32 } else { 950.0f32 * big }
+        c.stands.push(world3d.Stand {
+            model: t.ids[7u64 + (d.roll() * 1.99f32).to_u64()], x: x + r * std.f32.cos(a), y: y + r * 0.6f32 * std.f32.sin(a), h: level, yaw: d.span(-0.5f32, 0.5f32) + (if d.roll() > 0.5f32 { 3.1416f32 } else { 0.0f32 }),
+            wide: 13.0f32 * s, tall: 11.0f32 * s, deep: 13.0f32 * s, tint: 0xb9b9bcu32, trim: 0x808080u32,
+        })
+    }
+    c
+}

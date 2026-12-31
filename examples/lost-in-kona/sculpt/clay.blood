@@ -312,7 +312,13 @@ pub fn pack(all: [Sculpt]) -> Vec<u8> {
                 for q in [m.nrm[i].x, m.nrm[i].y, m.nrm[i].z, m.flag[i]] { verts.push_byte(signed(q)) }
                 for q in [m.col[i].x, m.col[i].y, m.col[i].z, m.ao[i]] { verts.push_byte((std.f32.clamp(q, 0.0, 1.0) * 255.0 + 0.5).to_u8()) }
             }
-            for i in m.idx { idx.push_u32_le(nv + i) }
+            // Triangles are wound the way their normals point, so a front never counts as a back.
+            for t in 0..m.idx.len() / 3 {
+                let (a, b, c) = (m.idx[t * 3], m.idx[t * 3 + 1], m.idx[t * 3 + 2])
+                let n = m.pos[b.to_u64()].sub(m.pos[a.to_u64()]).cross(m.pos[c.to_u64()].sub(m.pos[a.to_u64()]))
+                let same = n.dot(m.nrm[a.to_u64()].add(m.nrm[b.to_u64()]).add(m.nrm[c.to_u64()])) >= 0.0
+                for i in [a, if same { b } else { c }, if same { c } else { b }] { idx.push_u32_le(nv + i) }
+            }
             nv += m.pos.len().to_u32()
             ni += m.idx.len().to_u32()
         }

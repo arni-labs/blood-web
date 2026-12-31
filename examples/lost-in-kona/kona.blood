@@ -33,6 +33,7 @@ pub struct State {
     pub land: world3d.Terrain
     pub props: world3d.Props
     pub seeds: Seeds
+    pub town: Town = Town {}
     pub weather: world3d.Weather
     /// Tile group each loader is fetching; 0 when it is idle.
     pub loads: Vec<u64>
@@ -72,6 +73,7 @@ pub enum Msg {
     GotList(Result<web.Reply, web.FetchErr>)
     GotRoot(Result<web.Reply, web.FetchErr>)
     GotModels(Result<web.Reply, web.FetchErr>)
+    GotTown(Result<web.Reply, web.FetchErr>)
     GotTile(u64, Result<web.Reply, web.FetchErr>)
     Key(u32, bool)
     ToggleFlight
@@ -241,6 +243,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                 web.browser.ask_kept(mut c, "kona:saved", "kona_me_v1")
                 web.browser.ask_kept(mut c, "kona:where", "kona_where_v1")
                 c.fetch("kona:list", asset(s.host, "tiles.bin"))
+                c.fetch("kona:town", asset(s.host, "town.bin"))
                 c.fetch("kona:models", asset(s.host, "models.bin"))
                 c.fetch("kona:root", asset(s.host, "t_root.bin"))
                 fetch_world(s, mut c)
@@ -266,7 +269,8 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         .GotWhere(opt) => { if opt is .Some(note) { s.travel.recall(note) } },
         .GotList(res) => { if move res is .Ok(r) && r.status == 200u16 { s.land.set_list(r.body) }; c.skip_draw() },
         .GotRoot(res) => { if move res is .Ok(r) && r.status == 200u16 { s.land.receive_root(move r.body) }; c.skip_draw() },
-        .GotModels(res) => { if move res is .Ok(r) && r.status == 200u16 { s.props.receive(move r.body); s.seeds = Seeds.of(s.props) }; c.skip_draw() },
+        .GotModels(res) => { if move res is .Ok(r) && r.status == 200u16 { s.props.receive(move r.body); s.seeds = Seeds.of(s.props); s.town.learn(s.props) }; c.skip_draw() },
+        .GotTown(res) => { if move res is .Ok(r) && r.status == 200u16 { s.town.receive(r.body) }; c.skip_draw() },
         .GotTile(n, res) => {
             let key = s.loads[n]
             s.loads[n] = 0u64
@@ -569,6 +573,7 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
     v.on_fetch("kona:join") { move r => .GotJoin(move r) }
     web.browser.on_kept(mut v, "kona:where") { move opt => .GotWhere(move opt) }
     v.on_fetch("kona:list") { move r => .GotList(move r) }
+    v.on_fetch("kona:town") { move r => .GotTown(move r) }
     v.on_fetch("kona:models") { move r => .GotModels(move r) }
     v.on_fetch("kona:root") { move r => .GotRoot(move r) }
     for n in 0..LOADERS { v.on_fetch("kona:tile$n") { move r => .GotTile(n, move r) } }

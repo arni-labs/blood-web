@@ -1,0 +1,62 @@
+/// Every mapped building as one line: where it stands, which way its front faces, its size and kind.
+///
+/// File "BWH1" (little-endian): count u32; then x, y, yaw, width, depth, height as f32 and kind u32.
+namespace kona_bake
+
+/// Places with a sculpted building of their own: the mapped box there is left out.
+const OWN: [(f32, f32, f32); 12] = [
+    (23157.0, 69995.0, 95.0),
+    (14953.8, 94331.8, 14.0), (15024.2, 94360.6, 16.0), (15046.0, 94196.0, 24.0), (14637.4, 94286.8, 16.0), (23179.7, 70066.4, 12.0),
+    (17713.3, 87850.9, 9.0), (70401.5, 114043.2, 24.0), (69653.7, 114088.1, 26.0), (69787.1, 114130.0, 24.0), (69840.0, 114196.7, 24.0), (70382.0, 113884.4, 26.0),
+]
+const REACH: f32 = 70.0f32
+
+/// The way from a point to the nearest road, if one is close.
+priv fn Atlas.to_road(a: Atlas, x: f32, y: f32) -> Option<(f32, f32)> {
+    let best = REACH
+    let way: Option<(f32, f32)> = .None
+    for s in a.roads {
+        if std.f32.min(s.ax, s.bx) > x + REACH || std.f32.max(s.ax, s.bx) < x - REACH || std.f32.min(s.ay, s.by) > y + REACH || std.f32.max(s.ay, s.by) < y - REACH { continue }
+        let (dx, dy) = (s.bx - s.ax, s.by - s.ay)
+        let t = std.f32.clamp(((x - s.ax) * dx + (y - s.ay) * dy) / std.f32.max(dx * dx + dy * dy, 0.001f32), 0.0f32, 1.0f32)
+        let (ex, ey) = (s.ax + dx * t - x, s.ay + dy * t - y)
+        let d = std.f32.sqrt(ex * ex + ey * ey)
+        if d < best { best = d; way = .Some((ex / std.f32.max(d, 0.01f32), ey / std.f32.max(d, 0.01f32))) }
+    }
+    way
+}
+
+/// Turns a house by quarter turns until its front, the left side of its width, looks at the street.
+priv fn faced(h: House, way: (f32, f32)) -> House {
+    let best = h
+    let most = -9.0f32
+    for k in 0..4u32 {
+        let yaw = h.yaw + k.to_f32() * 1.5707963f32
+        let (w, d) = if k % 2u32 == 0u32 { (h.w, h.d) } else { (h.d, h.w) }
+        let to = -std.f32.sin(yaw) * way.0 + std.f32.cos(yaw) * way.1
+        // A long narrow house keeps its long side as the front unless the street is squarely at its end.
+        let score = to + std.f32.clamp(w / d - 1.0f32, -0.5f32, 0.5f32) * 0.7f32
+        if score > most { most = score; best.yaw = yaw; best.w = w; best.d = d }
+    }
+    best
+}
+
+pub fn Atlas.town(a: Atlas) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let n = 0u32
+    for h in a.houses {
+        if h.w * h.d < 9.0f32 { continue }
+        let taken = false
+        for o in OWN { if std.f32.abs(h.x - o.0) < o.2 && std.f32.abs(h.y - o.1) < o.2 { taken = true } }
+        if taken { continue }
+        let f = if a.to_road(h.x, h.y) is .Some(way) { faced(h, way) } else if h.w < h.d { faced(h, (std.f32.cos(h.yaw), std.f32.sin(h.yaw))) } else { h }
+        for v in [f.x, f.y, f.yaw, f.w, f.d, f.h] { out.push_u32_le(std.f32.to_bits(v)) }
+        out.push_u32_le(f.kind.to_u32())
+        n += 1u32
+    }
+    let all = std.bytes.Bytes.new()
+    all.push_u32_le(0x31485742u32)
+    all.push_u32_le(n)
+    all.push_bytes(out.view_of())
+    std.bytes.Bytes.into_vec(move all)
+}

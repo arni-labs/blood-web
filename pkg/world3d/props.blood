@@ -38,6 +38,13 @@ pub struct Stand {
 @derive(web.Wire)
 pub struct Cell { pub i: i32, pub j: i32, pub grain: u32, pub top: f32, pub low: f32, pub stands: Vec<Stand> }
 
+/// Stands one more thing, `tall` metres high, in the cell.
+pub fn Cell.add(mut c: Cell, s: Stand, tall: f32) {
+    c.top = std.f32.max(c.top, s.h + tall)
+    c.low = std.f32.min(c.low, s.h)
+    c.stands.push(s)
+}
+
 /// Things of about the same size: trees reach a kilometre, grass tufts reach fifty metres.
 @derive(web.Wire)
 pub struct Layer {
