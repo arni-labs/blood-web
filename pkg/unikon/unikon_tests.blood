@@ -234,6 +234,20 @@ test "when it was, in words, by the days of the person looking" {
     assert day(k, day_start(k, "2026-12-30") ?? 0) == "tomorrow" && day_start(k, "soon") is .None && day_start(k, "2026-13-01") is .None
 }
 
+test "a date field never rolls into a different day" {
+    let k = web.browser.Clock {}
+    assert day_start(k, "oops-01-01") is .None
+    assert day_start(k, "2026-+1-01") is .None
+    assert day_start(k, "2026-1-02") is .None
+    assert day_start(k, "0000-01-01") is .None
+    assert day_start(k, "2026-04-31") is .None
+    assert day_start(k, "2026-02-29") is .None
+    assert day_start(k, "1900-02-29") is .None
+    assert day_start(k, "2000-02-29") == .Some(951_782_400_000)
+    assert day_start(k, "2024-02-29") == .Some(1_709_164_800_000)
+    assert day_start(k, "2026-03-01") == .Some(1_772_323_200_000)
+}
+
 @derive(Eq, Show, std.Json, web.Wire)
 priv struct Cooked { last: At = At {}, name: str = "" }
 

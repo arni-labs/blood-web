@@ -245,9 +245,14 @@ priv fn day_number(k: web.browser.Clock, at: i64) -> i64 { (at + k.offset(at) * 
 
 /// When the day of a date field starts for the person looking: `"2026-12-29"`. `None` if it is no date.
 pub fn day_start(k: web.browser.Clock, date: str) -> Option<i64> {
-    let parts = [p.parse_i64() ?? 0 for p in date.split("-")]
-    if parts.len() != 3 { return .None }
-    let (y, m, d) = (parts[0], parts[1], parts[2])
-    if m < 1 || m > 12 || d < 1 || d > 31 { return .None }
-    .Some(k.moment(y, m, d, 0, 0))
+    if date.len() != 10 { return .None }
+    for c in date.chars() { if c != '-' && (c < '0' || c > '9') { return .None } }
+    let parts = date.split("-")
+    if parts.len() != 3 || parts[0].len() != 4 || parts[1].len() != 2 { return .None }
+    let parsed: Option<(i64, i64, i64)> = try { (parts[0].parse_i64()?, parts[1].parse_i64()?, parts[2].parse_i64()?) }
+    let .Some((y, m, d)) = parsed else { return .None }
+    if y < 1 || m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    let at = k.moment(y, m, d, 0, 0)
+    let t = k.civil(at)
+    if t.year == y && t.month == m && t.day == d { .Some(at) } else { .None }
 }
