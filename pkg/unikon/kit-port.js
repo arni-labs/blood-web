@@ -2,7 +2,7 @@
 // page. Inline it before the runtime: `web_build.solo(html, css, [kit_port, runtime], wasm)`.
 {
   const kit = window.katagami;
-  const changed = ["change", "grew", "people", "me", "waiting"];
+  const changed = ["init", "change", "grew", "people", "me", "waiting", "look", "runs"];
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   const answer = (a) => json({ ok: a.ok, id: a.record?.id, reason: a.reason, would_pass: a.wouldPass, file: a.file_id }, a.ok ? 200 : 422);
 
@@ -34,34 +34,104 @@
     });
   }
 
+  const at = (iso) => Date.parse(iso) || 0;
+  const who = (p) => (p ? { id: p.id ?? "", name: kit.who(p) } : undefined);
+  // A field without a value is left out, so that the page's struct has its own default there.
+  const set = (fields) => Object.fromEntries(Object.entries(fields ?? {}).filter(([, value]) => value != null));
+  const row = (r) => ({
+    id: r.id, place: r.place, fields: set(r.fields), can: r.can, moved: at(r.moved_at),
+    title: r.title ?? "", created: at(r.created_at), by: who(r.made_by), moved_by: who(r.moved_by), via: r.moved_via ?? "", fresh: !!r.fresh,
+  });
+  const asked = (params) => JSON.parse(params.get("q") || "{}");
+
+  // What the app calls its things, and all that is theirs: [["slot", "Slot"], ["slot/place/open", "Open"]].
+  const labels = () => Object.entries(kit.things).flatMap(([thing, t]) => [
+    [thing, kit.label(thing, "thing")], [`${thing}/things`, kit.label(thing, "things")], [`${thing}/add`, kit.label(thing, "add")],
+    ...[["place", t.states], ["move", t.moves], ["field", t.fields]].flatMap(([kind, all]) => (all ?? []).map(({ name }) => [`${thing}/${kind}/${name}`, kit.label(thing, kind, name)])),
+  ]);
+
+  // An element with `data-reach="slot"` and `data-record` opens that record's moves on a long press, a right click or the
+  // menu key, as the kit's own do. The window hears a press before the kit does.
+  const reach = (e) => {
+    const el = e.target.closest?.("[data-reach]");
+    if (el) kit.reach(el, { thing: el.dataset.reach, record: el.dataset.record });
+  };
+  for (const type of ["pointerdown", "contextmenu", "keydown"]) window.addEventListener(type, reach, true);
+
+  // How much of what one `<input type="file">` gave has gone: its id -> the streams that hear it.
+  const hearing = new Map();
+  const chosen = (id) => [...(document.getElementById(id)?.files ?? [])];
+  async function put(id, files) {
+    const all = files.reduce((n, f) => n + f.size, 0) || 1, answers = [];
+    let before = 0;
+    const tell = (n) => hearing.get(id)?.forEach((s) => s.dispatchEvent(new MessageEvent("sent", { data: String(Math.floor((100 * n) / all)) })));
+    for (const file of files) {
+      const a = await kit.upload(file, { onProgress: (sent) => tell(before + sent) });
+      tell((before += file.size));
+      answers.push({ ok: a.ok, reason: a.reason, file: a.file_id, name: file.name });
+    }
+    return answers;
+  }
+
   const routes = {
     async list([thing], params) {
-      const query = JSON.parse(params.get("q") || "{}");
+      const query = asked(params), id = params.get("id");
+      if (id) {
+        kit.record(thing, id);
+        await until(() => !kit.coming(thing, { id }));
+        const one = kit.record(thing, id);
+        return json({ rows: one ? [row(one)] : [] });
+      }
       kit.records(thing, query);
       await until(() => !kit.coming(thing, query));
-      const rows = kit.records(thing, query).map((r) => ({ id: r.id, place: r.place, fields: r.fields, can: r.can, moved: Date.parse(r.moved_at) || 0 }));
-      return json({ rows });
+      return json({ rows: kit.records(thing, query).map(row) });
     },
+    async count([thing], params) {
+      const { places, where, find } = asked(params);
+      const n = () => kit.count(thing, { places, where, find });
+      await until(() => n() !== null);
+      return json(n());
+    },
+    async history([thing, id]) {
+      const h = await kit.history(thing, id);
+      return json({ ...h, moves: (h.moves ?? []).map((m) => ({ ...m, at: at(m.at), by: (m.by ?? []).map(who) })) });
+    },
+    run([thing, id]) {
+      const r = kit.run(thing, id);
+      return json(r && { ...r, started: at(r.started_at), ended: at(r.ended_at), numbers: r.numbers ?? null });
+    },
+    app: () => json({ name: kit.app.name, summary: kit.app.summary, people: kit.people, labels: labels(), tokens: Object.entries(kit.look.tokens).map(([k, v]) => [k, String(v)]) }),
+    open: async (_, __, url) => answer(await kit.open(url)),
+    busy([on]) { kit.busy(on === "true"); return json({ ok: true }); },
+    how() { kit.howItWorks(); return json({ ok: true }); },
     move: ([thing, id, name], _, values) => move(thing, name, { id, values }),
     add: ([thing, name], _, values) => move(thing, name, { values }),
     me: () => json({ me: { person: kit.me.id, name: kit.me.name, roles: [kit.me.role, ...(kit.me.holds ?? [])], link: `https://${kit.app.id}.unikon.app` } }),
     authorize: (_, __, { moves }) => json({ moves: moves.map((m) => ({ ok: m.id ? kit.can(kit.record(m.set, m.id), m.action) : kit.can(m.set, "add") })) }),
-    upload: async (_, __, file) => answer(await kit.upload(file)),
+    async upload([id], _, file) { const [a] = await put(id, [file]); return json(a, a.ok ? 200 : 422); },
+    uploads: async ([id]) => json({ files: await put(id, chosen(id)) }),
   };
 
   (globalThis.__bwPorts ??= {}).unikon = {
-    async fetch(path, { body, signal }) {
+    async fetch(path, { body, headers, signal }) {
       await kit.ready();
       const { pathname, searchParams } = new URL(path, "port:/");
       const [, name, ...parts] = pathname.split("/").map(decodeURIComponent);
-      const sent = body instanceof Uint8Array ? JSON.parse(new TextDecoder().decode(body)) : body;
+      const text = body instanceof Uint8Array ? new TextDecoder().decode(body) : "";
+      const sent = !text ? body : headers["Content-Type"] === "application/json" ? JSON.parse(text) : text;
       const reply = await routes[name](parts, searchParams, sent);
       signal?.throwIfAborted();
       return reply;
     },
     // Everything the host sends is told as one "something moved": a list is read again from what the kit holds.
-    events() {
+    events(path) {
       const stream = new EventTarget();
+      if (path.startsWith("/sent/")) {
+        const id = decodeURIComponent(path.slice(6)), all = hearing.get(id) ?? new Set();
+        hearing.set(id, all.add(stream));
+        stream.close = () => all.delete(stream);
+        return stream;
+      }
       let told = false;
       const tell = () => {
         if (told) return;
@@ -72,6 +142,22 @@
       kit.ready().then(() => stream.dispatchEvent(new Event("open")));
       stream.close = () => offs.forEach((off) => off());
       return stream;
+    },
+  };
+
+  // The files that the host keeps for the page. The page names each `/_m/<hash>.<ending>`, and where that isn't their
+  // address the host has written the right one into this list: it can't into the module, which is packed.
+  const kept = new Map();
+  for (const at of JSON.parse(document.getElementById("bw-media")?.textContent || "[]")) kept.set(`/_m/${at.slice(at.lastIndexOf("/") + 1)}`, at);
+  globalThis.__bwAddress = (text) => text.replace(/\/_m\/[0-9a-f]{64}\.\w+/g, (at) => kept.get(at) ?? at);
+
+  // The app's screens have their address at the host (`v.on_route`, `c.navigate`).
+  globalThis.__bwRouter = {
+    path: () => kit.path || "/",
+    go: (path, replace) => kit.route(path, replace ? "replace" : "push"),
+    on(moved) {
+      kit.ready().then(() => { if (kit.path && kit.path !== "/") moved(kit.path); });
+      return kit.on("go", moved);
     },
   };
 

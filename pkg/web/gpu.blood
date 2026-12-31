@@ -66,6 +66,14 @@ pub const GPU_OP_POLYGON_OFFSET: u8 = 40u8
 pub const GPU_OP_CREATE_SCENE_FBO: u8 = 41u8
 pub const GPU_OP_BIND_ATTRIB_TYPED: u8 = 42u8
 pub const GPU_OP_TEXTURE_MIPS: u8 = 43u8
+pub const GPU_OP_DISABLE_ATTRIB: u8 = 44u8
+pub const GPU_OP_BIND_VAO: u8 = 45u8
+pub const GPU_OP_CREATE_TEXTURE_R8: u8 = 46u8
+pub const GPU_OP_CREATE_TEXTURE_F32: u8 = 47u8
+pub const GPU_OP_UNIFORM_3FV: u8 = 48u8
+pub const GPU_OP_DELETE_VAO: u8 = 49u8
+pub const GPU_OP_CREATE_SCENE_FBO_MS: u8 = 50u8
+pub const GPU_OP_RESOLVE_FBO: u8 = 51u8
 
 pub const GPU_F32: u8 = 0u8
 pub const GPU_U8: u8 = 1u8
@@ -534,10 +542,97 @@ pub fn GpuBuf.bind_attrib_typed(
     b.count += 1u32
 }
 
-/// Builds the smaller copies of an RGBA texture and samples through them, so that it neither
-/// shimmers nor blurs at a slant. Call it again after `update_texture_rgba`.
+/// Builds mipmaps for a 2D texture and enables trilinear + 8x anisotropic filtering.
+/// Call again after `update_texture_rgba`.
 pub fn GpuBuf.texture_mips(mut b: GpuBuf, id: u32) {
     b.ops.push_byte(GPU_OP_TEXTURE_MIPS)
     b.push_var(id)
+    b.count += 1u32
+}
+
+/// Disables vertex attribute `loc` and resets its instancing divisor to 0 on the active VAO.
+pub fn GpuBuf.disable_attrib(mut b: GpuBuf, loc: u32) {
+    b.ops.push_byte(GPU_OP_DISABLE_ATTRIB)
+    b.push_var(loc)
+    b.count += 1u32
+}
+
+/// Binds a WebGL2 Vertex Array Object (`id == 0` binds default VAO `null`; `id > 0` lazily creates VAO `id`).
+/// While a non-zero VAO is bound, `bind_attrib*`, `create_index_buffer`, and `draw_*` operate on that VAO.
+pub fn GpuBuf.bind_vao(mut b: GpuBuf, id: u32) {
+    b.ops.push_byte(GPU_OP_BIND_VAO)
+    b.push_var(id)
+    b.count += 1u32
+}
+
+/// Deletes a WebGL2 Vertex Array Object created by `bind_vao`.
+pub fn GpuBuf.delete_vao(mut b: GpuBuf, id: u32) {
+    b.ops.push_byte(GPU_OP_DELETE_VAO)
+    b.push_var(id)
+    b.count += 1u32
+}
+
+/// Creates a 2D single-channel `R8` procedural data texture (heightmaps, masks, foam/cloud noise, paper grain).
+pub fn GpuBuf.create_texture_r8(mut b: GpuBuf, id: u32, w: u32, h: u32, bytes: [u8], linear: bool, repeat: bool) {
+    b.ops.push_byte(GPU_OP_CREATE_TEXTURE_R8)
+    b.push_var(id)
+    b.push_var(w)
+    b.push_var(h)
+    b.push_bytes_ref(bytes)
+    b.ops.push_byte(if linear { 1u8 } else { 0u8 })
+    b.ops.push_byte(if repeat { 1u8 } else { 0u8 })
+    b.count += 1u32
+}
+
+/// Creates a 2D float data texture (`channels` = 1 for `R32F`, 2 for `RG32F`, 4 for `RGBA32F`).
+/// Pass `w * h * channels` packed `f32` values (e.g. DEM elevation grids, LUTs, data textures).
+pub fn GpuBuf.create_texture_f32(
+    mut b: GpuBuf, id: u32, w: u32, h: u32, channels: u8, vals: [f32], linear: bool, repeat: bool
+) {
+    let raw = std.bytes.Bytes.with_capacity(vals.len() * 4u64)
+    for i in 0..vals.len() { raw.push_u32_le(std.f32.to_bits(vals[i])) }
+    let packed = std.bytes.Bytes.into_vec(move raw)
+    b.ops.push_byte(GPU_OP_CREATE_TEXTURE_F32)
+    b.push_var(id)
+    b.push_var(w)
+    b.push_var(h)
+    b.ops.push_byte(channels)
+    b.push_bytes_ref(packed)
+    b.ops.push_byte(if linear { 1u8 } else { 0u8 })
+    b.ops.push_byte(if repeat { 1u8 } else { 0u8 })
+    b.count += 1u32
+}
+
+/// Uploads a `vec3[]` uniform array (`vals.len()` floats, multiple of 3).
+pub fn GpuBuf.uniform_3fv(mut b: GpuBuf, name: str, vals: [f32]) {
+    b.ops.push_byte(GPU_OP_UNIFORM_3FV)
+    b.push_str_ref(name)
+    b.push_var(vals.len().to_u32())
+    for i in 0..vals.len() { b.push_f32(vals[i]) }
+    b.count += 1u32
+}
+
+/// Ensures a multisampled offscreen scene framebuffer backed by MSAA color + `DEPTH_COMPONENT24`
+/// renderbuffers (`RGBA16F` when `hdr` and `EXT_color_buffer_float` are available, else `RGBA8`;
+/// `samples` clamped to `MAX_SAMPLES`), paired with a single-sample resolve texture `col_tex_id`.
+/// No-op when `(col_tex_id, w, h, samples, hdr)` already matches. Resolve into `col_tex_id` with `resolve_fbo`.
+pub fn GpuBuf.create_scene_fbo_ms(
+    mut b: GpuBuf, fbo_id: u32, col_tex_id: u32, w: u32, h: u32, samples: u32, hdr: bool
+) {
+    b.ops.push_byte(GPU_OP_CREATE_SCENE_FBO_MS)
+    b.push_var(fbo_id)
+    b.push_var(col_tex_id)
+    b.push_var(w)
+    b.push_var(h)
+    b.push_var(samples)
+    b.ops.push_byte(if hdr { 1u8 } else { 0u8 })
+    b.count += 1u32
+}
+
+/// Resolves a multisampled scene framebuffer created by `create_scene_fbo_ms` into its `col_tex_id`
+/// via `blitFramebuffer` and invalidates the MSAA renderbuffers for tile-based mobile GPUs.
+pub fn GpuBuf.resolve_fbo(mut b: GpuBuf, fbo_id: u32) {
+    b.ops.push_byte(GPU_OP_RESOLVE_FBO)
+    b.push_var(fbo_id)
     b.count += 1u32
 }

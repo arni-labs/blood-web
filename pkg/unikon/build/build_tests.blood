@@ -54,8 +54,26 @@ test "an app's name stays a word in the program that writes its page" {
     assert literal("Trips") == "\"Trips\""
     assert literal("a\"b\\c\nd") == "\"a\\\"b\\\\c d\""
     assert literal("$$x") == "\"$$$$x\""
-    let page = page_module("trips", literal("SUMMARY NAME"), literal("\" + evil() + \""), "", "")
+    let page = page_module("trips", literal("SUMMARY NAME"), literal("\" + evil() + \""), "", "", "")
     assert page.contains("title: \"SUMMARY NAME\", description: \"\\\" + evil() + \\\"\", css: []")
+}
+
+test "a drawing sent as text in files has its address in the source too" {
+    match asked([("ui/main.blood", TRIPS), ("ui/img/logo.svg", "<svg/>")]) {
+        .Err(w) => assert std.text.join(w, "\n") == "",
+        .Ok(s) => assert media_module("trips", s.media).contains("img_logo_svg: \"data:image/svg+xml;base64,PHN2Zy8+\""),
+    }
+    assert wrong([("ui/main.blood", TRIPS), ("ui/a-b.svg", "<svg/>"), ("ui/a_b.svg", "<svg/>")]).contains("MEDIA.a_b_svg")
+}
+
+test "a file sent in media has its address in the source by name" {
+    let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let .Ok(s) = asked([("ui/main.blood", TRIPS)], "{\"ui/data/2-Rows.bin\":{\"hash\":\"$hash\",\"mime\":\"application/octet-stream\"},\"ui/7.png\":\"QUJD\"}") else { assert false; return }
+    let module = media_module("trips", s.media)
+    assert module.contains("data_2_rows_bin: \"/_m/$hash.bin\"")
+    assert module.contains("f_7_png: \"data:image/png;base64,QUJD\"")
+    assert wrong([("ui/main.blood", TRIPS)], r#"{"ui/a-b.png":"QUJD","ui/a_b.png":"QUJD"}"#).contains("MEDIA.a_b_png")
+    assert wrong([("ui/main.blood", TRIPS), ("ui/media.blood", "")]).contains("the builder writes this file")
 }
 
 test "links to other sites come from ui/links.json" {

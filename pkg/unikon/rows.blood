@@ -1,6 +1,6 @@
 /// Reads every host's records into one shape. This is the only place that knows how each writes them:
 ///
-///   Kit    {"id","place","title","fields","can","moved"}
+///   Kit    {"id","place","title","fields","can","moved","created","by","moved_by","via","fresh"}
 ///   Metal  {"id","status","row","updated"}
 ///   Node   {"id","position","fields":{"status",..,"updated"}}
 namespace unikon
@@ -17,15 +17,49 @@ pub struct Row<T> {
     /// The moves the person may make on it now. Only UniKon says so, after a moment: elsewhere it is empty.
     pub can: Vec<str>
     pub fields: T
+    /// What the rest is only UniKon says.
+    pub more: More = More {}
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct More {
+    /// What the app calls the record.
+    pub title: str = ""
+    /// When it was made, in milliseconds.
+    pub created: i64 = 0
+    pub made_by: Who = Who {}
+    pub moved_by: Who = Who {}
+    /// How its last move came: `"page"`, `"agent:<client>"`, `"timer"`, `"reaction"`.
+    pub via: str = ""
+    /// It moved a moment ago, and not by this person's press.
+    pub fresh: bool = false
+}
+
+/// A field of a record that holds a time, whichever way the app keeps it: milliseconds, the same as text, or
+/// `"2026-12-29T18:30:00Z"`. `ms` is 0 when the record has none.
+@derive(Copy, Eq, Ord, Show, Default, web.Wire)
+pub struct At { pub ms: i64 = 0 }
+
+impl std.Json for At {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { x.ms.to_json(mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> At fails { std.json.Bad } { At.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> At fails { std.json.Bad } {
+        let raw = std.json.raw_value_at(bytes, mut at, depth)?
+        let text = raw.replace("\"", "")
+        let number: Option<i64> = try { text.parse_i64()? }
+        if number is .Some(ms) { return At { ms } }
+        match try { std.time.parse_rfc3339(text)? } { .Ok(t) => At { ms: t.ns / 1_000_000 }, .Err(_) => At {} }
+    }
+    fn absent() -> At fails { std.json.Bad } { At {} }
 }
 
 /// A row before the page's own struct is read from it, so that the code for all of this is there once for every list.
 @derive(Eq, Show, web.Wire)
-priv struct Raw { key: SortKey, id: str, place: str, moved: i64, can: Vec<str>, fields: str }
+priv struct Raw { key: SortKey, id: str, place: str, moved: i64, can: Vec<str>, fields: str, more: More }
 
 fn typed<T: std.Json>(move r: Raw) -> Row<T> fails { std.json.Bad } {
     let fields = std.json.decode<T>(r.fields)?
-    Row { id: move r.id, place: move r.place, moved: r.moved, can: move r.can, fields }
+    Row { id: move r.id, place: move r.place, moved: r.moved, can: move r.can, fields, more: move r.more }
 }
 
 priv struct Page { rows: Vec<Raw>, next: str }
@@ -56,7 +90,8 @@ priv fn read_row(r: std.json.Cursor, q: Query) -> (Raw, bool) fails { std.json.B
     let place = snake(status)
     let can = if r.opt_field("can")? is .Some(c) { c.decode<Vec<str>>()? } else { [] }
     let moved = r.opt_i64("moved")? ?? r.opt_i64("updated")? ?? fields.opt_i64("updated")? ?? 0
-    let wanted = (q.places.is_empty() || q.places.contains(place)) && passes(fields, q.tests)?
+    let id = r.field("id")?.as_str()?
+    let wanted = (q.id == "" || q.id == id) && (q.places.is_empty() || q.places.contains(place)) && passes(fields, q.tests)?
     let key = if q.by == "" {
         SortKey { num: moved, text: "" }
     } else if fields.opt_field(q.by)? is .Some(c) {
@@ -64,7 +99,13 @@ priv fn read_row(r: std.json.Cursor, q: Query) -> (Raw, bool) fails { std.json.B
     } else {
         SortKey { num: 0, text: "" }
     }
-    (Raw { key, id: r.field("id")?.as_str()?, place, moved, can, fields: std.text.from_utf8_lossy(fields.raw()?) }, wanted)
+    (Raw { key, id, place, moved, can, fields: std.text.from_utf8_lossy(fields.raw()?), more: read_more(r)? }, wanted)
+}
+
+priv fn read_more(r: std.json.Cursor) -> More fails { std.json.Bad } {
+    let made_by = if r.opt_field("by")? is .Some(w) { read_who(w)? } else { Who {} }
+    let moved_by = if r.opt_field("moved_by")? is .Some(w) { read_who(w)? } else { Who {} }
+    More { title: r.str_or("title", "")?, created: r.i64_or("created", 0)?, made_by, moved_by, via: r.str_or("via", "")?, fresh: r.bool_or("fresh", false)? }
 }
 
 priv fn passes(fields: std.json.Cursor, tests: Vec<Test>) -> bool fails { std.json.Bad } {
@@ -74,6 +115,7 @@ priv fn passes(fields: std.json.Cursor, tests: Vec<Test>) -> bool fails { std.js
             (.None, _) => t.op is .Ne,
             (.Some(c), .Text(want)) => holds(t.op, c.as_str()?.cmp(want)),
             (.Some(c), .Num(want)) => holds(t.op, c.as_i64()?.cmp(want)),
+            (.Some(c), .OneOf(some)) => some.contains(c.as_str()?),
             (.Some(c), .Flag(want)) => (c.as_bool()? == want) == (t.op is .Eq),
         }
         if !ok { return false }

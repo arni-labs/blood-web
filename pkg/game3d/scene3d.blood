@@ -176,15 +176,22 @@ pub fn render_island_frame(
     )
 }
 
-/// Full AAA Multi-Pass HDR Frame (`v0.3.0`):
-/// Shadow Map -> HDR Physical Rayleigh/Mie Sky -> Cook-Torrance GGX PBR + Volcanic Lava Veins ->
-/// Beer-Lambert Caustic Gerstner Ocean -> Additive Sky Beams & Lightning Bolts ->
-/// Half-Res Depth-Aware Volumetric 3D Cloud Sea -> Quarter-Res Multi-Pass HDR Bloom ->
-/// Full-Res ACES Filmic Composite + Storm Rain + Optional Post-Style.
+/// Full AAA Multi-Pass HDR Frame (`v0.5.0`): delegates to composable `begin_aaa_scene` + `finish_aaa_frame`.
 pub fn render_aaa_frame(
     mut g: web.GpuBuf, w: World, loc: LocomotionState, atmo: Atmosphere, feel: FeelState,
     counts: IslandMeshCounts, css_w: f32, css_h: f32, dpr: f32,
 ) {
+    let fm = begin_aaa_scene(mut g, w, loc, atmo, feel, counts, css_w, css_h, dpr)
+    finish_aaa_frame(mut g, w, atmo, fm, css_w, css_h, dpr)
+}
+
+/// Runs Passes 1–5 (Shadow Map -> Sky -> PBR -> Ocean -> Beams) into `FBO_SCENE` and leaves `FBO_SCENE`
+/// bound with depth testing active, returning `FrameMats` so a game can draw custom GLSL ES 3.00 shaders
+/// and GPU-instanced VAOs directly into the HDR scene before calling `finish_aaa_frame(...)`!
+pub fn begin_aaa_scene(
+    mut g: web.GpuBuf, w: World, loc: LocomotionState, atmo: Atmosphere, feel: FeelState,
+    counts: IslandMeshCounts, css_w: f32, css_h: f32, dpr: f32,
+) -> FrameMats {
     let total = maxf(1.0f32, w.pickups.len().to_f32())
     let glow = clampf(w.collected.to_f32() / total, 0.0f32, 1.0f32)
     let sun_dir = atmo.sun_dir()
@@ -384,6 +391,27 @@ pub fn render_aaa_frame(
         g.uniform_mat4("u_model", lm.m)
         g.draw_elements(web.GPU_TRIANGLES, MESH_LIGHTNING, counts.lightning, true, 0u32)
     }
+
+    // Leave FBO_SCENE bound with depth enabled so callers can inject custom shaders & GPU-instanced passes!
+    g.set_blend(web.GPU_BLEND_NONE)
+    g.set_depth(true, true, false)
+    FrameMats { vp, inv_vp, light_vp, cam_eye, sun_dir, pw, ph }
+}
+
+/// Runs Passes 6–8 (Half-Res Volumetric Clouds -> Quarter-Res HDR Bloom -> Full-Res ACES Filmic Composite)
+/// from `FBO_SCENE` to the screen framebuffer.
+pub fn finish_aaa_frame(
+    mut g: web.GpuBuf, w: World, atmo: Atmosphere, fm: FrameMats, css_w: f32, css_h: f32, dpr: f32,
+) {
+    let pw = fm.pw
+    let ph = fm.ph
+    let cw = max_u32(32u32, pw / 2u32)
+    let ch = max_u32(32u32, ph / 2u32)
+    let bw = max_u32(32u32, pw / 4u32)
+    let bh = max_u32(32u32, ph / 4u32)
+    let inv_vp = fm.inv_vp
+    let cam_eye = fm.cam_eye
+    let sun_dir = fm.sun_dir
 
     // ── Pass 6: Half-Res Depth-Aware Volumetric 3D Cloud Sea ──
     g.bind_fbo(FBO_CLOUD)

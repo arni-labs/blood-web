@@ -144,15 +144,15 @@ pub fn MeshBuilder.add_sdf_sea_arch(
     let rock = vec3(0.22f32, 0.21f32, 0.20f32)
     let moss = vec3(0.24f32, 0.36f32, 0.17f32)
     let hw = span * 0.5f32
-    // Left & right coastal basalt abutments + natural sculpted bridge crest (sharper rocky volcanic profile)
-    s.add_ellipsoid(vec3(cx - hw * 0.78f32, cy + height * 0.36f32, cz), vec3(hw * 0.36f32, height * 0.58f32, depth * 0.48f32), rock, 0.36f32, 0u32, MAT_STONE, 0.30f32, 1.35f32)
-    s.add_ellipsoid(vec3(cx + hw * 0.78f32, cy + height * 0.34f32, cz), vec3(hw * 0.36f32, height * 0.56f32, depth * 0.46f32), rock, 0.36f32, 0u32, MAT_STONE, 0.30f32, 1.35f32)
-    s.add_capsule(vec3(cx - hw * 0.72f32, cy + height * 0.78f32, cz), vec3(cx + hw * 0.72f32, cy + height * 0.76f32, cz), height * 0.20f32, height * 0.19f32, rock, 0.34f32, 0u32, MAT_STONE, 0.24f32, 1.45f32)
-    // Lush mossy trail cap on top of the sea arch
-    s.add_ellipsoid(vec3(cx, cy + height * 0.94f32, cz), vec3(hw * 0.68f32, height * 0.12f32, depth * 0.34f32), moss, 0.22f32, 0u32, MAT_TERRAIN, 0.10f32, 1.7f32)
-    // Smooth-carve the sea cave arch tunnel cleanly through the headland!
-    s.carve_capsule(vec3(cx, cy + height * 0.24f32, cz - depth * 1.1f32), vec3(cx, cy + height * 0.24f32, cz + depth * 1.1f32), hw * 0.52f32, hw * 0.52f32, 0.28f32, 0.18f32)
-    s.carve_ellipsoid(vec3(cx, cy + height * 0.08f32, cz), vec3(hw * 0.56f32, height * 0.52f32, depth * 1.2f32), 0.22f32, 0.12f32)
+    // Sleeker, craggier volcanic basalt pillars + sculpted natural arch bridge (avoiding puffy silhouette)
+    s.add_ellipsoid(vec3(cx - hw * 0.80f32, cy + height * 0.38f32, cz), vec3(hw * 0.27f32, height * 0.58f32, depth * 0.36f32), rock, 0.26f32, 0u32, MAT_STONE, 0.44f32, 1.85f32)
+    s.add_ellipsoid(vec3(cx + hw * 0.80f32, cy + height * 0.35f32, cz), vec3(hw * 0.27f32, height * 0.55f32, depth * 0.35f32), rock, 0.26f32, 0u32, MAT_STONE, 0.44f32, 1.85f32)
+    s.add_capsule(vec3(cx - hw * 0.74f32, cy + height * 0.82f32, cz), vec3(cx + hw * 0.74f32, cy + height * 0.80f32, cz), height * 0.14f32, height * 0.13f32, rock, 0.26f32, 0u32, MAT_STONE, 0.38f32, 1.95f32)
+    // Thin mossy turf ridge along the arch crown
+    s.add_ellipsoid(vec3(cx, cy + height * 0.94f32, cz), vec3(hw * 0.62f32, height * 0.08f32, depth * 0.24f32), moss, 0.18f32, 0u32, MAT_TERRAIN, 0.12f32, 2.0f32)
+    // Wide crisp tunnel carve through the coastal rock arch
+    s.carve_capsule(vec3(cx, cy + height * 0.24f32, cz - depth * 1.1f32), vec3(cx, cy + height * 0.24f32, cz + depth * 1.1f32), hw * 0.58f32, hw * 0.58f32, 0.22f32, 0.16f32)
+    s.carve_ellipsoid(vec3(cx, cy + height * 0.08f32, cz), vec3(hw * 0.62f32, height * 0.58f32, depth * 1.2f32), 0.18f32, 0.12f32)
 
     let pad = 0.65f32
     s.bake_into(

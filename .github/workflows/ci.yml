@@ -145,6 +145,7 @@ jobs:
           "$BLOOD_BIN" --db "$BLOOD_DB" build landing.main -o target/landing-build
           ./target/landing-build
           bun js/test-v4.mjs
+          bun js/test-kit-port.mjs
           bun js/test-worker.mjs
           bun js/test.mjs
 

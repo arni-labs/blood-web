@@ -45,7 +45,7 @@ pub fn inline_css(css: str, dir: str) -> str needs { std.sys.Fs } fails { std.sy
         let to = css.find_from("\"", name_from) ?? css.len()
         let name = css[name_from..to].clone()
         if !is_safe_rel_path(name) { fail std.sys.io(.Denied, name) }
-        let kind = if name.ends_with(".woff2") { "font/woff2" } else if name.ends_with(".svg") { "image/svg+xml" } else if name.ends_with(".png") { "image/png" } else if name.ends_with(".jpg") || name.ends_with(".jpeg") { "image/jpeg" } else if name.ends_with(".webp") { "image/webp" } else if name.ends_with(".avif") { "image/avif" } else if name.ends_with(".gif") { "image/gif" } else { "application/octet-stream" }
+        let kind = mime_of(name)
         out.push_str(css[at..from])
         out.push_str("url(\"data:$kind;base64,")
         push_base64(mut out, std.sys.Fs.read("$dir/$name")?)
@@ -53,6 +53,11 @@ pub fn inline_css(css: str, dir: str) -> str needs { std.sys.Fs } fails { std.sy
     }
     out.push_str(css[at..css.len()])
     std.text.from_utf8_lossy(out.view_of())
+}
+
+/// What kind of file `name` is, by its ending.
+pub fn mime_of(name: str) -> str {
+    if name.ends_with(".woff2") { "font/woff2" } else if name.ends_with(".svg") { "image/svg+xml" } else if name.ends_with(".png") { "image/png" } else if name.ends_with(".jpg") || name.ends_with(".jpeg") { "image/jpeg" } else if name.ends_with(".webp") { "image/webp" } else if name.ends_with(".avif") { "image/avif" } else if name.ends_with(".gif") { "image/gif" } else { "application/octet-stream" }
 }
 
 priv fn push_base64(mut out: std.bytes.Bytes, bytes: [u8]) {

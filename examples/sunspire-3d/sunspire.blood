@@ -49,6 +49,106 @@ pub struct State {
     pub hud_finished: bool = false
     pub moved_once: bool = false
     pub hud_tick: u32 = 0u32
+    pub grass_icount: u32 = 0u32
+    pub grass_insts: u32 = 0u32
+    pub flower_icount: u32 = 0u32
+    pub flower_insts: u32 = 0u32
+}
+
+priv const PROG_FOLIAGE_INST: u32 = 101u32
+priv const TEX_WIND_NOISE: u32 = 101u32
+priv const TEX_GRAIN: u32 = 102u32
+priv const VAO_GRASS: u32 = 101u32
+priv const VBO_GRASS: u32 = 101u32
+priv const IBO_GRASS: u32 = 101u32
+priv const INST_GRASS: u32 = 102u32
+priv const VAO_FLOWER: u32 = 102u32
+priv const VBO_FLOWER: u32 = 103u32
+priv const IBO_FLOWER: u32 = 103u32
+priv const INST_FLOWER: u32 = 104u32
+
+priv const FOLIAGE_INST_VERT: str = """
+#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos; layout(location=1) in vec3 a_norm; layout(location=2) in vec4 a_col; layout(location=3) in vec4 a_bone; layout(location=4) in vec2 a_meta;
+layout(location=5) in vec4 a_inst_pos; layout(location=6) in vec4 a_inst_scale;
+uniform mat4 u_vp; uniform mat4 u_light_vp; uniform vec3 u_player_pos; uniform float u_time; uniform float u_wind; uniform sampler2D u_wind_tex;
+out vec3 v_wpos; out vec3 v_norm; out vec3 v_col; out vec4 v_lpos; out float v_tip; out float v_tint;
+void main() {
+    float c = cos(a_inst_pos.w), s = sin(a_inst_pos.w);
+    vec3 lp = vec3(a_pos.x * a_inst_scale.x, a_pos.y * a_inst_scale.y, a_pos.z * a_inst_scale.x);
+    vec3 rp = vec3(lp.x * c - lp.z * s, lp.y, lp.x * s + lp.z * c);
+    vec3 rn = normalize(vec3(a_norm.x * c - a_norm.z * s, a_norm.y, a_norm.x * s + a_norm.z * c));
+    vec3 wp = a_inst_pos.xyz + rp;
+    float tip = clamp(a_pos.y * 2.2, 0.0, 1.0);
+    float gust = texture(u_wind_tex, a_inst_pos.xz * 0.032 + vec2(u_time * 0.075, u_time * 0.042)).r * 2.0 - 1.0;
+    float sway = (0.14 + u_wind * 0.16) * tip * tip;
+    wp.x += (sin(u_time * 2.3 + a_inst_scale.z) * 0.45 + gust * 0.85) * sway;
+    wp.z += (cos(u_time * 1.9 + a_inst_scale.z * 1.3) * 0.35 + gust * 0.55) * sway;
+    vec2 to_blade = wp.xz - u_player_pos.xz; float pd = length(to_blade);
+    float push = smoothstep(1.35, 0.15, pd) * tip * 0.42;
+    if (pd > 0.001) { wp.xz += (to_blade / pd) * push; wp.y -= push * 0.35; }
+    v_wpos = wp; v_norm = rn; v_col = a_col.rgb; v_lpos = u_light_vp * vec4(wp, 1.0); v_tip = tip; v_tint = a_inst_scale.w;
+    gl_Position = u_vp * vec4(wp, 1.0);
+}
+"""
+
+priv const FOLIAGE_INST_FRAG: str = """
+#version 300 es
+precision highp float;
+in vec3 v_wpos; in vec3 v_norm; in vec3 v_col; in vec4 v_lpos; in float v_tip; in float v_tint;
+uniform vec3 u_sun_dir; uniform vec3 u_cam_pos; uniform float u_is_flower; uniform sampler2D u_shadow; uniform sampler2D u_grain_tex;
+out vec4 frag_col;
+float sample_shadow(vec4 lp) {
+    vec3 p = lp.xyz / max(lp.w, 0.0001) * 0.5 + 0.5;
+    if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) return 1.0;
+    return p.z - 0.0032 > texture(u_shadow, p.xy).r ? 0.42 : 1.0;
+}
+void main() {
+    vec3 N = normalize(v_norm), L = normalize(u_sun_dir), V = normalize(u_cam_pos - v_wpos);
+    float sh = sample_shadow(v_lpos), grain = texture(u_grain_tex, v_wpos.xz * 0.35).r;
+    vec3 base = v_col;
+    if (u_is_flower > 0.5 && v_tip > 0.55) {
+        vec3 petal = mix(vec3(0.98, 0.48, 0.58), vec3(1.0, 0.84, 0.28), fract(v_tint * 1.7));
+        if (v_tint > 0.68) petal = vec3(0.98, 0.96, 0.90);
+        base = mix(base, petal, 0.90);
+    } else {
+        base *= mix(vec3(0.84, 0.92, 0.82), vec3(1.16, 1.08, 0.88), v_tint) * (0.90 + 0.20 * grain);
+    }
+    float ndl = max(dot(N, L), 0.0) * 0.65 + 0.35, sss = pow(clamp(dot(V, -L), 0.0, 1.0), 2.5) * v_tip * 0.42 * sh;
+    vec3 lit = base * mix(0.55, 1.05, v_tip) * (vec3(0.36, 0.54, 0.72) * 0.52 + vec3(1.18, 1.08, 0.90) * ndl * sh * 0.85) + vec3(0.45, 0.65, 0.18) * sss;
+    frag_col = vec4(lit, 1.0);
+}
+"""
+
+priv fn build_foliage_instances() -> (Vec<u8>, u32, Vec<u8>, u32) {
+    let grass = game3d.FloatBuf.with_capacity(1800u64 * 8u64)
+    let flowers = game3d.FloatBuf.with_capacity(200u64 * 8u64)
+    for i in 0u32..3200u32 {
+        let fi = i.to_f32()
+        let r = std.f32.sqrt(game3d.hash2(fi, 1.73f32)) * 24.5f32
+        let a = game3d.hash2(fi, 9.17f32) * 6.283185f32
+        let x = std.f32.cos(a) * r
+        let z = std.f32.sin(a) * r
+        let y = game3d.island_height(x, z)
+        // Scatter richly across emerald grassy slopes (above beach sand, below rocky caldera)
+        if y > 1.25f32 && y < 4.6f32 && !(game3d.absf(x) < 2.2f32 && z > 3.5f32 && z < 15.0f32) {
+            let yaw = game3d.hash2(fi, 3.11f32) * 6.283185f32
+            let sx = 0.75f32 + game3d.hash2(fi, 5.41f32) * 0.65f32
+            let sy = 0.72f32 + game3d.hash2(fi, 7.83f32) * 0.78f32
+            let phase = game3d.hash2(fi, 11.3f32) * 6.283185f32
+            let tint = game3d.hash2(fi, 15.9f32)
+            if grass.instance_count() < 1800u32 {
+                grass.push_inst(game3d.vec3(x, y - 0.04f32, z), yaw, sx, sy, phase, tint)
+            }
+            if (i % 9u32 == 0u32) && flowers.instance_count() < 180u32 {
+                flowers.push_inst(game3d.vec3(x + 0.14f32, y - 0.02f32, z - 0.12f32), yaw, 0.95f32, 0.90f32 + tint * 0.35f32, phase, tint)
+            }
+        }
+    }
+    let gc = grass.instance_count()
+    let fc = flowers.instance_count()
+    (grass.to_bytes(), gc, flowers.to_bytes(), fc)
 }
 
 impl Default for State {
@@ -427,6 +527,19 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
         game3d.upload_mesh(mut g, game3d.MESH_BIRD, bird_m)
         game3d.upload_mesh(mut g, game3d.MESH_GLIDER, glider_m)
         game3d.upload_mesh(mut g, game3d.MESH_LIGHTNING, bolt_m)
+        // v0.5.0 Bitter-Lesson GPU Showcase: custom GLSL ES 3.00 shader + procedural R8 textures + 1,980 GPU-instanced tufts & wildflowers!
+        g.create_program(PROG_FOLIAGE_INST, FOLIAGE_INST_VERT, FOLIAGE_INST_FRAG)
+        game3d.make_fbm_noise_tex(128u32, 128u32, 6u32, 4u32, 4.2f32).upload(mut g, TEX_WIND_NOISE, true, true, true)
+        game3d.make_paper_grain_tex(128u32, 128u32, 9.7f32).upload(mut g, TEX_GRAIN, true, true, true)
+        let grass_m = game3d.build_grass_tuft_mesh()
+        let flower_m = game3d.build_wildflower_mesh()
+        let (g_bytes, g_cnt, f_bytes, f_cnt) = build_foliage_instances()
+        s.grass_icount = grass_m.index_count
+        s.grass_insts = g_cnt
+        s.flower_icount = flower_m.index_count
+        s.flower_insts = f_cnt
+        game3d.upload_instanced_mesh(mut g, VAO_GRASS, VBO_GRASS, IBO_GRASS, INST_GRASS, grass_m, g_bytes, false)
+        game3d.upload_instanced_mesh(mut g, VAO_FLOWER, VBO_FLOWER, IBO_FLOWER, INST_FLOWER, flower_m, f_bytes, false)
         s.gpu_ready = true
     }
 
@@ -490,7 +603,21 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     let vh = if fi.height > 1.0f32 { fi.height } else { 720.0f32 }
     s.vw = vw; s.vh = vh
     let dpr = if fi.dpr > 0.5f32 { fi.dpr } else { 1.0f32 }
-    game3d.render_aaa_frame(mut g, s.world, s.loc, s.atmo, s.feel, s.counts, vw, vh, dpr)
+    let fm = game3d.begin_aaa_scene(mut g, s.world, s.loc, s.atmo, s.feel, s.counts, vw, vh, dpr)
+    // Inject custom GLSL ES 3.00 GPU-instanced swaying grass & wildflowers directly into HDR FBO_SCENE!
+    g.set_cull(web.GPU_CULL_NONE)
+    g.use_program(PROG_FOLIAGE_INST)
+    game3d.bind_camera_uniforms(mut g, fm, s.world.elapsed)
+    g.uniform_3f("u_player_pos", s.world.player.pos.x, s.world.player.pos.y, s.world.player.pos.z)
+    g.uniform_1f("u_wind", s.atmo.wind)
+    g.bind_texture(0u32, game3d.TEX_SHADOW, "u_shadow")
+    g.bind_texture(1u32, TEX_WIND_NOISE, "u_wind_tex")
+    g.bind_texture(2u32, TEX_GRAIN, "u_grain_tex")
+    g.uniform_1f("u_is_flower", 0.0f32)
+    game3d.draw_instanced_vao(mut g, VAO_GRASS, IBO_GRASS, s.grass_icount, s.grass_insts)
+    g.uniform_1f("u_is_flower", 1.0f32)
+    game3d.draw_instanced_vao(mut g, VAO_FLOWER, IBO_FLOWER, s.flower_icount, s.flower_insts)
+    game3d.finish_aaa_frame(mut g, s.world, s.atmo, fm, vw, vh, dpr)
     c.gpu("#stage", g.to_vec())
 
     // Update minimal DOM HUD only when game state visibly changes or every ~12 frames for compass distance.

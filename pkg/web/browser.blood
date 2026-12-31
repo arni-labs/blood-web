@@ -60,6 +60,19 @@ pub fn on_origin<M>(mut v: web.View<M>, key: str, send: (move str) -> M) {
     v.on_fetch(key) { move r => send(if r is .Ok(reply) { reply.text() } else { "" }) }
 }
 
+/// How much room the page has, in CSS pixels. 0 until the browser has said so.
+@derive(Copy, Eq, Show, std.Json, web.Wire)
+pub struct Screen { pub width: i64 = 0, pub height: i64 = 0 }
+
+/// Says how much room the page has, at once and whenever that changes, while `draw` mentions it. Layout that a stylesheet
+/// can do needs none of this: it is for what is worked out here, such as how many columns a wall of pictures has.
+pub fn on_screen<M>(mut v: web.View<M>, send: Screen -> M) {
+    web.net.events(mut v, "browser:screen", "port:browser/screen", events: ["screen"]) { move ev =>
+        let words = if ev is .Event { data, .. } { data.clone() } else { "" }
+        send(match try { std.json.decode<Screen>(words)? } { .Ok(s) => s, .Err(_) => Screen {} })
+    }
+}
+
 /// Shows the top of the page, as when another view of it is opened.
 pub fn to_top<M>(mut c: web.Cmds<M>) { c.fetch("browser:top", "port:browser/top") }
 

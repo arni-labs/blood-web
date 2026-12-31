@@ -74,7 +74,10 @@ pub fn escape_html(s: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-/// Returns true for `https:`, `http:`, `mailto:`, `tel:`, and relative/fragment/query URLs.
+priv const PICTURES: [str; 5] = ["data:image/png;", "data:image/jpeg;", "data:image/webp;", "data:image/gif;", "data:image/avif;"]
+
+/// Returns true for `https:`, `http:`, `mailto:`, `tel:`, relative/fragment/query URLs, and a
+/// picture held in the address itself (`data:image/png;base64,…`; not SVG, which can hold script).
 pub fn is_safe_url(raw: str) -> bool {
     let s = raw.trim()
     if s.is_empty() { return true }
@@ -89,11 +92,16 @@ pub fn is_safe_url(raw: str) -> bool {
         if b == '/' || b == '?' || b == '#' { return true }
         if b == ':' {
             let sc = std.text.from_utf8_lossy(scheme.view_of())
-            return sc == "https" || sc == "http" || sc == "mailto" || sc == "tel"
+            return sc == "https" || sc == "http" || sc == "mailto" || sc == "tel" || (sc == "data" && is_picture(s))
         }
         scheme.push_byte(to_lower_ascii(b))
     }
     true
+}
+
+priv fn is_picture(url: str) -> bool {
+    for start in PICTURES { if starts_with_ci(url, start) { return true } }
+    false
 }
 
 /// Validates an HTML/SVG attribute name, refusing `on*` handlers and `srcdoc`.

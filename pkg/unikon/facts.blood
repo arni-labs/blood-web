@@ -1,0 +1,258 @@
+/// What a host says beside its lists: how many there are, what happened to a record, the work an agent does on it, and the
+/// app with its people. Only UniKon says these yet: on another host nobody is asked, and what `init` gave stays.
+namespace unikon
+
+// ── How many ─────────────────────────────────────────────────────────────────
+
+/// How many records a query would list, without reading one, kept true as a `Feed` is.
+///
+///     State   pub open: unikon.Tally
+///     mount   s.open.read(s.host, mut c)
+///     draw    s.open.on(mut v) { r => .Open(move r) }
+///     on      .Open(r) => s.open.take(move r)
+///             .Heard(h) => s.open.hear(s.host, mut c, h)
+@derive(Eq, Show, web.Wire)
+pub struct Tally {
+    pub query: Query
+    /// Not known until the host says.
+    pub n: Option<i64>
+}
+
+pub fn Tally.of(move query: Query) -> Tally { Tally { query, n: .None } }
+
+pub fn Tally.key(t: Tally) -> str { "${query_key(t.query)}:n" }
+
+pub fn Tally.read<M>(t: Tally, h: Host, mut c: web.Cmds<M>) {
+    if h is .Kit { c.fetch(t.key(), "$PORT/count/${snake(t.query.thing)}?q=${web.percent_encode(t.query.for_kit())}") }
+}
+
+pub fn Tally.on<M>(t: Tally, mut v: web.View<M>, send: (move Result<web.Reply, web.FetchErr>) -> M) { v.on_fetch(t.key(), send) }
+
+pub fn Tally.take(mut t: Tally, move got: Result<web.Reply, web.FetchErr>) {
+    let .Ok(reply) = got else { return }
+    let n: Option<i64> = try std.text.parse_i64(reply.text())
+    if n is .Some(_) { t.n = n }
+}
+
+pub fn Tally.hear<M>(t: Tally, h: Host, mut c: web.Cmds<M>, heard: Heard) { if touches(heard, t.query.thing) { t.read(h, mut c) } }
+
+// ── What happened to a record ────────────────────────────────────────────────
+
+/// Someone who made or moved a record, or an agent for them.
+@derive(Eq, Show, Default, web.Wire)
+pub struct Who {
+    pub id: str = ""
+    /// In words, for the person looking: `"you"`, `"Ana"`, `"Ana’s agent"`.
+    pub name: str = ""
+}
+
+/// One move that a record went through.
+@derive(Eq, Show, web.Wire)
+pub struct Moved {
+    /// In milliseconds.
+    pub at: i64
+    pub name: str
+    /// The status before, `""` for the move that made it, and the one after.
+    pub from: str
+    pub to: str
+    /// How it came: `"page"`, `"agent:<client>"`, `"timer"`, `"reaction"`, or `""` if nobody knows.
+    pub via: str
+    pub by: Vec<Who>
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct History {
+    /// Oldest first.
+    pub moves: Vec<Moved> = []
+    /// Why it could not be read.
+    pub why: str = ""
+    /// What is missing, when only the later moves are kept.
+    pub gap: str = ""
+}
+
+/// Asks for every move the record went through. Its answer comes to `on_history(key)`.
+pub fn Host.history<M>(h: Host, mut c: web.Cmds<M>, key: str, thing: str, id: str) {
+    if h is .Kit { c.fetch(key, "$PORT/history/${snake(thing)}/${web.percent_encode(id)}") }
+}
+
+pub fn on_history<M>(mut v: web.View<M>, key: str, send: (move History) -> M) {
+    v.on_fetch(key) { move r => send(match move r {
+        .Ok(reply) => match try { read_history(reply.text())? } { .Ok(x) => move x, .Err(_) => History { why: UNREADABLE.clone() } },
+        .Err(e) => History { why: why_of(e) },
+    }) }
+}
+
+priv fn read_history(body: str) -> History fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(body))
+    let moves: Vec<Moved> = []
+    let list = root.field("moves")?
+    while list.next_elem()? is .Some(m) {
+        let by: Vec<Who> = []
+        let people = m.field("by")?
+        while people.next_elem()? is .Some(p) { by.push(read_who(p)?) }
+        moves.push(Moved { at: m.i64_or("at", 0)?, name: m.str_or("move", "")?, from: m.str_or("from", "")?, to: m.str_or("to", "")?, via: m.str_or("via", "")?, by: move by })
+    }
+    History { moves: move moves, gap: root.str_or("gap", "")?, why: root.str_or("reason", "")? }
+}
+
+fn read_who(c: std.json.Cursor) -> Who fails { std.json.Bad } { Who { id: c.str_or("id", "")?, name: c.str_or("name", "")? } }
+
+// ── The work an agent does on a record ───────────────────────────────────────
+
+@derive(Copy, Eq, Show, web.Wire)
+pub enum RunState { Running, Done, Failed }
+
+/// The last run that this person asked for on a record.
+@derive(Eq, Show, web.Wire)
+pub struct Run {
+    pub state: RunState
+    /// The move that started it.
+    pub name: str
+    /// What it is doing now, in its own words.
+    pub line: str
+    /// In milliseconds. `ended` is 0 while it works.
+    pub started: i64
+    pub ended: i64
+    /// The numbers it reports, as JSON.
+    pub numbers: str
+}
+
+/// Asks what the record's run is doing. Its answer comes to `on_run(key)`. Ask again when `live` tells of anything.
+pub fn Host.run<M>(h: Host, mut c: web.Cmds<M>, key: str, thing: str, id: str) {
+    if h is .Kit { c.fetch(key, "$PORT/run/${snake(thing)}/${web.percent_encode(id)}") }
+}
+
+pub fn on_run<M>(mut v: web.View<M>, key: str, send: (move Option<Run>) -> M) {
+    v.on_fetch(key) { move r =>
+        let body = if r is .Ok(reply) { reply.text() } else { "" }
+        send(match try { read_run(body)? } { .Ok(x) => .Some(move x), .Err(_) => .None })
+    }
+}
+
+priv fn read_run(body: str) -> Run fails { std.json.Bad } {
+    let c = std.json.Cursor.new(std.bytes.of_str(body))
+    Run {
+        state: match c.field("state")?.as_str()? { "done" => .Done, "failed" => .Failed, _ => .Running },
+        name: c.str_or("move", "")?, line: c.str_or("line", "")?, started: c.i64_or("started", 0)?, ended: c.i64_or("ended", 0)?,
+        numbers: std.text.from_utf8_lossy(c.field("numbers")?.raw()?),
+    }
+}
+
+// ── The app ──────────────────────────────────────────────────────────────────
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct About {
+    pub name: str = ""
+    pub summary: str = ""
+    pub people: Vec<Person> = []
+    /// Read them with `label` and `token`.
+    pub labels: Vec<Named> = []
+    pub tokens: Vec<Named> = []
+}
+
+@derive(Eq, Show, web.Wire)
+pub struct Named { pub key: str, pub words: str }
+
+/// What the app calls something, in its own words: `label("slot", "place", "open")`. `kind` is `"place"`, `"move"` or
+/// `"field"`, or for the thing itself `""`, `"things"` for many of it and `"add"` for making one, all three with no `name`.
+pub fn About.label(a: About, thing: str, kind: str = "", name: str = "") -> str {
+    let key = snake(thing)
+    if kind != "" { key.push("/$kind") }
+    if name != "" { key.push("/$name") }
+    found(a.labels, key) ?? (if name == "" { thing.clone() } else { name.replace("_", " ") })
+}
+
+/// A value of the look, for what is drawn on a canvas: `token("here")`. HTML and SVG take `var(--k-here)`.
+pub fn About.token(a: About, name: str) -> str { found(a.tokens, name) ?? "" }
+
+priv fn found(all: Vec<Named>, key: str) -> Option<str> {
+    for i in 0..all.len() { if all[i].key == key { return .Some(all[i].words.clone()) } }
+    .None
+}
+
+/// Asks for the app's own name, its words, its look and who is in it. Its answer comes to `on_app`. Ask again when `live` tells of anything.
+pub fn Host.ask_app<M>(h: Host, mut c: web.Cmds<M>) { if h is .Kit { c.fetch(APP, "$PORT/app") } }
+
+pub fn on_app<M>(mut v: web.View<M>, send: (move About) -> M) {
+    v.on_fetch(APP) { move r =>
+        let body = if r is .Ok(reply) { reply.text() } else { "" }
+        send(match try { read_app(body)? } { .Ok(x) => move x, .Err(_) => About {} })
+    }
+}
+
+priv const APP: str = "unikon:app"
+
+priv fn read_app(body: str) -> About fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(body))
+    let people: Vec<Person> = []
+    let list = root.field("people")?
+    while list.next_elem()? is .Some(p) { people.push(Person { id: p.str_or("id", "")?, name: p.str_or("name", "")?, roles: [p.str_or("role", "")?], here: p.bool_or("here", false)? }) }
+    About { name: root.str_or("name", "")?, summary: root.str_or("summary", "")?, people: move people, labels: pairs(root, "labels")?, tokens: pairs(root, "tokens")? }
+}
+
+priv fn pairs(root: std.json.Cursor, name: str) -> Vec<Named> fails { std.json.Bad } {
+    let out: Vec<Named> = []
+    let list = root.field(name)?
+    while list.next_elem()? is .Some(one) {
+        let p = one
+        let .Some(key) = p.next_elem()? else { continue }
+        let .Some(words) = p.next_elem()? else { continue }
+        out.push(Named { key: key.as_str()?, words: words.as_str()? })
+    }
+    move out
+}
+
+// ── What a page asks of its host ─────────────────────────────────────────────
+
+/// Opens an address of another site. Inside UniKon the host may ask the person first. For a link that is there to be
+/// pressed, `v.link` does the same. Do it on a press.
+pub fn Host.open<M>(h: Host, mut c: web.Cmds<M>, url: str) {
+    if h is .Kit { c.fetch("unikon:open", "$PORT/open", .{ method: .Post, body: .Text(url.clone()) }) } else { c.navigate(url) }
+}
+
+/// Says that the person is in the middle of something, so the host puts no newer page under them until `on` is false.
+pub fn Host.busy<M>(h: Host, mut c: web.Cmds<M>, on: bool) { if h is .Kit { c.fetch("unikon:busy", "$PORT/busy/$on", .{ method: .Post }) } }
+
+/// Shows how the app works, over the screen it is on.
+pub fn Host.how_it_works<M>(h: Host, mut c: web.Cmds<M>) { if h is .Kit { c.fetch("unikon:how", "$PORT/how", .{ method: .Post }) } }
+
+/// `"just now"`, `"5 minutes ago"`, `"2 hours ago"`, `"yesterday"`, `"on 22 December"`: when it was, as UniKon says it.
+/// `k` is what `web.browser.ask_clock` gave; before that it is `""`.
+pub fn ago(k: web.browser.Clock, at: i64) -> str {
+    if k.now == 0 || at == 0 { return "" }
+    let s = std.num.max(k.now - at, 0) / 1000
+    if s < 60 { return "just now" }
+    if s < 86_400 {
+        let (n, one) = if s < 3600 { (s / 60, "minute") } else { (s / 3600, "hour") }
+        return if n == 1 { "1 $one ago" } else { "$n ${one}s ago" }
+    }
+    let day = day(k, at)
+    if day == "yesterday" { day } else { "on $day" }
+}
+
+/// `"today"`, `"tomorrow"`, `"yesterday"`, `"Friday"` within the week to come, `"22 December"`, and with its year in another.
+pub fn day(k: web.browser.Clock, at: i64) -> str {
+    let n = day_number(k, at) - day_number(k, k.now)
+    if n == 0 { return "today" }
+    if n == 1 { return "tomorrow" }
+    if n == -1 { return "yesterday" }
+    let t = k.civil(at)
+    if n > 1 && n < 7 { return t.weekday_name() }
+    "${t.day} ${t.month_name()}${if t.year == k.civil(k.now).year { "" } else { " ${t.year}" }}"
+}
+
+priv fn day_number(k: web.browser.Clock, at: i64) -> i64 { (at + k.offset(at) * 60_000).div_floor(86_400_000) }
+
+/// When the day of a date field starts for the person looking: `"2026-12-29"`. `None` if it is no date.
+pub fn day_start(k: web.browser.Clock, date: str) -> Option<i64> {
+    if date.len() != 10 { return .None }
+    for c in date.chars() { if c != '-' && (c < '0' || c > '9') { return .None } }
+    let parts = date.split("-")
+    if parts.len() != 3 || parts[0].len() != 4 || parts[1].len() != 2 { return .None }
+    let parsed: Option<(i64, i64, i64)> = try { (parts[0].parse_i64()?, parts[1].parse_i64()?, parts[2].parse_i64()?) }
+    let .Some((y, m, d)) = parsed else { return .None }
+    if y < 1 || m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    let at = k.moment(y, m, d, 0, 0)
+    let t = k.civil(at)
+    if t.year == y && t.month == m && t.day == d { .Some(at) } else { .None }
+}

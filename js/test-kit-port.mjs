@@ -1,0 +1,83 @@
+// The host port `unikon` (pkg/unikon/kit-port.js) over a stand-in for UniKon's kit: what each request asks of the kit, and
+// what comes back.
+import assert from "node:assert/strict";
+
+const HASH = "0123456789abcdef".repeat(4);
+const heard = new Map(), did = [];
+const emit = (name, ...args) => { for (const fn of heard.get(name) ?? []) fn(...args); };
+let come = false, tally = null;
+const rec = { id: "s1", place: "open", title: "Call", fields: { starts: 1, ends: null }, can: ["book"], moved_at: "2026-12-31T00:00:00Z", created_at: "2026-12-30T00:00:00Z", made_by: { id: "p", name: "Ana" }, moved_by: { id: "p", name: "Ana" }, moved_via: "page" };
+const kit = {
+  app: { id: "a1", name: "Trips", summary: "" }, me: { id: "p", name: "Ana", role: "owner", holds: ["guide"] }, people: [{ id: "p", name: "Ana", role: "owner", here: true }], path: "/trips/5",
+  on(name, fn) { heard.set(name, [...(heard.get(name) ?? []), fn]); return () => heard.set(name, heard.get(name).filter((x) => x !== fn)); },
+  ready: async () => {},
+  things: { slot: { states: [{ name: "open" }], moves: [{ name: "book" }], fields: [] } }, look: { tokens: { here: "#ff0" } },
+  label: (...a) => a.join(" "), reach: (el, at) => did.push(["reach", at]),
+  records: () => (come ? [rec] : []), record: (_, id) => (id === "s1" ? rec : null), coming: () => !come,
+  count: () => tally, who: (p) => p.name, history: async () => ({ ok: true, moves: [{ at: "2026-12-31T00:00:00Z", move: "book", from: "", to: "open", by: [{ id: "p", name: "Ana" }] }], whole: true, gap: "" }),
+  run: () => null, busy: (on) => did.push(["busy", on]), howItWorks: () => did.push(["how"]), route: (...a) => did.push(["route", ...a]),
+  open: async (url) => { did.push(["open", url]); return { ok: true }; },
+  moveMany: async (thing, name, rows) => { did.push(["move", thing, name, rows]); return { ok: true, results: rows.map(() => ({ ok: true, record: { id: "new" } })), notSent: [] }; },
+  upload: async (file, { onProgress }) => { onProgress(file.size / 2, file.size); return { ok: true, file_id: `af-${file.name}` }; },
+};
+const inputs = { files: { files: [new File(["ab"], "a.png"), new File(["cd"], "b.png")] }, "bw-media": { textContent: JSON.stringify([`https://site.test/api/apps/a1/media/s/live/${HASH}.bin`]) } };
+const pressed = new Map();
+globalThis.window = { katagami: kit, addEventListener: (type, fn) => pressed.set(type, fn) };
+globalThis.document = { readyState: "complete", getElementById: (id) => inputs[id] ?? null };
+await import("../pkg/unikon/kit-port.js");
+const port = globalThis.__bwPorts.unikon;
+const ask = async (path, body, type = "") => {
+  const r = await port.fetch(path, { headers: type ? { "Content-Type": type } : {}, body: typeof body === "string" ? new TextEncoder().encode(body) : body });
+  return r.json();
+};
+
+// A list and a count wait until the kit has them.
+{
+  const list = ask("/list/slot?q=%7B%7D"), count = ask("/count/slot?q=%7B%7D");
+  await new Promise((r) => setTimeout(r));
+  come = true; tally = 7;
+  emit("change");
+  assert.deepEqual((await list).rows, [{ id: "s1", place: "open", title: "Call", fields: { starts: 1 }, can: ["book"], moved: Date.parse(rec.moved_at), created: Date.parse(rec.created_at), by: { id: "p", name: "Ana" }, moved_by: { id: "p", name: "Ana" }, via: "page", fresh: false }]);
+  assert.equal(await count, 7);
+  assert.equal((await ask("/list/slot?q=%7B%7D&id=s1")).rows.length, 1);
+  assert.equal((await ask("/list/slot?q=%7B%7D&id=gone")).rows.length, 0);
+}
+// Moves go on as JSON, an address as it is.
+{
+  assert.deepEqual(await ask("/add/slot/open_slot", '{"label":"x"}', "application/json"), { ok: true, id: "new" });
+  await ask("/open", "https://example.org/a?b=1", "text/plain; charset=utf-8");
+  await ask("/busy/true"); await ask("/busy/false"); await ask("/how");
+  assert.deepEqual(did, [["move", "slot", "open_slot", [{ values: { label: "x" } }]], ["open", "https://example.org/a?b=1"], ["busy", true], ["busy", false], ["how"]]);
+  assert.equal((await ask("/history/slot/s1")).moves[0].at, Date.parse("2026-12-31T00:00:00Z"));
+  assert.equal(await ask("/run/slot/s1"), null);
+  const app = await ask("/app");
+  assert.equal(app.name, "Trips");
+  assert.deepEqual(app.labels, [["slot", "slot thing"], ["slot/things", "slot things"], ["slot/add", "slot add"], ["slot/place/open", "slot place open"], ["slot/move/book", "slot move book"]]);
+  assert.deepEqual(app.tokens, [["here", "#ff0"]]);
+  pressed.get("contextmenu")({ target: { closest: () => ({ dataset: { reach: "slot", record: "s1" } }) } });
+  pressed.get("pointerdown")({ target: { closest: () => null } });
+  assert.deepEqual(did.at(-1), ["reach", { thing: "slot", record: "s1" }]);
+}
+// Files go one after another, and tell how much of them all has gone.
+{
+  const told = [], stream = port.events("/sent/files");
+  stream.addEventListener("sent", (e) => told.push(e.data));
+  assert.deepEqual((await ask("/uploads/files")).files, [{ ok: true, file: "af-a.png", name: "a.png" }, { ok: true, file: "af-b.png", name: "b.png" }]);
+  assert.deepEqual(told, ["25", "50", "75", "100"]);
+  stream.close();
+}
+// The page's files are where the host put them, and its screens at the host's address.
+{
+  assert.equal(globalThis.__bwAddress(`url(/_m/${HASH}.bin)`), `url(https://site.test/api/apps/a1/media/s/live/${HASH}.bin)`);
+  const other = `/_m/${"f".repeat(64)}.png`;
+  assert.equal(globalThis.__bwAddress(other), other);
+  const went = [], off = globalThis.__bwRouter.on((path) => went.push(path));
+  await new Promise((r) => setTimeout(r));
+  emit("go", "/back");
+  off();
+  emit("go", "/late");
+  assert.deepEqual(went, ["/trips/5", "/back"]);
+  globalThis.__bwRouter.go("/new", true);
+  assert.deepEqual(did.at(-1), ["route", "/new", "replace"]);
+}
+console.log("ok: test-kit-port.mjs");

@@ -156,6 +156,9 @@ test "a refusal is told in the host's words, and a broken answer never empties t
     p.answer(key, 502, "<html>")
     assert p.state.slots.stage == Stage.Failed("That didn't go through.")
     assert p.text().contains("A at 200")
+    p.event("unikon:live", .Open)
+    p.answer(key, 200, "{\"rows\":[{\"id\":\"a\",\"status\":\"Open\",\"row\":{\"starts\":200,\"label\":[\"A\"]}}],\"next\":null}")
+    assert p.state.slots.stage == Stage.Failed("The list could not be read: label is not of the type the page expects.")
 }
 
 test "making a record: the browser names it on a machine, and the host elsewhere" {
@@ -190,4 +193,69 @@ test "the key form is plain HTML that nothing listens to, and can only be writte
     assert html.contains("name=\"csrf\" value=\"t&quot;1\"")
     assert html.contains("type=\"password\" name=\"value\" autocomplete=\"off\"")
     assert !html.contains("data-bw-")
+}
+
+test "a query says words, a time, fields and any of several values, each as its host reads it" {
+    let q = Query { thing: "Slot", tests: [Test { field: "city", op: .Eq, value: .OneOf(["Rome", "Bari"]) }], find: "sea view", within: "2d", only: ["label"], by: CREATED, limit: 5 }
+    assert q.for_kit() == "{\"limit\":5,\"find\":\"sea view\",\"within\":\"2d\",\"fields\":[\"label\"],\"order\":\"created\",\"where\":{\"city\":[\"Rome\",\"Bari\"]}}"
+    assert query_url(q, .Node { app: "a" }, "").contains(web.percent_encode("(city eq 'Rome' or city eq 'Bari')"))
+    let one = Query { thing: "Slot", id: "s 1" }
+    assert query_url(one, .Kit, "").ends_with("&id=s%201") && query_key(one) != query_key(Query { thing: "Slot" })
+    let page = read_page("{\"rows\":[{\"id\":\"s 1\",\"status\":\"Open\",\"row\":{}},{\"id\":\"s2\",\"status\":\"Open\",\"row\":{}}],\"next\":null}", one)?
+    assert page.rows.len() == 1
+}
+
+test "a row says who made it and how it moved last" {
+    let page = read_page("{\"rows\":[{\"id\":\"a\",\"place\":\"open\",\"fields\":{\"starts\":1},\"title\":\"Call\",\"created\":5,\"by\":{\"id\":\"p\",\"name\":\"Ana\"},\"moved_by\":{\"id\":\"p\",\"name\":\"Ana’s agent\"},\"via\":\"agent:x\",\"fresh\":true}]}", Query { thing: "Slot" })?
+    assert page.rows[0].more == More { title: "Call", created: 5, made_by: Who { id: "p", name: "Ana" }, moved_by: Who { id: "p", name: "Ana’s agent" }, via: "agent:x", fresh: true }
+}
+
+test "a history, a run and the app are read as the kit says them, and anything else is none" {
+    let h = read_history("{\"ok\":true,\"moves\":[{\"at\":3,\"move\":\"book\",\"from\":\"open\",\"to\":\"booked\",\"via\":\"page\",\"by\":[{\"id\":\"p\",\"name\":\"you\"}]}],\"whole\":true,\"gap\":\"\"}")?
+    assert h.moves == [Moved { at: 3, name: "book", from: "open", to: "booked", via: "page", by: [Who { id: "p", name: "you" }] }]
+    let r = read_run("{\"id\":\"r\",\"move\":\"draft\",\"state\":\"running\",\"line\":\"Reading\",\"started\":9,\"ended\":0,\"numbers\":{\"pages\":2}}")?
+    assert r == Run { state: .Running, name: "draft", line: "Reading", started: 9, ended: 0, numbers: "{\"pages\":2}" }
+    let none: Option<Run> = try read_run("null")
+    assert none is .None
+    let app = read_app("{\"name\":\"Trips\",\"summary\":\"\",\"people\":[{\"id\":\"p\",\"name\":\"Ana\",\"role\":\"owner\",\"here\":true}],\"labels\":[[\"slot\",\"Open time\"],[\"slot/move/hold_slot\",\"Hold it\"]],\"tokens\":[[\"here\",\"#ff0\"]]}")?
+    assert app.people[0].is("owner")
+    assert app.label("Slot") == "Open time" && app.label("Slot", "move", "hold_slot") == "Hold it" && app.label("Slot", "place", "in_progress") == "in progress"
+    assert app.token("here") == "#ff0" && app.token("none") == ""
+}
+
+test "when it was, in words, by the days of the person looking" {
+    // 22:00 on 29 December 2026 in New York, and already the 30th in UTC.
+    let day_ms: i64 = 86_400_000
+    let k = web.browser.Clock { now: 1_798_599_600_000, shifts: [web.browser.Shift { from: 0, minutes: -300 }] }
+    assert ago(k, k.now - 5_000) == "just now" && ago(k, k.now - 60_000) == "1 minute ago" && ago(k, k.now - 7_200_000) == "2 hours ago"
+    assert ago(k, k.now - day_ms) == "yesterday" && ago(k, k.now - 7 * day_ms) == "on 22 December" && ago(k, k.now - 365 * day_ms) == "on 29 December 2025"
+    assert day(k, k.now) == "today" && day(k, k.now + 3 * 3_600_000) == "tomorrow" && day(k, k.now + 6 * day_ms) == "Monday" && day(k, k.now + 7 * day_ms) == "5 January 2027"
+    assert ago(web.browser.Clock {}, 5) == "" && ago(k, 0) == ""
+    assert day(k, day_start(k, "2026-12-30") ?? 0) == "tomorrow" && day_start(k, "soon") is .None && day_start(k, "2026-13-01") is .None
+}
+
+test "a date field never rolls into a different day" {
+    let k = web.browser.Clock {}
+    assert day_start(k, "oops-01-01") is .None
+    assert day_start(k, "2026-+1-01") is .None
+    assert day_start(k, "2026-1-02") is .None
+    assert day_start(k, "0000-01-01") is .None
+    assert day_start(k, "2026-04-31") is .None
+    assert day_start(k, "2026-02-29") is .None
+    assert day_start(k, "1900-02-29") is .None
+    assert day_start(k, "2000-02-29") == .Some(951_782_400_000)
+    assert day_start(k, "2024-02-29") == .Some(1_709_164_800_000)
+    assert day_start(k, "2026-03-01") == .Some(1_772_323_200_000)
+}
+
+@derive(Eq, Show, std.Json, web.Wire)
+priv struct Cooked { last: At = At {}, name: str = "" }
+
+test "a time field is read whichever way the app keeps it" {
+    let kept: Vec<(str, i64)> = [("1798599600000", 1_798_599_600_000), ("\"1798599600000\"", 1_798_599_600_000), ("\"2026-12-30T03:00:00Z\"", 1_798_599_600_000), ("\"\"", 0), ("null", 0)]
+    for (json, ms) in kept {
+        let text = "{\"last\":$json,\"name\":\"x\"}"
+        assert match try { std.json.decode<Cooked>(text)? } { .Ok(got) => got == Cooked { last: At { ms }, name: "x" }, .Err(_) => false }
+    }
+    assert std.json.encode(Cooked { last: At { ms: 5 } }) == "{\"last\":5,\"name\":\"\"}"
 }

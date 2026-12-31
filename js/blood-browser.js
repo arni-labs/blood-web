@@ -80,5 +80,20 @@
       }
       return text("", 404);
     },
+    events(path) {
+      const stream = new EventTarget();
+      if (path !== "/screen") { stream.close = () => {}; return stream; }
+      let last = "", asked = false;
+      const tell = () => {
+        asked = false;
+        const now = JSON.stringify({ width: document.documentElement.clientWidth, height: innerHeight });
+        if (now !== last) stream.dispatchEvent(new MessageEvent("screen", { data: (last = now) }));
+      };
+      const soon = () => { if (!asked) { asked = true; requestAnimationFrame(tell); } };
+      addEventListener("resize", soon);
+      queueMicrotask(tell);
+      stream.close = () => removeEventListener("resize", soon);
+      return stream;
+    },
   };
 }

@@ -525,11 +525,29 @@ impl Wire for FocusEv {
     fn take(mut _src: WireIn) -> Self fails { WireError } { FocusEv {} }
 }
 
+/// What an image is once it came. Both are 0 for one that didn't.
+@derive(Copy, Eq, Show)
+pub struct ImageEv {
+    pub width: u32 = 0u32
+    pub height: u32 = 0u32
+}
+
+impl Wire for ImageEv {
+    fn schema() -> u64 { wire_hash(FNV_OFFSET, "web.ImageEv") }
+    fn put(x: Self, mut out: WireOut) {
+        out.u32(x.width)
+        out.u32(x.height)
+    }
+    fn take(mut src: WireIn) -> Self fails { WireError } { ImageEv { width: src.u32()?, height: src.u32()? } }
+}
+
 pub const EV_CLICK: u8 = 1u8
 pub const EV_POINTER_DOWN: u8 = 2u8
 pub const EV_POINTER_MOVE: u8 = 3u8
 pub const EV_POINTER_UP: u8 = 4u8
 pub const EV_POINTER_CANCEL: u8 = 5u8
+pub const EV_LOAD: u8 = 6u8
+pub const EV_ERROR: u8 = 7u8
 pub const EV_KEY_DOWN: u8 = 10u8
 pub const EV_KEY_UP: u8 = 11u8
 pub const EV_INPUT: u8 = 12u8
@@ -544,6 +562,9 @@ pub const POINTER_DOWN: On<PointerEv> = On { code: 2u8 }
 pub const POINTER_MOVE: On<PointerEv> = On { code: 3u8 }
 pub const POINTER_UP: On<PointerEv> = On { code: 4u8 }
 pub const POINTER_CANCEL: On<PointerEv> = On { code: 5u8 }
+/// An `img` came, or couldn't. These reach the image itself and nothing around it.
+pub const LOAD: On<ImageEv> = On { code: 6u8 }
+pub const ERROR: On<ImageEv> = On { code: 7u8 }
 pub const KEY_DOWN: On<KeyEv> = On { code: 10u8 }
 pub const KEY_UP: On<KeyEv> = On { code: 11u8 }
 pub const INPUT: On<InputEv> = On { code: 12u8 }

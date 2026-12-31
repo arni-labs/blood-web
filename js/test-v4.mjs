@@ -557,4 +557,36 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
   }
 }
 
-console.log("ok: test-v4.mjs (8/8 groups passed)");
+// 9. blood-net: in a page whose host keeps the screens and the files, links, navigation and reads go through that host.
+{
+  const went = [], routes = [], asked = [], clicks = [];
+  let told;
+  globalThis.__bwRouter = { path: () => "/a", go: (path, replace) => went.push([path, replace]), on: (fn) => { told = fn; return () => { told = null; }; } };
+  globalThis.__bwAddress = (s) => s.replace("/_m/", "https://host.test/files/");
+  globalThis.fetch = async (url) => { asked.push(url); return { status: 200, arrayBuffer: async () => new ArrayBuffer(0) }; };
+  const parentNode = { addEventListener: (_, fn) => clicks.push(fn), removeEventListener: () => clicks.pop() };
+  const net = createNet({ root: { parentNode, contains: () => true }, isCurrentGen: () => true, sendRoute: (p) => routes.push(p), sendFetch() {} }, () => {});
+  net.setRouteSub(true);
+  const press = (href) => {
+    const a = { getAttribute: () => href, hasAttribute: () => false };
+    let stopped = false;
+    clicks[0]({ button: 0, target: { closest: () => a }, preventDefault: () => { stopped = true; } });
+    return stopped;
+  };
+  assert.equal(press("/trips/5?x=1"), true);
+  assert.equal(press("//evil.test/a"), false);
+  assert.equal(press("/\\evil.test/a"), false);
+  told("/back?y=1");
+  net.navigate("/new", true);
+  assert.deepEqual(went, [["/trips/5?x=1", false], ["/new", true]]);
+  assert.deepEqual(routes, ["/trips/5", "/back", "/new"]);
+  await net.runFetch(0, "rows", "GET", "/_m/rows.bin", "", new Uint8Array(0), [], 1);
+  await net.runFetch(0, "rows", "GET", "/api/rows", "", new Uint8Array(0), [], 1);
+  assert.deepEqual(asked, ["https://host.test/files/rows.bin", "/api/rows"]);
+  net.setRouteSub(false);
+  assert.equal(clicks.length, 0);
+  delete globalThis.__bwRouter;
+  delete globalThis.__bwAddress;
+}
+
+console.log("ok: test-v4.mjs (9/9 groups passed)");
