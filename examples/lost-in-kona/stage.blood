@@ -19,7 +19,10 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
         s.gpu_ready = true
     }
     s.land.unpack_one(ISLAND, mut g)
+    s.props.upload(mut g)
     let _ = s.travel.step(s.land, dt)
+    s.travel.eye.above = above_ground(s)
+    if s.props.loaded && s.land.ready { plant_more(mut s) }
     draw_world(mut s, mut g, dpr)
     c.gpu("#stage", g.to_vec())
 
@@ -52,9 +55,30 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     true
 }
 
+priv fn above_ground(s: State) -> f32 { s.travel.eye.h - std.f32.max(s.land.height(ISLAND, s.travel.eye.x, s.travel.eye.y), 0.0f32) }
+
+/// Plants a few of the nearest empty cells each frame.
+priv fn plant_more(mut s: State) {
+    if s.frame_seq % 64u64 == 0u64 { s.props.trim(s.travel.eye) }
+    let high = above_ground(s)
+    for n in 0..s.props.layers.len() {
+        // From high up only the trees show.
+        if high > s.props.layers[n].reach * 1.2f32 { continue }
+        let turns: u64 = if n == TREES { 4u64 } else { 2u64 }
+        for _ in 0..turns {
+            let .Some(at) = s.props.next_cell(n, s.land, ISLAND, s.travel.eye, (s.frame_seq + n * 5u64) % 12u64 == 0u64) else { break }
+            let cell = plant_cell(s.seeds, s.land, n, at.i, at.j, s.props.layers[n].size)
+            s.props.put_cell(n, move cell)
+        }
+    }
+}
+
 priv fn draw_world(mut s: State, mut g: web.GpuBuf, dpr: f32) {
     let shot = world3d.Shot.new(s.travel.eye, s.weather, s.elapsed)
     let patches = s.land.pick(ISLAND, shot, 1.0f32)
+    shot.trees_on = s.props.loaded
+    s.props.arrange(mut g, shot, 120.0f32)
+    if above_ground(s) < 260.0f32 { s.props.cast(mut g, mut shot, 76.0f32) }
     g.bind_fbo(0u32)
     g.resize(s.view_w, s.view_h, dpr)
     g.set_depth(true, true, false)
@@ -63,6 +87,8 @@ priv fn draw_world(mut s: State, mut g: web.GpuBuf, dpr: f32) {
     for distant in [true, false] {
         g.set_depth(true, true, !distant)
         s.land.ground(mut g, shot, patches, distant)
+        s.props.draw(mut g, shot, distant)
+        g.set_cull(web.GPU_CULL_NONE)
         s.land.sea(mut g, shot, patches, distant)
     }
 }

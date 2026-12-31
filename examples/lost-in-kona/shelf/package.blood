@@ -1,0 +1,14 @@
+/// A shelf that shows every sculpted model of the island side by side, for checking them by eye
+/// against the reference sheets.
+Package {
+    name: "kona_shelf"
+    src: "."
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "web" }
+        Dep { name: "world3d" }
+        Dep { name: "game3d" }
+    ]
+    ffi: Ffi { symbols: ["bw_call"] }
+}

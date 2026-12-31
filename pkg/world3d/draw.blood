@@ -26,6 +26,7 @@ pub struct Shot {
     pub shadow_on: bool
     /// How far real trees stand, in metres.
     pub tree_reach: f32
+    pub trees_on: bool
 }
 
 pub fn Shot.new(eye: Eye, weather: Weather, time: f32) -> Shot {
@@ -34,12 +35,12 @@ pub fn Shot.new(eye: Eye, weather: Weather, time: f32) -> Shot {
     let right = game3d.vec3(std.f32.cos(eye.yaw), 0.0f32, std.f32.sin(eye.yaw))
     let up = right.cross(ahead)
     let view = game3d.Mat4.look_at(game3d.Vec3.zero(), ahead, up)
-    let close = std.f32.clamp(eye.h * 0.02f32, 0.12f32, 60.0f32)
+    let close = std.f32.clamp(eye.above * 0.03f32, 0.12f32, 60.0f32)
     Shot {
         eye: eye, weather: weather, time: time, right: right, up: up, ahead: ahead, view: view,
         far_vp: game3d.Mat4.perspective(eye.fov, eye.aspect, SPLIT_NEAR, 420000.0f32).mul(view),
         near_vp: game3d.Mat4.perspective(eye.fov, eye.aspect, close, SPLIT_FAR).mul(view),
-        shadow_vp: game3d.Mat4.ident(), shadow_reach: 0.0f32, shadow_on: false, tree_reach: 1200.0f32,
+        shadow_vp: game3d.Mat4.ident(), shadow_reach: 0.0f32, shadow_on: false, tree_reach: 1000.0f32, trees_on: false,
     }
 }
 
@@ -166,7 +167,7 @@ pub fn Terrain.ground(t: Terrain, mut g: web.GpuBuf, s: Shot, patches: [Patch], 
         g.bind_texture(2u32, base + 2u32, "u_lay")
         s.place(mut g, p)
         g.uniform_4f("u_tile", p.gap, slot.tile.low, slot.tile.step, 0.0f32)
-        g.uniform_2f("u_trees", s.tree_reach, if slot.planted { 1.0f32 } else { 0.0f32 })
+        g.uniform_2f("u_trees", s.tree_reach, if s.trees_on { 1.0f32 } else { 0.0f32 })
         g.draw_elements(web.GPU_TRIANGLES, BUF_GRID_IDX + grid, t.grids[grid.to_u64()], true, 0u32)
     }
 }

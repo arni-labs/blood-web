@@ -24,6 +24,8 @@ Workspace {
         "examples/lost-in-kona",
         "examples/lost-in-kona/build",
         "examples/lost-in-kona/bake",
+        "examples/lost-in-kona/shelf",
+        "examples/lost-in-kona/shelf/page",
         "examples/fullstack-todo/contract",
         "examples/fullstack-todo/ui",
         "examples/fullstack-todo/wasm",

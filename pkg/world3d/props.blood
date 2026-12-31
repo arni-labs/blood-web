@@ -1,0 +1,435 @@
+/// Sculpted models standing on the ground: trees, rocks, houses. Models come from one file made with
+/// Bloodshot; the game says what stands where, and this draws thousands of them in a few calls.
+///
+/// File "BWM1" (little-endian): model count, vertex count, index count; then per model its name
+/// (16 bytes), radius f32, and three levels of detail (first index, index count); then vertices of
+/// 20 bytes (position f32x3, normal i8x3 with sway i8, colour u8x3 with occlusion u8), then u32 indices.
+namespace world3d
+
+pub const MODEL_MAGIC: u32 = 0x314d5742u32
+const BUF_MODEL: u32 = 1020u32
+const BUF_MODEL_IDX: u32 = 1021u32
+const BUF_STAND: u32 = 1030u32
+const PROG_PROP: u32 = 1003u32
+const PROG_PROP_SHADOW: u32 = 1004u32
+const STAND_BYTES: u32 = 36u32
+const DETAILS: u64 = 3u64
+
+@derive(web.Wire)
+pub struct Model { pub name: str, pub radius: f32, pub first: Vec<u32>, pub count: Vec<u32> }
+
+/// One planted thing. `x`,`y` are metres east and north of its cell's corner, `h` metres above the sea.
+@derive(Copy, web.Wire)
+pub struct Stand {
+    pub model: u32
+    pub x: f32
+    pub y: f32
+    pub h: f32
+    pub yaw: f32
+    pub wide: f32
+    pub tall: f32
+    pub deep: f32
+    /// 0xRRGGBB tints; 0x808080 leaves the painted colour as it is.
+    pub tint: u32
+    pub trim: u32
+}
+
+/// A square of ground with the things on it. `grain` is the terrain level it was planted on.
+@derive(web.Wire)
+pub struct Cell { pub i: i32, pub j: i32, pub grain: u32, pub top: f32, pub low: f32, pub stands: Vec<Stand> }
+
+/// Things of about the same size: trees reach a kilometre, grass tufts reach fifty metres.
+@derive(web.Wire)
+pub struct Layer {
+    pub size: f64
+    pub reach: f32
+    pub cells: Vec<Cell>
+    pub todo: Vec<Plot>
+    /// Distances, in model radii, where the second and third level of detail begin.
+    pub swap: f32
+    pub drop: f32
+    pub casts: bool
+}
+
+@derive(Copy, web.Wire)
+pub struct Batch { pub model: u32, pub detail: u32, pub first: u32, pub count: u32 }
+
+@derive(web.Wire)
+pub struct Props {
+    pub models: Vec<Model>
+    pub layers: Vec<Layer>
+    pub bytes: Vec<u8>
+    pub loaded: bool
+    /// What was built last: its anchor, view direction and draws.
+    pub ax: f64
+    pub ay: f64
+    pub yaw: f32
+    pub pitch: f32
+    pub h: f32
+    pub stale: bool
+    pub batches: Vec<Batch>
+    pub shade: Vec<Batch>
+}
+
+pub fn Layer.new(size: f64, reach: f32, swap: f32, drop: f32, casts: bool) -> Layer {
+    Layer { size: size, reach: reach, cells: Vec.new(), todo: Vec.new(), swap: swap, drop: drop, casts: casts }
+}
+
+pub fn Props.new(move layers: Vec<Layer>) -> Props {
+    Props {
+        models: Vec.new(), layers: move layers, bytes: Vec.new(), loaded: false,
+        ax: -1.0e9, ay: 0.0, yaw: 0.0f32, pitch: 0.0f32, h: 0.0f32, stale: true, batches: Vec.new(), shade: Vec.new(),
+    }
+}
+
+/// Takes the model file; it goes to the GPU on the next `upload`.
+pub fn Props.receive(mut p: Props, move b: Vec<u8>) {
+    if b.len() < 16u64 || read_u32(b, 0u64) != MODEL_MAGIC { return }
+    let n = read_u32(b, 4u64).to_u64()
+    p.models.clear()
+    for i in 0..n {
+        let at = 16u64 + i * 44u64
+        if at + 44u64 > b.len() { return }
+        let end = at
+        while end < at + 16u64 && b[end] > 32u8 { end += 1u64 }
+        let first: Vec<u32> = Vec.new()
+        let count: Vec<u32> = Vec.new()
+        for d in 0..DETAILS {
+            first.push(read_u32(b, at + 20u64 + d * 8u64))
+            count.push(read_u32(b, at + 24u64 + d * 8u64))
+        }
+        p.models.push(Model {
+            name: str.from_utf8_lossy(b[at..end]), radius: std.f32.from_bits(read_u32(b, at + 16u64)), first: move first, count: move count,
+        })
+    }
+    p.bytes = move b
+}
+
+pub fn Props.model(p: Props, name: str) -> u32 {
+    for i in 0..p.models.len() { if p.models[i].name == name { return i.to_u32() } }
+    0u32
+}
+
+pub fn Props.upload(mut p: Props, mut g: web.GpuBuf) {
+    if p.loaded || p.bytes.is_empty() { return }
+    let n = read_u32(p.bytes, 4u64).to_u64()
+    let verts = read_u32(p.bytes, 8u64).to_u64()
+    let idx = read_u32(p.bytes, 12u64).to_u64()
+    let at = 16u64 + n * 44u64
+    let mid = at + verts * 20u64
+    if mid + idx * 4u64 > p.bytes.len() { p.bytes.clear(); return }
+    g.create_buffer(BUF_MODEL, p.bytes[at..mid], false)
+    g.create_index_buffer(BUF_MODEL_IDX, p.bytes[mid..mid + idx * 4u64], false)
+    g.create_program(PROG_PROP, PROP_VERT.replace("//SHAPE", PROP_SHAPE), with_light(PROP_FRAG))
+    g.create_program(PROG_PROP_SHADOW, PROP_SHADOW_VERT.replace("//SHAPE", PROP_SHAPE), PROP_SHADOW_FRAG)
+    p.bytes = Vec.new()
+    p.loaded = true
+    p.stale = true
+}
+
+@derive(Copy, web.Wire)
+pub struct Plot { pub i: i32, pub j: i32, pub away: f32 }
+
+/// The nearest cell of a layer that is missing, or was planted on ground that has since become finer.
+/// `look` allows a new survey when the last one is used up.
+pub fn Props.next_cell(mut p: Props, n: u64, t: Terrain, grid: Grid, e: Eye, look: bool) -> Option<Plot> {
+    if p.layers[n].todo.is_empty() {
+        if !look { return .None }
+        p.survey(n, t, grid, e)
+    }
+    let last = p.layers[n].todo.pop() catch { _ => return .None }
+    .Some(last)
+}
+
+priv fn Props.survey(mut p: Props, n: u64, t: Terrain, grid: Grid, e: Eye) {
+    let size = p.layers[n].size
+    let reach = p.layers[n].reach
+    let ci = std.f64.floor(e.x / size).to_i32()
+    let cj = std.f64.floor(e.y / size).to_i32()
+    let k = std.f32.ceil(reach / size.to_f32()).to_i32()
+    let wide = (k * 2i32 + 1i32).to_u64()
+    // Grain of what stands now, one more than the level; 0 is nothing.
+    let now: Vec<u32> = Vec.filled(wide * wide, 0u32)
+    for c in p.layers[n].cells {
+        let a = c.i - ci + k
+        let b = c.j - cj + k
+        if a >= 0i32 && b >= 0i32 && a <= k * 2i32 && b <= k * 2i32 { now[a.to_u64() * wide + b.to_u64()] = c.grain + 1u32 }
+    }
+    for a in 0..wide {
+        for b in 0..wide {
+            let i = ci - k + a.to_i32()
+            let j = cj - k + b.to_i32()
+            let x = (i.to_f64() + 0.5) * size
+            let y = (j.to_f64() + 0.5) * size
+            let dx = (x - e.x).to_f32()
+            let dy = (y - e.y).to_f32()
+            let d = dx * dx + dy * dy
+            if d > reach * reach { continue }
+            if now[a * wide + b] > t.level_at(grid, x, y) { continue }
+            p.layers[n].todo.push(Plot { i: i, j: j, away: d })
+        }
+    }
+    p.layers[n].todo.sort_by { (a: Plot, b: Plot) -> std.Ordering => if a.away > b.away { .Less } else if a.away < b.away { .Greater } else { .Equal } }
+    // Only the nearest are worth keeping: the eye moves on.
+    let extra = if p.layers[n].todo.len() > 48u64 { p.layers[n].todo.len() - 48u64 } else { 0u64 }
+    if extra == 0u64 { return }
+    let cut = p.layers[n].todo[extra].away
+    p.layers[n].todo.retain { c => c.away <= cut }
+}
+
+/// Level of the finest tile over a point.
+pub fn Terrain.level_at(t: Terrain, grid: Grid, x: f64, y: f64) -> u32 {
+    match t.finest(grid, x, y) { .Some(f) => key_from(t.slots[f.0].key).level, .None => 0u32 }
+}
+
+pub fn Props.put_cell(mut p: Props, n: u64, move c: Cell) {
+    let i = c.i
+    let j = c.j
+    p.layers[n].cells.retain { o => o.i != i || o.j != j }
+    p.layers[n].cells.push(move c)
+    p.stale = true
+}
+
+/// Forgets cells that are well out of reach.
+pub fn Props.trim(mut p: Props, e: Eye) {
+    for n in 0..p.layers.len() {
+        let size = p.layers[n].size
+        let far = p.layers[n].reach + size.to_f32() * 2.0f32
+        let x = e.x
+        let y = e.y
+        p.layers[n].cells.retain { c =>
+            game3d.absf(((c.i.to_f64() + 0.5) * size - x).to_f32()) < far && game3d.absf(((c.j.to_f64() + 0.5) * size - y).to_f32()) < far
+        }
+    }
+}
+
+/// Lays out what this view can see, when the view has changed enough to matter.
+pub fn Props.arrange(mut p: Props, mut g: web.GpuBuf, s: Shot, shade_reach: f32) {
+    if !p.loaded { return }
+    let dx = (s.eye.x - p.ax).to_f32()
+    let dy = (s.eye.y - p.ay).to_f32()
+    let moved = dx * dx + dy * dy + (s.eye.h - p.h) * (s.eye.h - p.h)
+    let near = 5.0f32 + std.f32.max(s.eye.h - 200.0f32, 0.0f32) * 0.05f32
+    if !p.stale && moved < near * near && game3d.absf(game3d.angle_diff(p.yaw, s.eye.yaw)) < 0.14f32 && game3d.absf(p.pitch - s.eye.pitch) < 0.14f32 { return }
+    p.ax = s.eye.x
+    p.ay = s.eye.y
+    p.h = s.eye.h
+    p.yaw = s.eye.yaw
+    p.pitch = s.eye.pitch
+    p.stale = false
+    // One bin for each model and detail, plus one per model for shadows.
+    let kinds = p.models.len()
+    let bins: Vec<std.bytes.Bytes> = Vec.new()
+    for _ in 0..kinds * (DETAILS + 1u64) { bins.push(std.bytes.Bytes.new()) }
+    let wide = Shot.new(Eye { x: s.eye.x, y: s.eye.y, h: s.eye.h, above: s.eye.above, yaw: s.eye.yaw, pitch: s.eye.pitch, fov: std.f32.min(s.eye.fov + 0.34f32, 2.2f32), aspect: s.eye.aspect * 1.12f32 }, s.weather, s.time)
+    for l in p.layers {
+        let size = l.size.to_f32()
+        for c in l.cells {
+            let ox = (c.i.to_f64() * l.size - s.eye.x).to_f32()
+            let oy = (c.j.to_f64() * l.size - s.eye.y).to_f32()
+            let mid = game3d.vec3(ox + size * 0.5f32, (c.top + c.low) * 0.5f32 - s.eye.h, -(oy + size * 0.5f32))
+            let ball = size * 0.72f32 + (c.top - c.low) * 0.5f32 + 14.0f32
+            let away = mid.len()
+            let shaded = l.casts && away < shade_reach + ball
+            let seen = away < l.reach + ball && wide.sees(mid, ball)
+            if !seen && !shaded { continue }
+            for st in c.stands {
+                let m = st.model.to_u64()
+                if m >= kinds { continue }
+                let at = game3d.vec3(ox + st.x, st.h - s.eye.h, -(oy + st.y))
+                let d = at.len()
+                let r = p.models[m].radius * std.f32.max(st.wide, st.tall)
+                if shaded && d < shade_reach + r { put_stand(mut bins[m * 4u64 + 3u64], at, st) }
+                if !seen || d > l.reach + size { continue }
+                let detail = if d < r * l.swap { 0u64 } else if d < r * l.drop { 1u64 } else { 2u64 }
+                if p.models[m].count[detail] == 0u32 { continue }
+                put_stand(mut bins[m * 4u64 + detail], at, st)
+            }
+        }
+    }
+    p.batches.clear()
+    p.shade.clear()
+    let all = std.bytes.Bytes.new()
+    for i in 0..bins.len() {
+        let n = (bins[i].len() / STAND_BYTES.to_u64()).to_u32()
+        if n == 0u32 { continue }
+        let first = (all.len() / STAND_BYTES.to_u64()).to_u32()
+        let part: view std.bytes.Bytes = bins[i]
+        all.push_bytes(part.view_of())
+        let b = Batch { model: (i / 4u64).to_u32(), detail: (i % 4u64).to_u32(), first: first, count: n }
+        if b.detail == 3u32 { p.shade.push(b) } else { p.batches.push(b) }
+    }
+    g.create_buffer(BUF_STAND, all.view_of(), true)
+}
+
+priv fn put_stand(mut b: std.bytes.Bytes, at: game3d.Vec3, s: Stand) {
+    for v in [at.x, at.y, at.z, s.yaw, s.wide, s.tall, s.deep] { b.push_u32_le(std.f32.to_bits(v)) }
+    b.push_u32_le(swap_rgb(s.tint))
+    b.push_u32_le(swap_rgb(s.trim))
+}
+
+priv fn swap_rgb(c: u32) -> u32 { ((c >> 16u32) & 255u32) | (c & 0xff00u32) | ((c & 255u32) << 16u32) }
+
+priv fn Props.bind(p: Props, mut g: web.GpuBuf, b: Batch) {
+    let _ = p
+    let base = b.first * STAND_BYTES
+    g.bind_attrib_typed(BUF_STAND, 3u32, 4u32, web.GPU_F32, false, STAND_BYTES, base, 1u32)
+    g.bind_attrib_typed(BUF_STAND, 4u32, 3u32, web.GPU_F32, false, STAND_BYTES, base + 16u32, 1u32)
+    g.bind_attrib_typed(BUF_STAND, 5u32, 4u32, web.GPU_U8, true, STAND_BYTES, base + 28u32, 1u32)
+    g.bind_attrib_typed(BUF_STAND, 6u32, 4u32, web.GPU_U8, true, STAND_BYTES, base + 32u32, 1u32)
+}
+
+priv fn bind_model(mut g: web.GpuBuf) {
+    g.bind_attrib_typed(BUF_MODEL, 0u32, 3u32, web.GPU_F32, false, 20u32, 0u32, 0u32)
+    g.bind_attrib_typed(BUF_MODEL, 1u32, 4u32, web.GPU_I8, true, 20u32, 12u32, 0u32)
+    g.bind_attrib_typed(BUF_MODEL, 2u32, 4u32, web.GPU_U8, true, 20u32, 16u32, 0u32)
+}
+
+/// Draws everything arranged, into one half of the depth range.
+pub fn Props.draw(p: Props, mut g: web.GpuBuf, s: Shot, distant: bool) {
+    if !p.loaded || p.batches.is_empty() { return }
+    g.use_program(PROG_PROP)
+    g.set_cull(web.GPU_CULL_NONE)
+    s.light(mut g)
+    s.shadows(mut g, 6u32)
+    g.bind_texture(4u32, TEX_TURF, "u_turf")
+    g.bind_texture(5u32, TEX_CROWN, "u_crown")
+    g.uniform_mat4("u_vp", if distant { s.far_vp.m } else { s.near_vp.m })
+    g.uniform_3f("u_move", (p.ax - s.eye.x).to_f32(), p.h - s.eye.h, (s.eye.y - p.ay).to_f32())
+    bind_model(mut g)
+    for b in p.batches {
+        let m: view Model = p.models[b.model.to_u64()]
+        let d = b.detail.to_u64()
+        // The closest detail never stands in the far half.
+        if distant && d == 0u64 && m.radius < 8.0f32 { continue }
+        p.bind(mut g, b)
+        g.draw_elements_instanced(web.GPU_TRIANGLES, BUF_MODEL_IDX, m.count[d], true, m.first[d] * 4u32, b.count)
+    }
+}
+
+/// Fills the shadow map around the camera. Returns the light's matrix for this frame.
+pub fn Props.cast(p: Props, mut g: web.GpuBuf, mut s: Shot, reach: f32) {
+    if !p.loaded || p.shade.is_empty() { return }
+    let sun = s.weather.sun
+    // The map is centred ahead of the eye and moves in whole texels, so shadows do not crawl.
+    let flat = game3d.vec3(std.f32.sin(s.eye.yaw), 0.0f32, -std.f32.cos(s.eye.yaw)).scale(reach * 0.62f32)
+    let side = game3d.vec3(sun.z, 0.0f32, -sun.x).norm()
+    let top = sun.cross(side).norm()
+    let texel = (reach * 2.0f32 / 2048.0f32).to_f64()
+    let gx = s.eye.x
+    let gz = -s.eye.y
+    let a = gx * side.x.to_f64() + gz * side.z.to_f64() + side.dot(flat).to_f64()
+    let b = gx * top.x.to_f64() + s.eye.h.to_f64() * top.y.to_f64() + gz * top.z.to_f64() + top.dot(flat).to_f64()
+    let ra = (a - std.f64.floor(a / texel) * texel).to_f32()
+    let rb = (b - std.f64.floor(b / texel) * texel).to_f32()
+    let mid = flat.sub(side.scale(ra)).sub(top.scale(rb))
+    let view = game3d.Mat4.look_at(mid.add(sun.scale(400.0f32)), mid, top)
+    s.shadow_vp = game3d.Mat4.ortho(-reach, reach, -reach, reach, 10.0f32, 1200.0f32).mul(view)
+    s.shadow_reach = reach * 1.55f32
+    s.shadow_on = true
+    g.bind_fbo(FBO_SHADOW)
+    g.viewport(0u32, 0u32, 2048u32, 2048u32)
+    g.set_blend(web.GPU_BLEND_NONE)
+    g.set_cull(web.GPU_CULL_NONE)
+    g.set_depth(true, true, true)
+    g.polygon_offset(1.6f32, 3.0f32)
+    g.use_program(PROG_PROP_SHADOW)
+    g.uniform_mat4("u_vp", s.shadow_vp.m)
+    g.uniform_4f("u_air", 0.0f32, s.eye.h, s.time, 0.0f32)
+    g.uniform_3f("u_move", (p.ax - s.eye.x).to_f32(), p.h - s.eye.h, (s.eye.y - p.ay).to_f32())
+    bind_model(mut g)
+    for c in p.shade {
+        let m: view Model = p.models[c.model.to_u64()]
+        let d = if m.count[1u64] > 0u32 { 1u64 } else { 0u64 }
+        p.bind(mut g, c)
+        g.draw_elements_instanced(web.GPU_TRIANGLES, BUF_MODEL_IDX, m.count[d], true, m.first[d] * 4u32, c.count)
+    }
+    g.polygon_offset(0.0f32, 0.0f32)
+}
+
+const PROP_SHAPE: str = r#"
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec4 a_nrm;    // w above 0: how far it sways; below 0: how much it takes the tint
+layout(location=2) in vec4 a_col;
+layout(location=3) in vec4 i_at;     // xyz from the anchor, yaw
+layout(location=4) in vec3 i_size;
+layout(location=5) in vec4 i_tint;
+layout(location=6) in vec4 i_trim;
+uniform mat4 u_vp;
+uniform vec3 u_move;
+uniform vec4 u_air;
+vec3 stand(out vec3 n) {
+  float s = sin(i_at.w), c = cos(i_at.w);
+  vec3 p = a_pos * i_size;
+  vec3 q = a_nrm.xyz / i_size;
+  p = vec3(c * p.x + s * p.z, p.y, c * p.z - s * p.x);
+  n = normalize(vec3(c * q.x + s * q.z, q.y, c * q.z - s * q.x));
+  float sway = max(a_nrm.w, 0.0);
+  if (sway > 0.0) {
+    float t = u_air.z, ph = i_at.x * 0.11 + i_at.z * 0.17 + i_at.w * 3.0;
+    float gust = 0.55 + 0.45 * sin(t * 0.43 + ph * 0.35);
+    p.xz += vec2(0.75, 0.42) * (sin(t * 1.25 + ph) * 0.6 + 0.5) * gust * sway * 0.34;
+    p += n * sin(t * 3.1 + a_pos.x * 2.3 + a_pos.z * 2.9 + ph) * sway * 0.045;
+  }
+  return p + i_at.xyz + u_move;
+}
+"#
+
+const PROP_VERT: str = r#"#version 300 es
+precision highp float;
+//SHAPE
+out vec3 v_rel;
+out vec3 v_nrm;
+out vec4 v_col;
+out float v_leaf;
+void main() {
+  vec3 n;
+  vec3 r = stand(n);
+  r.y -= dot(r.xz, r.xz) / 14600000.0;
+  vec3 c = a_col.rgb * a_col.rgb * 0.46;   // full sun brings a painted colour back to itself
+  float leaf = step(0.001, a_nrm.w);
+  vec3 tint = i_tint.rgb * i_tint.rgb * 3.97, trim = i_trim.rgb * i_trim.rgb * 3.97;
+  if (leaf > 0.5) c *= tint;
+  else if (a_nrm.w < -0.75) c *= tint;
+  else if (a_nrm.w < -0.25) c *= trim;
+  v_col = vec4(c, a_col.a);
+  v_leaf = leaf;
+  v_nrm = n;
+  v_rel = r;
+  gl_Position = u_vp * vec4(r, 1.0);
+}
+"#
+
+const PROP_FRAG: str = r#"#version 300 es
+precision highp float;
+precision highp int;
+in vec3 v_rel;
+in vec3 v_nrm;
+in vec4 v_col;
+in float v_leaf;
+out vec4 o_col;
+//LIGHT
+//SHADOW
+void main() {
+  vec3 n = normalize(v_nrm);
+  vec3 eye = normalize(v_rel);
+  if (!gl_FrontFacing) n = -n;
+  float ao = v_col.a;
+  float shade = shadow_at(v_rel, n);
+  vec3 col = v_col.rgb;
+  vec3 c = lit(col, n, shade, ao) * mix(0.55 + 0.45 * ao, 1.0, 0.35);
+  // Light that passes through leaves, and the soft bright rim of anything rounded.
+  float through = pow(max(dot(eye, u_sun), 0.0), 2.0) * 0.55 + max(dot(-n, u_sun), 0.0) * 0.42;
+  c += v_leaf * col * vec3(1.25, 1.30, 0.55) * u_sun_col * through * mix(0.35, 1.0, shade) * ao * 0.45;
+  float rim = pow(1.0 - max(dot(n, -eye), 0.0), 3.0);
+  c += (col * 0.5 + 0.02) * u_sky_col * rim * ao * 0.45;
+  o_col = vec4(finish(through_air(c, v_rel)), 1.0);
+}
+"#
+
+const PROP_SHADOW_VERT: str = r#"#version 300 es
+precision highp float;
+//SHAPE
+void main() { vec3 n; gl_Position = u_vp * vec4(stand(n), 1.0); }
+"#
+const PROP_SHADOW_FRAG: str = "#version 300 es\nprecision mediump float;\nvoid main() {}\n"

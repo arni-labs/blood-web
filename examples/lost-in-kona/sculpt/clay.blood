@@ -1,0 +1,331 @@
+/// Painted meshes for the Big Island: the kit every model here is made with. Built inside a Bloodshot
+/// checkout (see `build.sh`), whose meshes, noise and signed-distance sculpting it uses.
+namespace bloodshot.kona_island
+
+pub fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+pub fn ease(a: f32, b: f32, x: f32) -> f32 {
+    let t = std.f32.clamp((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+pub const TURN: f32 = 6.2831853
+
+/// What a surface does in the wind and with a tint.
+pub const STILL: f32 = 0.0
+pub const TINTED: f32 = -1.0
+pub const TRIMMED: f32 = -0.5
+
+/// Repeatable random numbers.
+pub struct Dice { pub at: u32 }
+pub fn Dice.roll(mut d: Dice) -> f32 {
+    d.at = d.at.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+    let k = d.at ^ (d.at >> 15u32)
+    ((k.wrapping_mul(2246822519u32) >> 8u32).to_f32()) / 16777216.0
+}
+pub fn Dice.span(mut d: Dice, lo: f32, hi: f32) -> f32 { mix(lo, hi, d.roll()) }
+
+/// A mesh with colour (sRGB 0..1), occlusion and a flag on every vertex.
+pub struct Clay {
+    pub pos: Vec<bloodshot.V3> = []
+    pub nrm: Vec<bloodshot.V3> = []
+    pub col: Vec<bloodshot.V3> = []
+    pub ao: Vec<f32> = []
+    pub flag: Vec<f32> = []
+    pub idx: Vec<u32> = []
+}
+
+pub fn Clay.put(mut m: Clay, p: bloodshot.V3, n: bloodshot.V3, c: bloodshot.V3, ao: f32, flag: f32) -> u32 {
+    m.pos.push(p)
+    m.nrm.push(n)
+    m.col.push(c)
+    m.ao.push(ao)
+    m.flag.push(flag)
+    (m.pos.len() - 1).to_u32()
+}
+pub fn Clay.tri(mut m: Clay, a: u32, b: u32, c: u32) { m.idx.push(a); m.idx.push(b); m.idx.push(c) }
+
+/// Adds a Bloodshot mesh in one colour, darker toward `low` where it meets the ground.
+pub fn Clay.add(mut m: Clay, s: bloodshot.Mesh3D, c: bloodshot.V3, flag: f32) {
+    let base = m.pos.len().to_u32()
+    for i in 0..s.positions.len() { let _ = m.put(s.positions[i], s.normals[i], c, 1.0, flag) }
+    for i in s.indices { m.idx.push(base + i) }
+}
+
+pub fn Clay.join(mut m: Clay, s: Clay, at: bloodshot.V3, yaw: f32, size: f32) {
+    let base = m.pos.len().to_u32()
+    let (sn, cs) = (std.f32.sin(yaw), std.f32.cos(yaw))
+    for i in 0..s.pos.len() {
+        let p = s.pos[i]
+        let n = s.nrm[i]
+        let _ = m.put(v(cs * p.x + sn * p.z, p.y, cs * p.z - sn * p.x).mul(size).add(at), v(cs * n.x + sn * n.z, n.y, cs * n.z - sn * n.x), s.col[i], s.ao[i], s.flag[i])
+    }
+    for i in s.idx { m.idx.push(base + i) }
+}
+
+/// Recomputes normals from the faces, weighted by area.
+pub fn Clay.smooth(mut m: Clay, from: u64) {
+    for i in from..m.pos.len() { m.nrm[i] = v(0.0, 0.0, 0.0) }
+    for t in 0..m.idx.len() / 3 {
+        let (a, b, c) = (m.idx[t * 3].to_u64(), m.idx[t * 3 + 1].to_u64(), m.idx[t * 3 + 2].to_u64())
+        if a < from || b < from || c < from { continue }
+        let n = m.pos[b].sub(m.pos[a]).cross(m.pos[c].sub(m.pos[a]))
+        m.nrm[a] = m.nrm[a].add(n)
+        m.nrm[b] = m.nrm[b].add(n)
+        m.nrm[c] = m.nrm[c].add(n)
+    }
+    for i in from..m.pos.len() { m.nrm[i] = m.nrm[i].unit() }
+}
+
+pub struct Joint { pub p: bloodshot.V3, pub r: f32 }
+pub fn joint(p: bloodshot.V3, r: f32) -> Joint { Joint { p, r } }
+
+/// A limb through joints, with a smooth taper. `bark` colours it by height along the limb.
+pub fn Clay.limb(mut m: Clay, js: [Joint], sides: u64, dark: bloodshot.V3, light: bloodshot.V3, ripple: f32) {
+    let from = m.pos.len()
+    let n = js.len()
+    let base = from.to_u32()
+    let far = v(0.0, 0.0, 1.0)
+    for k in 0..n {
+        let ahead = if k + 1 < n { js[k + 1].p } else { js[k].p }
+        let behind = if k > 0 { js[k - 1].p } else { js[k].p }
+        let dir = ahead.sub(behind).unit()
+        let side = dir.cross(far).unit()
+        let up = side.cross(dir).unit()
+        let r = js[k].r * (if k % 2 == 1 { 1.0 + ripple } else { 1.0 })
+        for s in 0..sides {
+            let a = TURN * s.to_f32() / sides.to_f32()
+            let out = side.mul(std.f32.cos(a)).add(up.mul(std.f32.sin(a)))
+            let tone = 0.5 + 0.5 * std.f32.sin(a * 3.0 + k.to_f32() * 1.7)
+            let c = dark.lerp(light, (if k % 2 == 1 { 0.75 } else { 0.35 }) + 0.25 * tone)
+            let _ = m.put(js[k].p.add(out.mul(r)), out, c, 1.0, STILL)
+        }
+    }
+    for k in 0..n - 1 {
+        for s in 0..sides {
+            let a = base + (k * sides + s).to_u32()
+            let b = base + (k * sides + (s + 1) % sides).to_u32()
+            m.tri(a, b, b + sides.to_u32())
+            m.tri(a, b + sides.to_u32(), a + sides.to_u32())
+        }
+    }
+    m.smooth(from)
+}
+
+/// Makes a limb's joints follow a smooth curve through a few points.
+pub fn bend(pts: [Joint], steps: u64) -> Vec<Joint> {
+    let out: Vec<Joint> = []
+    let n = pts.len()
+    for i in 0..n - 1 {
+        let a = pts[if i > 0 { i - 1 } else { i }]
+        let b = pts[i]
+        let c = pts[i + 1]
+        let d = pts[if i + 2 < n { i + 2 } else { i + 1 }]
+        for k in 0..steps {
+            let t = k.to_f32() / steps.to_f32()
+            let (t2, t3) = (t * t, t * t * t)
+            let p = b.p.mul(2.0).add(c.p.sub(a.p).mul(t)).add(a.p.mul(2.0).sub(b.p.mul(5.0)).add(c.p.mul(4.0)).sub(d.p).mul(t2))
+                .add(b.p.mul(3.0).sub(a.p).sub(c.p.mul(3.0)).add(d.p).mul(t3)).mul(0.5)
+            out.push(Joint { p, r: mix(b.r, c.r, t) })
+        }
+    }
+    out.push(Joint { p: pts[n - 1].p, r: pts[n - 1].r })
+    out
+}
+
+/// How a leaf is shaped and painted. `puff` is how round it is across; `soft` pulls its shading
+/// toward the cushion it belongs to, so that many leaves read as one plump mass.
+pub struct Leaf {
+    pub long: f32
+    pub wide: f32
+    pub droop: f32 = 0.9
+    pub puff: f32 = 0.35
+    pub blunt: f32 = 0.35
+    pub rows: u64 = 4
+    pub sway: f32 = 0.5
+    pub soft: f32 = 0.55
+    pub root: bloodshot.V3 = bloodshot.V3 { x: 0.16, y: 0.33, z: 0.07 }
+    pub body: bloodshot.V3 = bloodshot.V3 { x: 0.40, y: 0.60, z: 0.13 }
+    pub tip: bloodshot.V3 = bloodshot.V3 { x: 0.60, y: 0.74, z: 0.22 }
+}
+
+/// One plump leaf from `at`, pointing along `dir` and bending down along its length.
+pub fn Clay.leaf(mut m: Clay, at: bloodshot.V3, dir: bloodshot.V3, l: Leaf, mass: bloodshot.V3, ao: f32) {
+    let up = v(0.0, 1.0, 0.0)
+    let flat = v(dir.x, 0.0, dir.z).unit()
+    let side = v(-flat.z, 0.0, flat.x)
+    let lift = std.f32.atan2(dir.y, std.f32.sqrt(dir.x * dir.x + dir.z * dir.z))
+    let p = at
+    let from = m.pos.len()
+    let gone = 0.0
+    for r in 0..=l.rows {
+        let u = r.to_f32() / l.rows.to_f32()
+        // Rows sit closer together near the tip, so that it turns round instead of ending square.
+        let t = 1.0 - std.f32.pow(1.0 - u, 1.45)
+        let a = lift - l.droop * t * t * 0.6 - l.droop * t * 0.4
+        let fwd = flat.mul(std.f32.cos(a)).add(up.mul(std.f32.sin(a)))
+        let top = fwd.cross(side).mul(-1.0).unit()
+        if r > 0 { p = p.add(fwd.mul((t - gone) * l.long)) }
+        gone = t
+        let w = l.wide * 0.5 * std.f32.pow(std.f32.max(t, 0.02), 0.55) * std.f32.pow(std.f32.max(1.0 - t, 0.0) + 0.006, l.blunt) * 1.35
+        let c = if t < 0.5 { l.root.lerp(l.body, t * 2.0) } else { l.body.lerp(l.tip, t * 2.0 - 1.0) }
+        let shade = ao * mix(0.55, 1.0, ease(0.0, 0.45, t))
+        let sag = top.mul(-w * l.puff)
+        let na = top.sub(side.mul(l.puff * 1.6)).unit().lerp(mass, l.soft).unit()
+        let nb = top.lerp(mass, l.soft).unit()
+        let nc = top.add(side.mul(l.puff * 1.6)).unit().lerp(mass, l.soft).unit()
+        let _ = m.put(p.sub(side.mul(w)).add(sag), na, c, shade, l.sway * (0.4 + 0.6 * t))
+        let _ = m.put(p, nb, c.lerp(l.tip, 0.35), shade, l.sway * (0.4 + 0.6 * t))
+        let _ = m.put(p.add(side.mul(w)).add(sag), nc, c, shade, l.sway * (0.4 + 0.6 * t))
+    }
+    for r in 0..l.rows {
+        let a = (from + r * 3).to_u32()
+        for k in [0u32, 1u32] {
+            m.tri(a + k, a + k + 1u32, a + k + 4u32)
+            m.tri(a + k, a + k + 4u32, a + k + 3u32)
+        }
+    }
+}
+
+/// A long feathered frond: a folded blade cut into fingers along both edges.
+pub struct Frond {
+    pub long: f32
+    pub wide: f32
+    pub lift: f32
+    pub droop: f32
+    pub fingers: u64 = 8
+    pub fold: f32 = 0.55
+    pub cut: f32 = 0.52
+    pub sway: f32 = 0.9
+    pub root: bloodshot.V3 = bloodshot.V3 { x: 0.24, y: 0.42, z: 0.09 }
+    pub body: bloodshot.V3 = bloodshot.V3 { x: 0.42, y: 0.62, z: 0.13 }
+    pub tip: bloodshot.V3 = bloodshot.V3 { x: 0.66, y: 0.79, z: 0.24 }
+}
+
+pub fn Clay.frond(mut m: Clay, at: bloodshot.V3, yaw: f32, f: Frond, ao: f32) {
+    let flat = v(std.f32.cos(yaw), 0.0, std.f32.sin(yaw))
+    let side = v(-flat.z, 0.0, flat.x)
+    let up = v(0.0, 1.0, 0.0)
+    let rows = f.fingers * 2
+    let from = m.pos.len()
+    let p = at
+    let last = 0.0
+    for r in 0..=rows {
+        let seg = (r / 2).to_f32()
+        // Two rows meet at each cut: the end of one finger and the start of the next.
+        let t = std.f32.min((seg + (if r % 2 == 1 { 0.93 } else { 0.0 })) / f.fingers.to_f32(), 1.0)
+        let a = f.lift - f.droop * std.f32.pow(t, 1.35)
+        let fwd = flat.mul(std.f32.cos(a)).add(up.mul(std.f32.sin(a)))
+        let top = fwd.cross(side).mul(-1.0).unit()
+        p = p.add(fwd.mul((t - last) * f.long))
+        last = t
+        let body = std.f32.pow(std.f32.sin(3.14159 * std.f32.clamp(t * 0.90 + 0.09, 0.0, 1.0)), 0.62)
+        let w = f.wide * 0.5 * body
+        let reach = if r % 2 == 1 { 1.0 } else { 1.0 - f.cut * ease(0.05, 0.25, t) }
+        let lean = if r % 2 == 1 { f.long / f.fingers.to_f32() * 0.30 } else { 0.0 }
+        let c = if t < 0.4 { f.root.lerp(f.body, t * 2.5) } else { f.body.lerp(f.tip, (t - 0.4) / 0.6) }
+        let sh = ao * mix(0.5, 1.0, ease(0.0, 0.3, t))
+        let fold = f.fold + 0.35 * t
+        for k in 0..5u64 {
+            let u = (k.to_f32() - 2.0) * 0.5
+            let wing = std.f32.abs(u)
+            let across = u * w * (if wing > 0.75 { reach } else { 1.0 })
+            let dip = top.mul(-std.f32.abs(across) * fold * (0.55 + 0.45 * wing))
+            let q = p.add(side.mul(across * 0.92)).add(dip).add(fwd.mul(if wing > 0.75 { lean } else { 0.0 }))
+            let n = top.add(side.mul(u * fold * 1.3)).unit()
+            let _ = m.put(q, n, if wing < 0.1 { c.lerp(f.tip, 0.55) } else { c.lerp(f.root, 0.25 * (1.0 - wing)) }, sh, f.sway * t)
+        }
+    }
+    for r in 0..rows {
+        let a = (from + r * 5).to_u32()
+        for k in 0..4u32 {
+            // Skip the slit between two fingers at the outer edge.
+            if r % 2 == 1 && (k == 0u32 || k == 3u32) { continue }
+            m.tri(a + k, a + k + 1u32, a + k + 6u32)
+            m.tri(a + k, a + k + 6u32, a + k + 5u32)
+        }
+    }
+}
+
+/// A leafy cushion seen from outside: a lobed dome with a dark underside.
+pub fn Clay.cushion(mut m: Clay, c: bloodshot.V3, r: f32, tall: f32, rings: u64, segs: u64, lobes: f32, dark: bloodshot.V3, light: bloodshot.V3, sway: f32, seed: f32) {
+    let from = m.pos.len().to_u32()
+    let _ = m.put(c.add(v(0.0, tall, 0.0)), v(0.0, 1.0, 0.0), light, 1.0, sway)
+    for k in 1..=rings {
+        let t = k.to_f32() / rings.to_f32()
+        let a = t * 1.85
+        for s in 0..segs {
+            let th = TURN * (s.to_f32() + (if k % 2 == 1 { 0.5 } else { 0.0 })) / segs.to_f32()
+            let lump = 1.0 + lobes * std.f32.sin(th * 3.0 + seed + t * 2.0) * std.f32.sin(a) + lobes * 0.6 * std.f32.sin(th * 5.0 - seed * 1.7)
+            let rad = std.f32.sin(a) * r * lump
+            let y = std.f32.cos(a) * tall
+            let d = v(std.f32.cos(th), 0.0, std.f32.sin(th))
+            let n = v(d.x * std.f32.sin(a), std.f32.cos(a) * r / std.f32.max(tall, 0.1) * 0.8 + 0.12, d.z * std.f32.sin(a)).unit()
+            let glow = ease(-0.2, 1.0, std.f32.cos(a) + 0.12 * std.f32.sin(th * 4.0 + seed))
+            let _ = m.put(c.add(d.mul(rad)).add(v(0.0, y, 0.0)), n, dark.lerp(light, glow), mix(0.45, 1.0, ease(-0.25, 0.5, std.f32.cos(a))), sway)
+        }
+    }
+    let under = m.put(c.sub(v(0.0, tall * 0.42, 0.0)), v(0.0, -1.0, 0.0), dark.lerp(light, 0.25), 0.5, sway * 0.5)
+    for s in 0..segs.to_u32() {
+        let n = segs.to_u32()
+        let b = (s + 1u32) % n
+        m.tri(from, from + 1u32 + b, from + 1u32 + s)
+        for k in 0..rings.to_u32() - 1u32 {
+            let o = from + 1u32 + k * n
+            if k % 2u32 == 0u32 { m.tri(o + s, o + b, o + n + b); m.tri(o + s, o + n + b, o + n + s) }
+            else { m.tri(o + s, o + b, o + n + s); m.tri(o + b, o + n + b, o + n + s) }
+        }
+        let o = from + 1u32 + (rings.to_u32() - 1u32) * n
+        m.tri(under, o + s, o + b)
+    }
+}
+
+/// Darkens what lies deep inside or close to the ground.
+pub fn Clay.settle(mut m: Clay, low: f32, high: f32, floor: f32) {
+    for i in 0..m.pos.len() { m.ao[i] = m.ao[i] * mix(floor, 1.0, ease(low, high, m.pos[i].y)) }
+}
+
+pub fn Clay.radius(m: Clay) -> f32 {
+    let r = 0.0
+    for p in m.pos { r = std.f32.max(r, p.length()) }
+    r
+}
+
+pub struct Sculpt { pub name: str, pub lods: Vec<Clay> }
+
+/// Writes all models in the layout `world3d/props.blood` reads.
+pub fn pack(all: [Sculpt]) -> Vec<u8> {
+    let head = std.bytes.Bytes.new()
+    let verts = std.bytes.Bytes.new()
+    let idx = std.bytes.Bytes.new()
+    let nv = 0u32
+    let ni = 0u32
+    for s in all {
+        let name = std.bytes.of_str(s.name)
+        for i in 0..16u64 { head.push_byte(if i < name.len() { name[i] } else { 0u8 }) }
+        head.push_u32_le(std.f32.to_bits(s.lods[0].radius()))
+        for d in 0..3u64 {
+            let m: view Clay = s.lods[if d < s.lods.len() { d } else { s.lods.len() - 1 }]
+            head.push_u32_le(ni)
+            head.push_u32_le(m.idx.len().to_u32())
+            for i in 0..m.pos.len() {
+                for q in [m.pos[i].x, m.pos[i].y, m.pos[i].z] { verts.push_u32_le(std.f32.to_bits(q)) }
+                for q in [m.nrm[i].x, m.nrm[i].y, m.nrm[i].z, m.flag[i]] { verts.push_byte(signed(q)) }
+                for q in [m.col[i].x, m.col[i].y, m.col[i].z, m.ao[i]] { verts.push_byte((std.f32.clamp(q, 0.0, 1.0) * 255.0 + 0.5).to_u8()) }
+            }
+            for i in m.idx { idx.push_u32_le(nv + i) }
+            nv += m.pos.len().to_u32()
+            ni += m.idx.len().to_u32()
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    for n in [0x314d5742u32, all.len().to_u32(), nv, ni] { out.push_u32_le(n) }
+    out.push_bytes(head.view_of())
+    out.push_bytes(verts.view_of())
+    out.push_bytes(idx.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn signed(q: f32) -> u8 {
+    let n = (std.f32.clamp(q, -1.0, 1.0) * 127.0 + (if q < 0.0 { -0.5 } else { 0.5 })).to_i32()
+    (n & 255i32).to_u8()
+}

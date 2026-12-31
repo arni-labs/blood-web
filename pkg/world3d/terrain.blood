@@ -30,8 +30,6 @@ pub struct Slot {
     /// Lowest and highest shore values, to tell sea tiles from land tiles.
     pub has_sea: bool
     pub has_land: bool
-    /// Set once the tile's trees have been planted.
-    pub planted: bool
 }
 
 @derive(web.Wire)
@@ -65,6 +63,8 @@ pub struct Eye {
     pub x: f64
     pub y: f64
     pub h: f32
+    /// Height over the ground right here.
+    pub above: f32
     pub yaw: f32
     pub pitch: f32
     pub fov: f32
@@ -85,7 +85,7 @@ pub struct Weather {
 pub fn Weather.morning() -> Weather {
     Weather {
         sun: game3d.vec3(0.46f32, 0.66f32, 0.59f32).norm(), sun_col: game3d.vec3(2.55f32, 2.28f32, 1.86f32),
-        sky_col: game3d.vec3(0.50f32, 0.66f32, 0.92f32), haze: game3d.vec3(0.50f32, 0.70f32, 0.98f32),
+        sky_col: game3d.vec3(0.64f32, 0.78f32, 1.02f32), haze: game3d.vec3(0.50f32, 0.70f32, 0.98f32),
         haze_per_m: 0.000034f32, cloud_shade: 0.8f32,
     }
 }
@@ -279,7 +279,7 @@ priv fn Terrain.seat_tile(mut t: Terrain, grid: Grid, key: u64, move tile: Tile,
     g.texture_mips(base + 1u32)
     g.create_texture_rgba(base + 2u32, n, n, lay, true, false)
     g.texture_mips(base + 2u32)
-    t.slots.push(Slot { key: key, seat: seat, tile: move tile, hi: hi, has_sea: sea, has_land: land, planted: false })
+    t.slots.push(Slot { key: key, seat: seat, tile: move tile, hi: hi, has_sea: sea, has_land: land })
 }
 
 /// What the shaders read: heights with water depth, and slopes with road and shore distance.

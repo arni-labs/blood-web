@@ -50,7 +50,7 @@ pub struct Travel {
 pub fn Travel.new() -> Travel {
     let (x, y) = ISLAND.from_degrees(19.63905, -155.99560)
     Travel {
-        eye: world3d.Eye { x: x, y: y, h: 60.0f32, yaw: 1.35f32, pitch: -0.12f32, fov: 1.02f32, aspect: 1.6f32 },
+        eye: world3d.Eye { x: x, y: y, h: 60.0f32, above: 50.0f32, yaw: 1.35f32, pitch: -0.12f32, fov: 1.02f32, aspect: 1.6f32 },
         flying: true, keys: 0u32, pad_x: 0.0f32, pad_y: 0.0f32, speed: game3d.Vec3.zero(), trip: Trip {}, stride: 0.0f32,
     }
 }

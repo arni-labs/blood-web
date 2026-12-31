@@ -1,0 +1,199 @@
+/// What grows and lies where: reads the ground under each cell and plants it the way the real place
+/// is planted. The same place always gets the same trees.
+namespace kona3d
+
+pub const TREES: u64 = 0u64
+pub const STONES: u64 = 1u64
+pub const TUFTS: u64 = 2u64
+
+pub fn new_layers() -> Vec<world3d.Layer> {
+    let l: Vec<world3d.Layer> = Vec.new()
+    l.push(world3d.Layer.new(64.0, 1000.0f32, 7.0f32, 27.0f32, true))
+    l.push(world3d.Layer.new(32.0, 250.0f32, 14.0f32, 60.0f32, true))
+    l.push(world3d.Layer.new(16.0, 56.0f32, 26.0f32, 60.0f32, false))
+    l
+}
+
+/// Model numbers by use, looked up once the models are here.
+@derive(web.Wire, std.Default)
+pub struct Seeds { pub ids: Vec<u32> = [] }
+const NAMES: [str; 24] = [
+    "palm", "palm_young", "monkeypod", "mango", "grove", "ohia", "kiawe", "poinciana", "treefern", "fern", "banana", "hala",
+    "ti", "lily", "bunchgrass", "grass", "coffee", "naupaka", "hibiscus", "boulder_a", "boulder_b", "boulder_c", "boulder_d", "boulders",
+]
+const PALM: u64 = 0u64
+const PALM_YOUNG: u64 = 1u64
+const MONKEYPOD: u64 = 2u64
+const MANGO: u64 = 3u64
+const GROVE: u64 = 4u64
+const OHIA: u64 = 5u64
+const KIAWE: u64 = 6u64
+const POINCIANA: u64 = 7u64
+const TREEFERN: u64 = 8u64
+const FERN: u64 = 9u64
+const BANANA: u64 = 10u64
+const HALA: u64 = 11u64
+const TI: u64 = 12u64
+const LILY: u64 = 13u64
+const BUNCHGRASS: u64 = 14u64
+const GRASS: u64 = 15u64
+const COFFEE: u64 = 16u64
+const NAUPAKA: u64 = 17u64
+const HIBISCUS: u64 = 18u64
+const BOULDER: u64 = 19u64
+
+pub fn Seeds.of(p: world3d.Props) -> Seeds {
+    let ids: Vec<u32> = Vec.new()
+    for n in NAMES { ids.push(p.model(n)) }
+    Seeds { ids: move ids }
+}
+
+priv struct Dice { at: u32 }
+priv fn Dice.of(i: i32, j: i32, n: u32) -> Dice {
+    let a = (i.to_i64() * 73856093i64 + j.to_i64() * 19349663i64 + n.to_i64() * 83492791i64) & 0x7fffffffi64
+    let d = Dice { at: a.to_u32() }
+    let _ = d.roll()
+    d
+}
+priv fn Dice.roll(mut d: Dice) -> f32 {
+    d.at = d.at.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+    let k = d.at ^ (d.at >> 15u32)
+    (k.wrapping_mul(2246822519u32) >> 8u32).to_f32() / 16777216.0f32
+}
+priv fn Dice.span(mut d: Dice, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * d.roll() }
+
+/// The ground at one spot.
+@derive(Copy)
+priv struct Soil { h: f32, bare: f32, sand: f32, wood: f32, lush: f32, road: f32, shore: f32, west: bool }
+
+pub fn plant_cell(s: Seeds, land: world3d.Terrain, n: u64, i: i32, j: i32, size: f64) -> world3d.Cell {
+    let x0 = i.to_f64() * size
+    let y0 = j.to_f64() * size
+    let c = world3d.Cell { i: i, j: j, grain: 0u32, top: 0.0f32, low: 0.0f32, stands: Vec.new() }
+    let .Some(f) = land.finest(ISLAND, x0 + size * 0.5, y0 + size * 0.5) else { return c }
+    let slot: view world3d.Slot = land.slots[f.0]
+    let k = world3d.key_from(slot.key)
+    c.grain = k.level
+    let (tx, ty) = ISLAND.corner(k)
+    let side = ISLAND.side(k.level)
+    let gap = ISLAND.spacing(k.level).to_f32()
+    // Coffee grows on the Kona slope, between Kaloko and Hōnaunau.
+    let west = x0 < 27500.0 && y0 > 66000.0 && y0 < 103000.0
+    let step: f32 = if n == TREES { 9.15f32 } else if n == STONES { 3.2f32 } else { 1.34f32 }
+    let across = (size.to_f32() / step).to_u32()
+    let dice = Dice.of(i, j, n.to_u32())
+    let top = -1000.0f32
+    let low = 9000.0f32
+    for row in 0..across {
+        for col in 0..across {
+            let px = (col.to_f32() + 0.5f32 + dice.span(-0.42f32, 0.42f32)) * step
+            let py = (row.to_f32() + 0.5f32 + dice.span(-0.42f32, 0.42f32)) * step
+            let u = ((x0 + px.to_f64() - tx) / side).to_f32()
+            let v = ((y0 + py.to_f64() - ty) / side).to_f32()
+            let tile: view world3d.Tile = slot.tile
+            let shore = tile.shore_at(u, v) * gap
+            // Most of the sea needs no closer look.
+            if shore < -7.0f32 { continue }
+            let soil = Soil {
+                h: tile.height_at(u, v), bare: tile.ground_at(0u64, u, v), sand: tile.ground_at(1u64, u, v), wood: tile.ground_at(2u64, u, v),
+                lush: tile.ground_at(3u64, u, v), road: tile.road_at(u, v) * gap, shore: shore, west: west,
+            }
+            let pick = if n == TREES { tree_at(soil, mut dice) } else if n == STONES { stone_at(soil, mut dice, row) } else { tuft_at(soil, mut dice) }
+            let .Some(p) = pick else { continue }
+            let hue = dice.roll()
+            c.stands.push(world3d.Stand {
+                model: s.ids[p.0], x: px, y: py, h: soil.h - 0.06f32, yaw: dice.span(0.0f32, 6.283f32),
+                wide: p.1 * dice.span(0.92f32, 1.08f32), tall: p.1 * dice.span(0.88f32, 1.14f32), deep: p.1 * dice.span(0.92f32, 1.08f32),
+                tint: leaf_tint(hue, soil.lush), trim: 0x808080u32,
+            })
+            top = std.f32.max(top, soil.h)
+            low = std.f32.min(low, soil.h)
+        }
+    }
+    if !c.stands.is_empty() { c.top = top + (if n == TREES { 11.0f32 } else { 1.5f32 }); c.low = low }
+    c
+}
+
+/// Greens drift from yellow to blue from plant to plant, and dry places pale.
+priv fn leaf_tint(hue: f32, lush: f32) -> u32 {
+    let dry = std.f32.clamp(0.45f32 - lush, 0.0f32, 0.45f32)
+    let r = (118.0f32 + hue * 20.0f32 + dry * 40.0f32).to_u32()
+    let g = (121.0f32 + hue * 12.0f32).to_u32()
+    let b = (132.0f32 - hue * 14.0f32).to_u32()
+    (r << 16u32) | (g << 8u32) | b
+}
+
+priv fn tree_at(s: Soil, mut d: Dice) -> Option<(u64, f32)> {
+    let r = d.roll()
+    let q = d.roll()
+    if s.road < 2.6f32 || s.shore < 4.5f32 || s.h < 0.7f32 { return .None }
+    let seaside = s.shore < 90.0f32 && s.h < 14.0f32
+    // Palms line beaches even where the map shows no wood.
+    let wood = std.f32.smoothstep(0.26f32, 0.62f32, s.wood)
+    let grove = if s.sand > 0.2f32 && s.shore > 9.0f32 { 0.22f32 } else if seaside && s.bare < 0.5f32 { 0.10f32 } else { 0.012f32 * (1.0f32 - s.bare) }
+    if r > std.f32.max(wood * 0.93f32, grove) { return .None }
+    if seaside {
+        if q < 0.50f32 { return .Some((PALM, d.span(0.80f32, 1.25f32))) }
+        if q < 0.66f32 { return .Some((PALM_YOUNG, d.span(0.8f32, 1.2f32))) }
+        if q < 0.76f32 { return .Some((HALA, d.span(0.9f32, 1.3f32))) }
+        if q < 0.84f32 { return .Some((MONKEYPOD, d.span(0.62f32, 0.85f32))) }
+        return .Some((if s.lush < 0.35f32 { KIAWE } else { GROVE }, d.span(0.7f32, 1.0f32)))
+    }
+    if s.h < 650.0f32 && s.lush < 0.30f32 { return .Some((if q < 0.9f32 { KIAWE } else { GROVE }, d.span(0.65f32, 1.05f32))) }
+    if s.h < 650.0f32 {
+        if q < 0.44f32 { return .Some((GROVE, d.span(0.85f32, 1.3f32))) }
+        if q < 0.68f32 { return .Some((MANGO, d.span(0.8f32, 1.2f32))) }
+        if q < 0.79f32 { return .Some((MONKEYPOD, d.span(0.7f32, 1.05f32))) }
+        if q < 0.89f32 { return .Some((PALM, d.span(0.85f32, 1.2f32))) }
+        if q < 0.95f32 { return .Some((BANANA, d.span(0.9f32, 1.25f32))) }
+        return .Some((if s.h < 260.0f32 { POINCIANA } else { TREEFERN }, d.span(0.75f32, 1.05f32)))
+    }
+    if s.h < 1900.0f32 {
+        if q < 0.56f32 { return .Some((OHIA, d.span(0.95f32, 1.5f32))) }
+        if q < 0.80f32 { return .Some((TREEFERN, d.span(0.9f32, 1.5f32))) }
+        return .Some((GROVE, d.span(0.9f32, 1.25f32)))
+    }
+    .Some((if q < 0.6f32 { OHIA } else { KIAWE }, d.span(0.5f32, 0.85f32)))
+}
+
+priv fn stone_at(s: Soil, mut d: Dice, row: u32) -> Option<(u64, f32)> {
+    let r = d.roll()
+    let q = d.roll()
+    let some_stone = BOULDER + (q * 3.99f32).to_u64()
+    if s.road < 1.0f32 { return .None }
+    // Wave-worn basalt along every rocky shore.
+    if s.shore < 7.5f32 {
+        if s.sand > 0.35f32 || s.h > 7.0f32 { return .None }
+        let p: f32 = if s.shore < -4.0f32 { 0.25f32 } else if s.shore < 4.5f32 { 0.86f32 } else { 0.45f32 }
+        if r > p { return .None }
+        return .Some((some_stone, d.span(0.85f32, 1.75f32)))
+    }
+    if s.shore < 30.0f32 && s.h < 9.0f32 && s.bare < 0.6f32 && r < 0.16f32 { return .Some((NAUPAKA, d.span(0.8f32, 1.35f32))) }
+    if s.sand > 0.3f32 { return .None }
+    if s.bare > 0.55f32 {
+        if r < 0.020f32 { return .Some((some_stone, d.span(0.4f32, 1.5f32))) }
+        return if r < 0.034f32 && s.h < 2400.0f32 { .Some((BUNCHGRASS, d.span(0.7f32, 1.1f32))) } else { .None }
+    }
+    if s.west && s.h > 210.0f32 && s.h < 760.0f32 && s.wood < 0.45f32 && s.lush > 0.42f32 {
+        // Coffee stands in rows with room to walk between.
+        return if row % 2u32 == 0u32 && r < 0.86f32 { .Some((COFFEE, d.span(0.8f32, 1.15f32))) } else { .None }
+    }
+    if s.lush < 0.34f32 { return if r < 0.30f32 { .Some((BUNCHGRASS, d.span(0.8f32, 1.4f32))) } else if r < 0.315f32 { .Some((some_stone, d.span(0.4f32, 1.0f32))) } else { .None } }
+    if s.h > 600.0f32 { return if s.wood > 0.4f32 && r < 0.22f32 { .Some((FERN, d.span(0.9f32, 1.6f32))) } else { .None } }
+    // Gardens gather along roads and under trees.
+    let p = if s.road < 7.0f32 { 0.17f32 } else if s.wood > 0.4f32 { 0.12f32 } else { 0.035f32 }
+    if r > p { return .None }
+    if q < 0.34f32 { return .Some((LILY, d.span(0.9f32, 1.6f32))) }
+    if q < 0.52f32 { return .Some((HIBISCUS, d.span(0.7f32, 1.1f32))) }
+    if q < 0.70f32 { return .Some((TI, d.span(0.9f32, 1.4f32))) }
+    if q < 0.86f32 { return .Some((FERN, d.span(0.9f32, 1.4f32))) }
+    .Some((some_stone, d.span(0.35f32, 0.7f32)))
+}
+
+priv fn tuft_at(s: Soil, mut d: Dice) -> Option<(u64, f32)> {
+    let r = d.roll()
+    if s.road < 0.35f32 || s.shore < 5.0f32 || s.sand > 0.35f32 { return .None }
+    if s.bare > 0.5f32 { return if r < 0.012f32 && s.h < 2200.0f32 { .Some((FERN, d.span(0.35f32, 0.6f32))) } else { .None } }
+    if s.lush < 0.30f32 { return if r < 0.34f32 { .Some((BUNCHGRASS, d.span(0.35f32, 0.75f32))) } else { .None } }
+    if r < 0.42f32 { .Some((GRASS, d.span(0.7f32, 1.5f32))) } else { .None }
+}

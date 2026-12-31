@@ -1,0 +1,94 @@
+namespace kona_shelf
+
+
+@derive(web.Wire)
+pub struct State { pub props: world3d.Props, pub note: str = "", pub set: bool = false, pub booted: bool = false, pub t: f32 = 0.0f32 }
+pub enum Msg { Boot, Got(Result<web.Reply, web.FetchErr>), Where(Option<str>) }
+
+@derive(Eq, Show, web.Wire, std.Default)
+pub struct Props {}
+
+pub fn init(move _p: Props) -> State {
+    let l: Vec<world3d.Layer> = Vec.new()
+    l.push(world3d.Layer.new(400.0, 900.0f32, 60.0f32, 200.0f32, true))
+    State { props: world3d.Props.new(move l) }
+}
+
+pub fn on(mut s: State, move m: Msg, mut c: web.Cmds<Msg>) {
+    match move m {
+        .Boot => {
+            s.booted = true
+            c.fetch("models", "/automatons/lost_in_kona/assets/models.bin")
+            web.browser.ask_kept(mut c, "where", "kona_where_v1")
+        },
+        .Got(res) => { if move res is .Ok(r) && r.status == 200u16 { s.props.receive(move r.body) } },
+        .Where(o) => { if o is .Some(n) { s.note = n.clone() } },
+    }
+    c.skip_draw()
+}
+
+/// The kept note is "first|count|detail|distance|height|yaw" in whole numbers.
+priv fn num(note: str, n: u64, other: i64) -> i64 {
+    let parts = note.split("|")
+    if n >= parts.len() { return other }
+    std.text.parse_i64(parts[n]) catch { _ => return other }
+}
+
+pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
+    if !s.booted { c.send(.Boot) }
+    s.t += fi.dt
+    let g = web.GpuBuf.new()
+    let detail = num(s.note, 2u64, 0i64)
+    let far = num(s.note, 3u64, 16i64).to_f32()
+    if !s.set {
+        s.set = true
+        let t = world3d.Terrain.new(1u64)
+        t.upload_basics(mut g)
+    }
+    if !s.props.loaded && !s.props.models.is_empty() {
+        s.props.upload(mut g)
+        let first = num(s.note, 0u64, 0i64).to_u64()
+        let count = num(s.note, 1u64, 5i64).to_u64()
+        let stands: Vec<world3d.Stand> = Vec.new()
+        let all = 0.0f32
+        for i in first..std.num.min(first + count, s.props.models.len()) { all += s.props.models[i].radius * 1.7f32 }
+        let x = 200.0f32 - all * 0.5f32
+        for i in first..std.num.min(first + count, s.props.models.len()) {
+            let r = s.props.models[i].radius * 0.85f32
+            stands.push(world3d.Stand { model: i.to_u32(), x: x + r, y: 200.0f32, h: 0.0f32, yaw: num(s.note, 5u64, 0i64).to_f32() * 0.0174f32, wide: 1.0f32, tall: 1.0f32, deep: 1.0f32, tint: 0x808080u32, trim: 0x808080u32 })
+            x += r * 2.0f32
+        }
+        stands.push(world3d.Stand { model: s.props.model("boulder_c"), x: 200.0f32, y: 200.0f32, h: -0.32f32, yaw: 0.0f32, wide: 90.0f32, tall: 0.4f32, deep: 90.0f32, tint: 0x808080u32, trim: 0x808080u32 })
+        s.props.put_cell(0u64, world3d.Cell { i: 0i32, j: 0i32, grain: 0u32, top: 12.0f32, low: 0.0f32, stands: move stands })
+        if detail == 1i64 { s.props.layers[0u64].swap = 0.0f32 }
+        if detail == 2i64 { s.props.layers[0u64].swap = 0.0f32; s.props.layers[0u64].drop = 0.0f32 }
+    }
+    let high = num(s.note, 4u64, 4i64).to_f32()
+    let eye = world3d.Eye { x: 200.0, y: 200.0 - far.to_f64(), h: high, above: high, yaw: 0.0f32, pitch: -std.f32.atan2(high * 0.55f32, far), fov: 0.62f32, aspect: fi.width / std.f32.max(fi.height, 1.0f32) }
+    let shot = world3d.Shot.new(eye, world3d.Weather.morning(), s.t)
+    s.props.arrange(mut g, shot, 60.0f32)
+    s.props.cast(mut g, mut shot, 40.0f32)
+    g.bind_fbo(0u32)
+    g.resize(fi.width, fi.height, std.f32.clamp(fi.dpr, 1.0f32, 2.0f32))
+    g.set_depth(true, true, false)
+    g.clear_color(0.95f32, 0.90f32, 0.86f32, 1.0f32)
+    g.set_depth(true, true, true)
+    s.props.draw(mut g, shot, false)
+    c.gpu("#stage", g.to_vec())
+    c.skip_draw()
+    true
+}
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    let _ = s
+    v.on_fetch("models") { move r => .Got(move r) }
+    web.browser.on_kept(mut v, "where") { move o => .Where(move o) }
+    v.el("canvas", .{ id: "stage" }) { _ => }
+}
+
+pub fn app() -> web.Part<State, Msg, Props> { web.Part.from<State, Msg, Props>("kona_shelf", init, draw, on).on_frame(on_frame) }
+
+@export("bw_call")
+pub fn bw_call(op: u32, h: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
+    web.abi.serve({ mut b => b.add(app()) }, op, h, arg, input, mut out)
+}
