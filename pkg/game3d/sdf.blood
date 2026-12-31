@@ -412,7 +412,6 @@ pub fn SdfSculpt.bake_into(
 
                 let packed = MC_TRIS[mask]
                 let ntris = (packed >> 60u64) & 7u64
-                let cidx: [u64; 8] = [c0, c1, c2, c3, c4, c5, c6, c7]
                 let cval: [f32; 8] = [d0, d1, d2, d3, d4, d5, d6, d7]
                 let cx: [u64; 8] = [ix, ix + 1u64, ix, ix + 1u64, ix, ix + 1u64, ix, ix + 1u64]
                 let cy: [u64; 8] = [iy, iy, iy + 1u64, iy + 1u64, iy, iy, iy + 1u64, iy + 1u64]
