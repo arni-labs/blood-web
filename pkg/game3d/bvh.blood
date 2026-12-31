@@ -1,0 +1,137 @@
+/// Pure-Blood Spatial BVH (Bounding Volume Hierarchy) for fast O(log N) 3D raycasting,
+/// camera occlusion, click-picking, and broad-phase proximity queries.
+/// Inspired by MIT-licensed `kevintngo/izlune-town/src/bvh.blood` (adapted for `pkg/game3d`).
+namespace game3d
+
+@derive(Copy, Eq, Show, web.Wire)
+pub struct BvhNode {
+    pub bounds: Aabb
+    /// For internal nodes: left child index (`right = left + 1`); for leaf: start index into `items`.
+    pub first: u32 = 0u32
+    /// `0` means internal node; `> 0` means leaf with `count` AABB items.
+    pub count: u32 = 0u32
+}
+
+@derive(Copy, Eq, Show, web.Wire)
+pub struct RayHit {
+    pub hit: bool = false
+    pub dist: f32 = 0.0f32
+    pub item_index: u32 = 0u32
+}
+
+@derive(Eq, Show, web.Wire)
+pub struct Bvh {
+    pub nodes: Vec<BvhNode> = []
+    pub indices: Vec<u32> = []
+}
+
+priv fn union_aabb(a: Aabb, b: Aabb) -> Aabb {
+    Aabb {
+        min: vec3(minf(a.min.x, b.min.x), minf(a.min.y, b.min.y), minf(a.min.z, b.min.z)),
+        max: vec3(maxf(a.max.x, b.max.x), maxf(a.max.y, b.max.y), maxf(a.max.z, b.max.z)),
+        tag: 0u32,
+    }
+}
+
+priv fn bounds_of(boxes: [Aabb], order: [u32], start: u64, count: u64) -> Aabb {
+    let b = boxes[order[start].to_u64()]
+    for i in 1u64..count {
+        b = union_aabb(b, boxes[order[start + i].to_u64()])
+    }
+    b
+}
+
+/// Builds a median-split BVH over `boxes` (O(N log N) build, O(log N) raycast).
+pub fn Bvh.build(boxes: [Aabb]) -> Bvh {
+    let n = boxes.len()
+    let bvh = Bvh { nodes: [], indices: [] }
+    if n == 0u64 { return bvh }
+    for i in 0u64..n { bvh.indices.push(i.to_u32()) }
+    bvh.nodes.push(BvhNode { bounds: bounds_of(boxes, bvh.indices, 0u64, n), first: 0u32, count: n.to_u32() })
+    split_node(mut bvh, boxes, 0u64, 0u32)
+    bvh
+}
+
+priv fn split_node(mut bvh: Bvh, boxes: [Aabb], node_idx: u64, depth: u32) {
+    let node = bvh.nodes[node_idx]
+    if node.count <= 4u32 || depth >= 16u32 { return }
+    let ext = node.bounds.max.sub(node.bounds.min)
+    let axis = if ext.x >= ext.y && ext.x >= ext.z { 0u8 } else if ext.y >= ext.z { 1u8 } else { 2u8 }
+    let mid_coord = if axis == 0u8 { (node.bounds.min.x + node.bounds.max.x) * 0.5f32 }
+        else if axis == 1u8 { (node.bounds.min.y + node.bounds.max.y) * 0.5f32 }
+        else { (node.bounds.min.z + node.bounds.max.z) * 0.5f32 }
+
+    let start = node.first.to_u64()
+    let end = start + node.count.to_u64()
+    let i = start
+    let j = end
+    while i < j {
+        let b = boxes[bvh.indices[i].to_u64()]
+        let c = if axis == 0u8 { (b.min.x + b.max.x) * 0.5f32 }
+            else if axis == 1u8 { (b.min.y + b.max.y) * 0.5f32 }
+            else { (b.min.z + b.max.z) * 0.5f32 }
+        if c < mid_coord {
+            i += 1u64
+        } else {
+            j -= 1u64
+            let tmp = bvh.indices[i]
+            bvh.indices[i] = bvh.indices[j]
+            bvh.indices[j] = tmp
+        }
+    }
+    let left_count = i - start
+    if left_count == 0u64 || left_count == node.count.to_u64() { return }
+
+    let left_idx = bvh.nodes.len()
+    let right_count = node.count.to_u64() - left_count
+    bvh.nodes.push(BvhNode {
+        bounds: bounds_of(boxes, bvh.indices, start, left_count),
+        first: start.to_u32(),
+        count: left_count.to_u32(),
+    })
+    bvh.nodes.push(BvhNode {
+        bounds: bounds_of(boxes, bvh.indices, i, right_count),
+        first: i.to_u32(),
+        count: right_count.to_u32(),
+    })
+    bvh.nodes[node_idx].first = left_idx.to_u32()
+    bvh.nodes[node_idx].count = 0u32
+    split_node(mut bvh, boxes, left_idx, depth + 1u32)
+    split_node(mut bvh, boxes, left_idx + 1u64, depth + 1u32)
+}
+
+/// Iterative stack-based raycast returning the closest hit AABB within `max_t`.
+pub fn Bvh.raycast(bvh: Bvh, boxes: [Aabb], origin: Vec3, dir: Vec3, max_t: f32) -> RayHit {
+    if bvh.nodes.is_empty() { return RayHit { hit: false, dist: max_t, item_index: 0u32 } }
+    let stack: [u32; 64] = [0u32; 64]
+    let sp: u64 = 1u64
+    let best_t = max_t
+    let best_idx = 0u32
+    let found = false
+
+    while sp > 0u64 {
+        sp -= 1u64
+        let ni = stack[sp].to_u64()
+        let node = bvh.nodes[ni]
+        if ray_aabb(origin, dir, best_t, node.bounds) >= best_t && !point_inside_aabb(origin, node.bounds, 0.0f32) {
+            continue
+        }
+        if node.count > 0u32 {
+            let s = node.first.to_u64()
+            for k in 0u64..node.count.to_u64() {
+                let idx = bvh.indices[s + k]
+                let t = ray_aabb(origin, dir, best_t, boxes[idx.to_u64()])
+                if t < best_t {
+                    best_t = t
+                    best_idx = idx
+                    found = true
+                }
+            }
+        } else if sp + 2u64 <= 64u64 {
+            stack[sp] = node.first
+            stack[sp + 1u64] = node.first + 1u32
+            sp += 2u64
+        }
+    }
+    RayHit { hit: found, dist: best_t, item_index: best_idx }
+}

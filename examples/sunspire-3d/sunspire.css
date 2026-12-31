@@ -160,7 +160,7 @@ html, body {
 @media (hover: hover) and (pointer: fine) {
   .touch-pad { display: none; }
 }
-@media (max-width: 640px) {
+@media (max-width: 640px), (pointer: coarse) {
   .hint-pill { display: none; }
   .compass-pill { order: 3; }
 }

@@ -63,6 +63,7 @@ pub const GPU_OP_DRAW_ELEMENTS_INSTANCED: u8 = 37u8
 pub const GPU_OP_UNIFORM_MAT4V: u8 = 38u8
 pub const GPU_OP_CREATE_DEPTH_FBO: u8 = 39u8
 pub const GPU_OP_POLYGON_OFFSET: u8 = 40u8
+pub const GPU_OP_CREATE_SCENE_FBO: u8 = 41u8
 
 pub const GPU_CULL_NONE: u8 = 0u8
 pub const GPU_CULL_BACK: u8 = 1u8
@@ -489,5 +490,21 @@ pub fn GpuBuf.polygon_offset(mut b: GpuBuf, factor: f32, units: f32) {
     b.ops.push_byte(GPU_OP_POLYGON_OFFSET)
     b.push_f32(factor)
     b.push_f32(units)
+    b.count += 1u32
+}
+
+/// Ensures an offscreen HDR/LDR scene framebuffer with color texture `col_tex_id` and optional
+/// `DEPTH_COMPONENT24` depth texture `depth_tex_id` (`0` for color-only bloom/cloud passes).
+/// No-op when `(w, h, hdr)` already matches the existing framebuffer so resize calls are cheap.
+pub fn GpuBuf.create_scene_fbo(
+    mut b: GpuBuf, fbo_id: u32, col_tex_id: u32, depth_tex_id: u32, w: u32, h: u32, hdr: bool
+) {
+    b.ops.push_byte(GPU_OP_CREATE_SCENE_FBO)
+    b.push_var(fbo_id)
+    b.push_var(col_tex_id)
+    b.push_var(depth_tex_id)
+    b.push_var(w)
+    b.push_var(h)
+    b.ops.push_byte(if hdr { 1u8 } else { 0u8 })
     b.count += 1u32
 }

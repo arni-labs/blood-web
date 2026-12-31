@@ -10,6 +10,7 @@ pub const MAT_STONE: f32 = 2.0f32
 pub const MAT_WOOD: f32 = 3.0f32
 pub const MAT_CRYSTAL: f32 = 4.0f32
 pub const MAT_CLOTH: f32 = 5.0f32
+pub const MAT_VOLCANIC: f32 = 6.0f32
 
 /// Smooth deterministic hash in `[0, 1]` for organic variation (rocks, palms, foliage, clouds).
 pub fn hash2(x: f32, z: f32) -> f32 {
@@ -43,17 +44,25 @@ pub fn island_height(x: f32, z: f32) -> f32 {
 
     // Central terraced Sunspire summit hill (around x=0, z=-2).
     let d_summit = std.f32.sqrt(x * x + (z + 2.0f32) * (z + 2.0f32))
-    let summit = (1.0f32 - smoothstepf(4.2f32, 14.5f32, d_summit)) * 5.4f32
+    let summit = (1.0f32 - smoothstepf(4.2f32, 14.5f32, d_summit)) * 5.2f32
 
-    // West basalt ridge (x=-12, z=-7) & East lookout bluff (x=13, z=-5).
+    // Dramatic volcanic basalt twin-peak caldera on the north ridge (pierces up through the cloud deck!).
+    let d_caldera = std.f32.sqrt((x + 7.5f32) * (x + 7.5f32) + (z + 13.5f32) * (z + 13.5f32))
+    let caldera_cone = maxf(0.0f32, 1.0f32 - d_caldera / 11.0f32)
+    let caldera = caldera_cone * caldera_cone * 9.8f32
+    let d_spire2 = std.f32.sqrt((x - 9.5f32) * (x - 9.5f32) + (z + 14.5f32) * (z + 14.5f32))
+    let spire2_cone = maxf(0.0f32, 1.0f32 - d_spire2 / 8.5f32)
+    let spire2 = spire2_cone * spire2_cone * 6.8f32
+
+    // West basalt ridge (x=-12.5, z=-7.5) & East lookout bluff (x=13, z=-5.5).
     let d_west = std.f32.sqrt((x + 12.5f32) * (x + 12.5f32) + (z + 7.5f32) * (z + 7.5f32))
     let west = (1.0f32 - smoothstepf(2.4f32, 9.2f32, d_west)) * 3.8f32
     let d_east = std.f32.sqrt((x - 13.0f32) * (x - 13.0f32) + (z + 5.5f32) * (z + 5.5f32))
     let east = (1.0f32 - smoothstepf(2.6f32, 9.5f32, d_east)) * 3.2f32
 
-    // Flatten the southern spawn plaza gently near (0, 12) so the explorer lands on a wide sandy cove.
+    // Flatten the southern spawn plaza gently near (0, 12.5) so the explorer lands on a wide sandy cove.
     let d_cove = std.f32.sqrt(x * x + (z - 12.5f32) * (z - 12.5f32))
-    let h = base + undul + summit + west + east
+    let h = base + undul + summit + west + east + caldera + spire2
     let cove_blend = 1.0f32 - smoothstepf(2.8f32, 7.2f32, d_cove)
     lerpf(h, 1.15f32, cove_blend * 0.75f32)
 }
@@ -231,28 +240,33 @@ pub fn MeshBuilder.add_island_terrain(mut mb: MeshBuilder, grid_n: u32, half_siz
             let n = island_normal(x, z)
             let slope = 1.0f32 - clampf(n.y, 0.0f32, 1.0f32)
 
-            // Biome palette: warm golden coral sand -> lush sunlit tropical meadow -> rich forest -> volcanic basalt -> sunlit summit stone.
-            let wet = vec3(0.76f32, 0.66f32, 0.44f32)
-            let sand = vec3(0.96f32, 0.86f32, 0.58f32)
-            let meadow = vec3(0.28f32, 0.68f32, 0.26f32)
-            let upland = vec3(0.19f32, 0.54f32, 0.24f32)
-            let rock = vec3(0.42f32, 0.40f32, 0.42f32)
-            let summit_stone = vec3(0.80f32, 0.74f32, 0.60f32)
+            // Photorealistic volcanic-island biome palette: wet coral sand -> warm golden beach -> lush rainforest moss -> dark volcanic basalt.
+            let wet = vec3(0.54f32, 0.47f32, 0.34f32)
+            let sand = vec3(0.84f32, 0.75f32, 0.56f32)
+            let meadow = vec3(0.18f32, 0.42f32, 0.16f32)
+            let upland = vec3(0.13f32, 0.31f32, 0.14f32)
+            let rock = vec3(0.22f32, 0.21f32, 0.22f32)
+            let summit_stone = vec3(0.56f32, 0.52f32, 0.45f32)
 
-            let t_sand = smoothstepf(-0.35f32, 0.45f32, y)
+            let d_caldera = std.f32.sqrt((x + 7.5f32) * (x + 7.5f32) + (z + 13.5f32) * (z + 13.5f32))
+            let d_spire2 = std.f32.sqrt((x - 9.5f32) * (x - 9.5f32) + (z + 14.5f32) * (z + 14.5f32))
+            let is_volcanic = (d_caldera < 11.5f32 || d_spire2 < 9.0f32) && y > 1.8f32
+
+            let t_sand = smoothstepf(-0.35f32, 0.48f32, y)
             let t_grass = smoothstepf(0.85f32, 2.05f32, y)
-            let t_up = smoothstepf(3.2f32, 6.2f32, y)
-            let t_rock = smoothstepf(0.20f32, 0.48f32, slope)
-            let t_summit = smoothstepf(5.8f32, 6.9f32, y) * (1.0f32 - t_rock)
+            let t_up = smoothstepf(3.0f32, 6.2f32, y)
+            let t_rock = smoothstepf(0.16f32, 0.42f32, slope)
+            let t_summit = smoothstepf(5.5f32, 6.8f32, y) * (1.0f32 - t_rock)
 
             let col = wet.lerp(sand, t_sand)
                 .lerp(meadow, t_grass)
-                .lerp(upland, t_up * 0.65f32)
-                .lerp(rock, t_rock)
-                .lerp(summit_stone, t_summit * 0.75f32)
+                .lerp(upland, t_up * 0.75f32)
+                .lerp(rock, if is_volcanic { maxf(t_rock, 0.85f32) } else { t_rock })
+                .lerp(summit_stone, if is_volcanic { 0.0f32 } else { t_summit * 0.70f32 })
 
-            let ao = clampf(0.78f32 + n.y * 0.22f32 - t_rock * 0.10f32, 0.62f32, 1.0f32)
-            let _ = mb.push_v(vec3(x, y, z), n, col.x, col.y, col.z, ao, 0u32, MAT_TERRAIN, 0.0f32)
+            let mat = if is_volcanic { MAT_VOLCANIC } else { MAT_TERRAIN }
+            let ao = clampf(0.74f32 + n.y * 0.26f32 - t_rock * 0.12f32, 0.54f32, 1.0f32)
+            let _ = mb.push_v(vec3(x, y, z), n, col.x, col.y, col.z, ao, 0u32, mat, 0.0f32)
         }
     }
     for iz in 0u32..grid_n {
@@ -281,7 +295,8 @@ pub fn MeshBuilder.add_palm_tree(mut mb: MeshBuilder, x: f32, y: f32, z: f32, h:
         let next_r = lerpf(0.26f32, 0.11f32, t)
         let w0 = (i - 1u32).to_f32() / segs.to_f32() * 0.22f32
         let w1 = t * 0.28f32
-        mb.add_tube(prev, next, prev_r, next_r, 6u32, bark_lo.lerp(bark_hi, t * 0.6f32), bark_lo.lerp(bark_hi, t), i == segs, 0u32, MAT_WOOD, w0, w1)
+        let start_p = if i > 1u32 { prev.sub(next.sub(prev).norm().scale(0.06f32)) } else { prev }
+        mb.add_tube(start_p, next, prev_r * 1.02f32, next_r, 6u32, bark_lo.lerp(bark_hi, t * 0.6f32), bark_lo.lerp(bark_hi, t), i == segs, 0u32, MAT_WOOD, w0, w1)
         prev = next
         prev_r = next_r
     }
@@ -585,5 +600,27 @@ pub fn build_glider_mesh() -> MeshData {
         mb.quad_ex(p0, p1, p2, p3, 0.98f32, 0.56f32, 0.22f32, 1.0f32, 0u32, MAT_CLOTH, 0.35f32)
         mb.quad_ex(p3, p2, p1, p0, 0.98f32, 0.84f32, 0.46f32, 0.95f32, 0u32, MAT_CLOTH, 0.35f32)
     }
+    mb.finish(false)
+}
+
+/// Jagged 3D HDR lightning bolt fork rendered additively during Kona Lightning Storms.
+pub fn build_lightning_bolt_mesh() -> MeshData {
+    let mb = MeshBuilder.new()
+    let col = vec3(0.82f32, 0.93f32, 1.0f32)
+    let pts: [Vec3; 7] = [
+        vec3(0.0f32, 26.0f32, 0.0f32),
+        vec3(1.4f32, 21.0f32, 0.6f32),
+        vec3(-0.9f32, 16.5f32, -0.4f32),
+        vec3(1.1f32, 11.8f32, 0.5f32),
+        vec3(-0.6f32, 7.2f32, -0.3f32),
+        vec3(0.5f32, 3.4f32, 0.2f32),
+        vec3(0.0f32, 0.0f32, 0.0f32),
+    ]
+    for i in 0u64..6u64 {
+        mb.add_tube(pts[i], pts[i + 1u64], 0.16f32, 0.11f32, 5u32, col, col, true, 0u32, MAT_CRYSTAL, 0.0f32, 0.0f32)
+    }
+    // Side fork branch
+    mb.add_tube(pts[2], vec3(-3.8f32, 11.5f32, 1.2f32), 0.10f32, 0.04f32, 5u32, col, col, true, 0u32, MAT_CRYSTAL, 0.0f32, 0.0f32)
+    mb.add_tube(pts[3], vec3(3.6f32, 6.8f32, -1.1f32), 0.09f32, 0.04f32, 5u32, col, col, true, 0u32, MAT_CRYSTAL, 0.0f32, 0.0f32)
     mb.finish(false)
 }

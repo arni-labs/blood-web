@@ -42,6 +42,7 @@ const OP_DRAW_ELEMENTS_INSTANCED = 37;
 const OP_UNIFORM_MAT4V = 38;
 const OP_CREATE_DEPTH_FBO = 39;
 const OP_POLYGON_OFFSET = 40;
+const OP_CREATE_SCENE_FBO = 41;
 
 const BLEND_NONE = 0;
 const BLEND_ALPHA = 1;
@@ -533,6 +534,51 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       const factor = f(), units = f();
       if (factor === 0 && units === 0) { gl.disable(gl.POLYGON_OFFSET_FILL); }
       else { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(factor, units); }
+    } else if (op === OP_CREATE_SCENE_FBO) {
+      const fboId = u(), colTexId = u(), depthTexId = u(), w = Math.max(1, u()), h = Math.max(1, u()), wantHdr = bytes[p++] === 1;
+      const existing = st.fbos.get(fboId);
+      if (existing && existing.w === w && existing.h === h && existing.hdr === wantHdr && existing.depthTexId === depthTexId) {
+        count++;
+        continue;
+      }
+      if (existing) gl.deleteFramebuffer(existing.fbo);
+      const oldCol = st.textures.get(colTexId);
+      if (oldCol) gl.deleteTexture(oldCol.tex);
+      if (depthTexId) {
+        const oldDep = st.textures.get(depthTexId);
+        if (oldDep) gl.deleteTexture(oldDep.tex);
+      }
+      const canHdr = wantHdr && !!(gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float"));
+      if (canHdr) gl.getExtension("OES_texture_float_linear");
+      const ctex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, ctex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, canHdr ? gl.RGBA16F : gl.RGBA, w, h, 0, gl.RGBA, canHdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      st.textures.set(colTexId, { tex: ctex, w, h });
+      let dtex = null;
+      if (depthTexId) {
+        dtex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, dtex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        st.textures.set(depthTexId, { tex: dtex, w, h });
+      }
+      const fbo = gl.createFramebuffer();
+      const prev = st.currentFbo ? (st.fbos.get(st.currentFbo)?.fbo ?? null) : null;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, ctex, 0);
+      if (dtex) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, dtex, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        console.error("blood-gpu: scene framebuffer " + fboId + " incomplete");
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, prev);
+      st.fbos.set(fboId, { fbo, texId: colTexId, depthTexId, w, h, hdr: wantHdr });
     } else {
       throw new Error("blood-gpu: unknown BWGL op " + op);
     }

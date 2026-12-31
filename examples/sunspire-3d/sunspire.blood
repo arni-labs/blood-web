@@ -12,6 +12,9 @@ pub struct Props {
 pub struct State {
     pub world: game3d.World
     pub loc: game3d.LocomotionState
+    pub atmo: game3d.Atmosphere
+    pub feel: game3d.FeelState
+    pub target_weather: u32 = 0u32
     pub counts: game3d.IslandMeshCounts
     pub gpu_ready: bool = false
     pub audio_ready: bool = false
@@ -57,8 +60,24 @@ pub enum Msg {
     DragStart(f32, f32)
     DragMove(f32, f32)
     DragEnd
+    CycleWeather
+    SetWeather(u32)
     ToggleMute
     Reset
+}
+
+priv fn weather_name(w: u32) -> str {
+    if w == game3d.WEATHER_GOLDEN { "Golden Hour" }
+    else if w == game3d.WEATHER_KONA_STORM { "Kona Storm" }
+    else if w == game3d.WEATHER_VOLCANIC { "Volcanic Surge" }
+    else { "Trade Winds" }
+}
+
+priv fn weather_icon(w: u32) -> str {
+    if w == game3d.WEATHER_GOLDEN { "🌅" }
+    else if w == game3d.WEATHER_KONA_STORM { "⛈️" }
+    else if w == game3d.WEATHER_VOLCANIC { "🌋" }
+    else { "☀️" }
 }
 
 priv fn beacon_name(idx: u64) -> str {
@@ -203,12 +222,6 @@ priv fn build_atoll_mesh() -> game3d.MeshData {
         let (fx, fz) = blooms[i]
         mb.add_flower_cluster(fx, game3d.island_height(fx, fz), fz, i.to_f32() * 1.7f32)
     }
-
-    // 9. Soft stylized 3D clouds hovering gracefully over the distant horizon (clear of top title wordmark).
-    mb.add_cloud_puff(-54.0f32, 14.5f32, -44.0f32, 4.4f32)
-    mb.add_cloud_puff(46.0f32, 15.5f32, -42.0f32, 4.6f32)
-    mb.add_cloud_puff(48.0f32, 15.0f32, 14.0f32, 4.0f32)
-    mb.add_cloud_puff(-48.0f32, 15.5f32, 18.0f32, 4.2f32)
     mb.finish(false)
 }
 
@@ -216,6 +229,8 @@ pub fn init(move p: Props) -> State {
     State {
         world: make_atoll_world(p.seed, true),
         loc: game3d.LocomotionState {},
+        atmo: game3d.Atmosphere.for_preset(game3d.WEATHER_TRADES),
+        feel: game3d.FeelState {},
         counts: game3d.IslandMeshCounts {},
     }
 }
@@ -337,12 +352,29 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             c.skip_draw()
         },
         .DragEnd => { s.dragging = false; c.skip_draw() },
+        .CycleWeather => {
+            ensure_audio(mut s, mut c)
+            s.target_weather = (s.target_weather + 1u32) % 4u32
+            if s.target_weather == game3d.WEATHER_KONA_STORM { s.atmo.flash_timer = 0.22f32 }
+            s.toast_text = weather_name(s.target_weather)
+            s.toast_age = 0.0f32
+        },
+        .SetWeather(w) => {
+            ensure_audio(mut s, mut c)
+            s.target_weather = w % 4u32
+            if s.target_weather == game3d.WEATHER_KONA_STORM { s.atmo.flash_timer = 0.22f32 }
+            s.toast_text = weather_name(s.target_weather)
+            s.toast_age = 0.0f32
+        },
         .ToggleMute => { s.muted = !s.muted },
         .Reset => {
             let keep_audio = s.audio_ready
             let keep_muted = s.muted
+            let keep_weather = s.target_weather
             s.world = make_atoll_world(s.world.seed, false)
             s.loc = game3d.LocomotionState {}
+            s.feel = game3d.FeelState {}
+            s.target_weather = keep_weather
             s.audio_ready = keep_audio
             s.muted = keep_muted
             s.run_time = 0.0f32
@@ -364,10 +396,11 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
         let world_m = build_atoll_mesh()
         let hero_m = game3d.build_sculpted_hero_mesh()
         let crystal_m = game3d.build_sun_crystal_mesh()
-        let ocean_m = game3d.build_ocean_mesh(56u32, 86.0f32)
+        let ocean_m = game3d.build_ocean_mesh(64u32, 185.0f32)
         let beam_m = game3d.build_beam_mesh()
         let bird_m = game3d.build_seabird_mesh()
         let glider_m = game3d.build_glider_mesh()
+        let bolt_m = game3d.build_lightning_bolt_mesh()
         s.counts = game3d.IslandMeshCounts {
             world: world_m.index_count,
             hero: hero_m.index_count,
@@ -376,6 +409,7 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
             beam: beam_m.index_count,
             bird: bird_m.index_count,
             glider: glider_m.index_count,
+            lightning: bolt_m.index_count,
         }
         game3d.upload_mesh(mut g, game3d.MESH_WORLD, world_m)
         game3d.upload_mesh(mut g, game3d.MESH_HERO, hero_m)
@@ -384,13 +418,18 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
         game3d.upload_mesh(mut g, game3d.MESH_BEAM, beam_m)
         game3d.upload_mesh(mut g, game3d.MESH_BIRD, bird_m)
         game3d.upload_mesh(mut g, game3d.MESH_GLIDER, glider_m)
+        game3d.upload_mesh(mut g, game3d.MESH_LIGHTNING, bolt_m)
         s.gpu_ready = true
     }
 
-    let dt = game3d.clampf(fi.dt, 0.001f32, 0.05f32)
+    let raw_dt = game3d.clampf(fi.dt, 0.001f32, 0.05f32)
+    let struck = s.atmo.step(s.target_weather, raw_dt)
+    if struck { s.feel.add_trauma(0.45f32) }
+    let dt = s.feel.step(raw_dt, s.key_sprint || s.world.player.gliding)
+
     let mx = (if s.key_d { 1.0f32 } else { 0.0f32 }) - (if s.key_a { 1.0f32 } else { 0.0f32 })
     let mz = (if s.key_w { 1.0f32 } else { 0.0f32 }) - (if s.key_s { 1.0f32 } else { 0.0f32 })
-    let yaw_key = ((if s.key_ql { 1.0f32 } else { 0.0f32 }) - (if s.key_qr { 1.0f32 } else { 0.0f32 })) * 1.9f32 * dt
+    let yaw_key = ((if s.key_ql { 1.0f32 } else { 0.0f32 }) - (if s.key_qr { 1.0f32 } else { 0.0f32 })) * 1.9f32 * raw_dt
     let inp = game3d.InputState {
         move_x: mx, move_z: mz, jump: s.key_jump, sprint: s.key_sprint,
         yaw_delta: s.pending_yaw + yaw_key, pitch_delta: s.pending_pitch,
@@ -406,17 +445,20 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
         s.world.pickups[6].taken,
     ]
 
-    s.world.step(inp, dt)
-    s.loc.step(s.world.player, dt)
-    if !s.world.title_mode && !s.hud_finished { s.run_time += dt }
-    if s.toast_age < 4.5f32 { s.toast_age += dt }
+    if dt > 0.0f32 {
+        s.world.step(inp, dt)
+        s.loc.step(s.world.player, dt)
+    }
+    if !s.world.title_mode && !s.hud_finished { s.run_time += raw_dt }
+    if s.toast_age < 4.5f32 { s.toast_age += raw_dt }
 
-    // Trigger crisp SFX on jump, wind-glider open, and beacon awakening.
+    // Trigger crisp SFX & hit-stop/camera-shake feel on jump, wind-glider open, and beacon awakening.
     if s.world.player.jumps_made > prev_jumps { play_sfx(s, 1u32, 1.0f32, mut c) }
     if s.world.player.gliding && !s.prev_gliding { play_sfx(s, 3u32, 1.0f32, mut c) }
     s.prev_gliding = s.world.player.gliding
 
     if s.world.collected > prev_lit {
+        s.feel.trigger_hitstop(0.055f32, 0.52f32)
         for i in 0u64..7u64 {
             if s.world.pickups[i].taken && !prev_taken[i] {
                 s.toast_text = "${beacon_name(i)} awakened!"
@@ -436,7 +478,7 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     let vw = if fi.width > 1.0f32 { fi.width } else { 1280.0f32 }
     let vh = if fi.height > 1.0f32 { fi.height } else { 720.0f32 }
     let dpr = if fi.dpr > 0.5f32 { fi.dpr } else { 1.0f32 }
-    game3d.render_island_frame(mut g, s.world, s.loc, s.counts, vw, vh, dpr)
+    game3d.render_aaa_frame(mut g, s.world, s.loc, s.atmo, s.feel, s.counts, vw, vh, dpr)
     c.gpu("#stage", g.to_vec())
 
     // Update minimal DOM HUD only when game state visibly changes or every ~12 frames for compass distance.
@@ -486,6 +528,10 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
     bind_key(mut v, "sp", " ", 5u8)
     bind_key(mut v, "sh", "Shift", 6u8)
     bind_key(mut v, "q", "q", 7u8); bind_key(mut v, "e", "e", 8u8)
+    v.on_shortcut("w1", "1", .{ keyup: false, shift: false, prevent: false }) { move _ => .SetWeather(game3d.WEATHER_TRADES) }
+    v.on_shortcut("w2", "2", .{ keyup: false, shift: false, prevent: false }) { move _ => .SetWeather(game3d.WEATHER_GOLDEN) }
+    v.on_shortcut("w3", "3", .{ keyup: false, shift: false, prevent: false }) { move _ => .SetWeather(game3d.WEATHER_KONA_STORM) }
+    v.on_shortcut("w4", "4", .{ keyup: false, shift: false, prevent: false }) { move _ => .SetWeather(game3d.WEATHER_VOLCANIC) }
 
     v.el("div", .{ class: "atoll-shell" }) { v =>
         // Full-viewport 3D WebGL2 Canvas
@@ -546,6 +592,11 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                 }
 
                 v.el("div", .{ class: "hud-actions" }) { v =>
+                    let w_lbl = weather_name(s.target_weather)
+                    v.el("button", .{ class: "icon-btn", label: w_lbl }) { v =>
+                        v.on(web.CLICK) { _ => .Some(.CycleWeather) }
+                        v.text(weather_icon(s.target_weather))
+                    }
                     v.el("button", .{ class: "icon-btn", label: "Toggle Sound" }) { v =>
                         v.on(web.CLICK) { _ => .Some(.ToggleMute) }
                         v.text(if s.muted { "🔇" } else { "🔊" })

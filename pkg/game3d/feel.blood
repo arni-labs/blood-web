@@ -1,0 +1,147 @@
+/// Universal AAA Game-Feel, Dynamic Atmosphere, Weather & Composable Post-Style Primitives.
+/// Style-agnostic by design: defaults to AAA photorealistic PBR (`STYLE_FILMIC`), while letting any
+/// game smoothly drive dynamic weather (Trades, Golden Hour, Kona Lightning Storm, Volcanic Surge),
+/// hit-stop, camera trauma shake, FOV kicks, and optional composable post-processing styles.
+namespace game3d
+
+pub const WEATHER_TRADES: u32 = 0u32
+pub const WEATHER_GOLDEN: u32 = 1u32
+pub const WEATHER_KONA_STORM: u32 = 2u32
+pub const WEATHER_VOLCANIC: u32 = 3u32
+
+/// Composable post-process look (`STYLE_FILMIC` is the style-agnostic AAA default; NPR is strictly opt-in).
+pub const STYLE_FILMIC: u32 = 0u32
+pub const STYLE_VIBRANT: u32 = 1u32
+pub const STYLE_NOIR: u32 = 2u32
+pub const STYLE_INK: u32 = 3u32
+
+/// Real-time atmosphere & weather state interpolated smoothly every frame.
+@derive(Copy, Eq, Show, web.Wire)
+pub struct Atmosphere {
+    pub preset: u32 = 0u32
+    /// Sun elevation angle in radians (`0.18` golden sunset -> `0.95` bright midday).
+    pub sun_elev: f32 = 0.68f32
+    pub sun_azim: f32 = 0.58f32
+    pub haze: f32 = 1.25f32
+    pub dust: f32 = 1.20f32
+    pub overcast: f32 = 0.0f32
+    pub wind: f32 = 0.65f32
+    pub wetness: f32 = 0.0f32
+    /// Volumetric cloud deck density `[0..1]`.
+    pub clouds: f32 = 0.62f32
+    /// Emissive magma/lava vein intensity multiplier.
+    pub lava_glow: f32 = 1.25f32
+    /// Atmospheric distance fog density.
+    pub fog_thick: f32 = 0.014f32
+    /// Live storm lightning flash `[0..1]`.
+    pub flash: f32 = 0.0f32
+    pub flash_timer: f32 = 2.8f32
+    pub rain: f32 = 0.0f32
+    pub style: u32 = 0u32
+    pub bloom_strength: f32 = 0.42f32
+}
+
+pub fn Atmosphere.for_preset(preset: u32) -> Atmosphere {
+    if preset == WEATHER_GOLDEN {
+        Atmosphere {
+            preset, sun_elev: 0.19f32, sun_azim: 0.92f32, haze: 1.55f32, dust: 2.20f32,
+            overcast: 0.05f32, wind: 0.50f32, wetness: 0.0f32, clouds: 0.58f32,
+            lava_glow: 1.90f32, fog_thick: 0.012f32, rain: 0.0f32, bloom_strength: 0.56f32,
+        }
+    } else if preset == WEATHER_KONA_STORM {
+        Atmosphere {
+            preset, sun_elev: 0.42f32, sun_azim: 0.40f32, haze: 1.65f32, dust: 1.90f32,
+            overcast: 0.90f32, wind: 2.40f32, wetness: 0.96f32, clouds: 0.92f32,
+            lava_glow: 1.85f32, fog_thick: 0.016f32, rain: 1.0f32, bloom_strength: 0.64f32,
+        }
+    } else if preset == WEATHER_VOLCANIC {
+        Atmosphere {
+            preset, sun_elev: 0.09f32, sun_azim: 1.18f32, haze: 1.85f32, dust: 3.60f32,
+            overcast: 0.48f32, wind: 1.15f32, wetness: 0.15f32, clouds: 0.78f32,
+            lava_glow: 4.40f32, fog_thick: 0.015f32, rain: 0.0f32, bloom_strength: 0.78f32,
+        }
+    } else {
+        Atmosphere {
+            preset: WEATHER_TRADES, sun_elev: 0.68f32, sun_azim: 0.58f32, haze: 1.15f32, dust: 1.10f32,
+            overcast: 0.0f32, wind: 0.65f32, wetness: 0.0f32, clouds: 0.64f32,
+            lava_glow: 1.45f32, fog_thick: 0.009f32, rain: 0.0f32, bloom_strength: 0.46f32,
+        }
+    }
+}
+
+pub fn Atmosphere.sun_dir(a: Atmosphere) -> Vec3 {
+    let ce = std.f32.cos(a.sun_elev)
+    vec3(std.f32.cos(a.sun_azim) * ce, std.f32.sin(a.sun_elev), std.f32.sin(a.sun_azim) * ce).norm()
+}
+
+/// Smoothly blends current atmosphere toward `target_preset` and triggers realistic lightning bolts in storms.
+pub fn Atmosphere.step(mut a: Atmosphere, target_preset: u32, dt: f32) -> bool {
+    let goal = Atmosphere.for_preset(target_preset)
+    a.preset = target_preset
+    let k = damp(2.2f32, dt)
+    a.sun_elev = lerpf(a.sun_elev, goal.sun_elev, k)
+    a.sun_azim = lerpf(a.sun_azim, goal.sun_azim, k)
+    a.haze = lerpf(a.haze, goal.haze, k)
+    a.dust = lerpf(a.dust, goal.dust, k)
+    a.overcast = lerpf(a.overcast, goal.overcast, k)
+    a.wind = lerpf(a.wind, goal.wind, k)
+    a.wetness = lerpf(a.wetness, goal.wetness, k)
+    a.clouds = lerpf(a.clouds, goal.clouds, k)
+    a.lava_glow = lerpf(a.lava_glow, goal.lava_glow, k)
+    a.fog_thick = lerpf(a.fog_thick, goal.fog_thick, k)
+    a.rain = lerpf(a.rain, goal.rain, k)
+    a.bloom_strength = lerpf(a.bloom_strength, goal.bloom_strength, k)
+
+    let struck = false
+    a.flash = maxf(0.0f32, a.flash - dt * 3.8f32)
+    if target_preset == WEATHER_KONA_STORM || target_preset == WEATHER_VOLCANIC {
+        a.flash_timer -= dt
+        if a.flash_timer <= 0.0f32 {
+            a.flash = 1.0f32
+            a.flash_timer = if target_preset == WEATHER_KONA_STORM { 3.4f32 } else { 5.2f32 }
+            struck = true
+        }
+    }
+    struck
+}
+
+/// Universal AAA game-feel controller: hit-stop freeze frames, damped trauma camera shake, and dynamic FOV kick.
+@derive(Copy, Eq, Show, web.Wire)
+pub struct FeelState {
+    pub hitstop_s: f32 = 0.0f32
+    pub trauma: f32 = 0.0f32
+    pub fov_kick: f32 = 0.0f32
+    pub shake_time: f32 = 0.0f32
+}
+
+pub fn FeelState.add_trauma(mut f: FeelState, amount: f32) {
+    f.trauma = clampf(f.trauma + amount, 0.0f32, 1.0f32)
+}
+
+pub fn FeelState.trigger_hitstop(mut f: FeelState, secs: f32, trauma: f32) {
+    f.hitstop_s = maxf(f.hitstop_s, secs)
+    f.add_trauma(trauma)
+}
+
+/// Advances feel timers; returns effective simulation `dt` (`0.0` during brief hit-stop freeze frames).
+pub fn FeelState.step(mut f: FeelState, dt: f32, sprint_or_glide: bool) -> f32 {
+    f.shake_time += dt * 38.0f32
+    f.trauma = maxf(0.0f32, f.trauma - dt * 1.9f32)
+    let target_fov = if sprint_or_glide { 0.10f32 } else { 0.0f32 }
+    f.fov_kick = lerpf(f.fov_kick, target_fov, damp(8.0f32, dt))
+    if f.hitstop_s > 0.0f32 {
+        f.hitstop_s = maxf(0.0f32, f.hitstop_s - dt)
+        return 0.0f32
+    }
+    dt
+}
+
+pub fn FeelState.camera_shake_offset(f: FeelState) -> Vec3 {
+    if f.trauma <= 0.005f32 { return Vec3.zero() }
+    let mag = f.trauma * f.trauma * 0.28f32
+    vec3(
+        std.f32.sin(f.shake_time * 1.13f32) * mag,
+        std.f32.cos(f.shake_time * 1.71f32) * mag * 0.85f32,
+        std.f32.sin(f.shake_time * 0.89f32 + 1.4f32) * mag * 0.5f32,
+    )
+}

@@ -53,6 +53,26 @@ pub fn main() -> u8 {
             },
         }
 
+        // 2b. Verify BVH O(log N) raycast + Mat4.invert() identity roundtrip
+        let boxes: Vec<game3d.Aabb> = [
+            game3d.aabb(game3d.vec3(-1.0f32, 0.0f32, -5.0f32), game3d.vec3(1.0f32, 2.0f32, -3.0f32), 1u32),
+            game3d.aabb(game3d.vec3(4.0f32, 0.0f32, -12.0f32), game3d.vec3(6.0f32, 2.0f32, -10.0f32), 2u32),
+            game3d.aabb(game3d.vec3(-1.0f32, 0.0f32, -14.0f32), game3d.vec3(1.0f32, 2.0f32, -12.0f32), 3u32),
+            game3d.aabb(game3d.vec3(-8.0f32, 0.0f32, -8.0f32), game3d.vec3(-6.0f32, 2.0f32, -6.0f32), 4u32),
+            game3d.aabb(game3d.vec3(8.0f32, 0.0f32, -8.0f32), game3d.vec3(10.0f32, 2.0f32, -6.0f32), 5u32),
+        ]
+        let bvh = game3d.Bvh.build(boxes)
+        let rhit = bvh.raycast(boxes, game3d.vec3(0.0f32, 1.0f32, 0.0f32), game3d.vec3(0.0f32, 0.0f32, -1.0f32), 50.0f32)
+        let vp_test = game3d.Mat4.perspective(0.95f32, 1.6f32, 0.25f32, 200.0f32)
+            .mul(game3d.Mat4.look_at(game3d.vec3(0.0f32, 5.0f32, 12.0f32), game3d.vec3(0.0f32, 1.0f32, 0.0f32), game3d.Vec3.up()))
+        let prod = vp_test.mul(vp_test.invert())
+        let id_err = game3d.absf(prod.m[0] - 1.0f32) + game3d.absf(prod.m[5] - 1.0f32) + game3d.absf(prod.m[10] - 1.0f32) + game3d.absf(prod.m[15] - 1.0f32)
+        if !rhit.hit || rhit.item_index != 0u32 || game3d.absf(rhit.dist - 3.0f32) > 0.01f32 || id_err > 0.002f32 {
+            std.sys.Stdio.eprintln("AAA_SUBSYSTEM_FAIL: bvh_hit=${rhit.hit} idx=${rhit.item_index} dist=${rhit.dist} inv_err=${id_err}")
+            return 3u8
+        }
+        let _ = try { std.sys.Stdio.write_out("AAA_SUBSYSTEM_OK: bvh_nodes=${bvh.nodes.len()} hit_dist=${rhit.dist} mat4_inv_err=${id_err}\n")? }
+
         // 3. Build self-contained Pure-Blood HTML page (0% app JS, 0% Three.js, 0% Quint)
         let args = std.os.args()
         if args.len() == 5u64 {

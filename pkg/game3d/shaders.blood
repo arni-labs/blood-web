@@ -1,0 +1,791 @@
+/// Pure-Blood AAA HDR Multi-Pass GLSL 300 es Shaders (`pkg/game3d v0.3.0`)
+/// 100% WebGL2 compatible on Chrome, Safari, iOS & Firefox.
+/// Style-agnostic default (`STYLE_FILMIC` photorealistic PBR + HDR bloom + volumetric clouds + Beer-Lambert ocean).
+namespace game3d
+
+/// Pass 2: Physical Rayleigh + Mie Atmospheric Sky Dome (outputs LINEAR HDR).
+pub const SKY_FRAG: str = r##"#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform mat4 u_inv_vp;
+uniform vec3 u_cam_pos;
+uniform vec3 u_sun_dir;
+uniform float u_time;
+uniform float u_glow;
+uniform vec4 u_atmo; // x: haze, y: dust, z: overcast, w: flash
+out vec4 o_col;
+
+float h21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x),
+             mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm(vec2 p) {
+  float v = 0.0, a = 0.52;
+  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+  for (int i = 0; i < 4; i++) {
+    v += a * vnoise(p);
+    p = rot * p * 2.07 + vec2(13.1, 7.7);
+    a *= 0.5;
+  }
+  return v;
+}
+
+vec3 physical_sky(vec3 rd, vec3 L, float haze, float dust, float overcast, float flash) {
+  const vec3 BETA = vec3(0.0487, 0.1134, 0.2780);
+  float sun_el = max(L.y, 0.04);
+  float sun_mass = 1.0 / (sun_el + 0.14 * pow(sun_el * 57.3 + 3.8, -1.25));
+  vec3 sun_trans = exp(-BETA * sun_mass * (0.68 + dust * 0.12));
+
+  float y = max(rd.y, 0.002);
+  float view_mass = 1.0 / (y + 0.16);
+  float mu = dot(rd, L);
+  float ray_phase = 0.75 * (1.0 + mu * mu);
+  vec3 ray = (1.0 - exp(-BETA * view_mass * haze)) * ray_phase;
+
+  float g = 0.76;
+  float mie_phase = (1.0 - g * g) / (4.0 * 3.14159 * pow(max(1.0 + g * g - 2.0 * g * mu, 0.02), 1.5));
+  vec3 mie = vec3(1.0, 0.90, 0.76) * mie_phase * (0.14 + dust * 0.11) * (1.0 - exp(-0.22 * view_mass));
+
+  vec3 sky = (ray * vec3(0.54, 0.80, 1.18) + mie) * (sun_trans * 2.25 + vec3(0.12, 0.24, 0.44));
+  vec3 zenith_boost = vec3(0.03, 0.22, 0.72) * smoothstep(0.10, 0.82, y) * (1.0 - overcast * 0.85);
+  sky += zenith_boost * 0.65;
+  vec3 warm_h = mix(vec3(0.46, 0.76, 0.94), vec3(1.25, 0.56, 0.22), smoothstep(0.48, 0.08, sun_el));
+  sky = mix(sky, warm_h * (0.56 + 0.44 * max(mu, 0.0)), exp(-y * 5.8) * (0.52 - overcast * 0.28));
+
+  // Dramatic volcanic dusk & storm slate-indigo mood when sun is low or storm overcast is high.
+  float dusk = smoothstep(0.22, 0.07, sun_el);
+  vec3 dusk_sky = mix(vec3(0.42, 0.14, 0.08), vec3(0.03, 0.04, 0.09), smoothstep(0.0, 0.45, y));
+  sky = mix(sky, dusk_sky, dusk * 0.62);
+  vec3 storm_sky = mix(vec3(0.05, 0.08, 0.13), vec3(0.12, 0.16, 0.23), exp(-y * 3.4));
+  sky = mix(sky, storm_sky, overcast * 0.88);
+  sky += vec3(0.58, 0.74, 1.12) * flash * (0.55 + 0.85 * smoothstep(0.0, 0.6, y));
+
+  float disc = smoothstep(0.9986, 0.9996, mu) * (1.0 - overcast * 0.92);
+  sky += sun_trans * vec3(15.0, 13.5, 10.5) * disc;
+  return max(sky, vec3(0.0));
+}
+
+void main() {
+  vec2 ndc = v_uv * 2.0 - 1.0;
+  vec4 far_w = u_inv_vp * vec4(ndc, 1.0, 1.0);
+  vec3 rd = normalize(far_w.xyz / far_w.w - u_cam_pos);
+  vec3 L = normalize(u_sun_dir);
+
+  float haze = u_atmo.x;
+  float dust = u_atmo.y;
+  float overcast = u_atmo.z;
+  float flash = u_atmo.w;
+  vec3 col = physical_sky(rd, L, haze, dust, overcast, flash);
+
+  if (rd.y > 0.025) {
+    vec2 cuv = rd.xz / (rd.y + 0.20) * 0.85 + vec2(u_time * 0.015, u_time * 0.007);
+    float n = fbm(cuv), n2 = fbm(cuv * 2.2 - vec2(u_time * 0.011, -u_time * 0.006));
+    float dens = smoothstep(mix(0.54, 0.26, overcast), mix(0.80, 0.68, overcast), n * 0.72 + n2 * 0.28);
+    float fade = smoothstep(0.025, 0.20, rd.y) * smoothstep(0.98, 0.58, rd.y);
+    float sdot = max(dot(rd, L), 0.0);
+    vec3 sun_warm = mix(vec3(1.15, 0.98, 0.84), vec3(1.55, 0.86, 0.44), smoothstep(0.52, 0.14, L.y));
+    vec3 c_day = mix(vec3(0.70, 0.80, 0.94), sun_warm * 1.15, pow(sdot, 2.2) * 0.65 + 0.25);
+    vec3 c_storm = mix(vec3(0.09, 0.12, 0.17), vec3(0.26, 0.32, 0.40), n2);
+    vec3 c_col = mix(c_day, c_storm, overcast * 0.88) + vec3(0.75, 0.88, 1.25) * flash * n2 * 1.1;
+    col = mix(col, c_col, dens * fade * mix(0.68, 0.92, overcast));
+  }
+  if (rd.y < 0.0) {
+    vec3 deep_b = mix(vec3(0.04, 0.16, 0.30), vec3(0.04, 0.07, 0.11), overcast);
+    col = mix(col, deep_b, smoothstep(0.0, -0.18, rd.y));
+  }
+  o_col = vec4(col, 1.0);
+}
+"##
+pub const SHADOW_VERT: str = r##"#version 300 es
+precision highp float;
+layout(location = 0) in vec3 a_pos;
+layout(location = 3) in vec4 a_joints;
+layout(location = 4) in vec2 a_weights;
+uniform mat4 u_light_vp, u_model, u_bones[16];
+uniform int u_skinned;
+uniform float u_time, u_wind;
+void main() {
+  vec4 p = vec4(a_pos, 1.0);
+  if (u_skinned == 1) {
+    int j0 = clamp(int(a_joints.x + 0.5), 0, 15), j1 = clamp(int(a_joints.y + 0.5), 0, 15);
+    p = (u_bones[j0] * a_weights.x + u_bones[j1] * a_weights.y) * p;
+  } else if (a_joints.w > 0.001) {
+    float ph = u_time * (1.9 + u_wind * 1.4) + a_pos.x * 0.45 + a_pos.z * 0.35;
+    float amp = (0.18 + u_wind * 0.16) * a_joints.w;
+    p.x += sin(ph) * amp; p.z += cos(ph * 0.82) * amp * 0.72;
+  }
+  gl_Position = u_light_vp * u_model * p;
+}
+"##
+pub const SHADOW_FRAG: str = r##"#version 300 es
+precision highp float;
+void main() {}
+"##
+
+pub const PBR_VERT: str = r##"#version 300 es
+precision highp float;
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_norm;
+layout(location = 2) in vec4 a_col;
+layout(location = 3) in vec4 a_joints;
+layout(location = 4) in vec2 a_weights;
+uniform mat4 u_vp;
+uniform mat4 u_model;
+uniform mat4 u_light_vp;
+uniform int u_skinned;
+uniform float u_time;
+uniform float u_wind;
+uniform mat4 u_bones[16];
+out vec3 v_wpos;
+out vec3 v_wnorm;
+out vec4 v_col;
+out vec4 v_lpos;
+out float v_mat;
+void main() {
+  vec4 p = vec4(a_pos, 1.0);
+  vec3 n = a_norm;
+  if (u_skinned == 1) {
+    int j0 = clamp(int(a_joints.x + 0.5), 0, 15);
+    int j1 = clamp(int(a_joints.y + 0.5), 0, 15);
+    mat4 sm = u_bones[j0] * a_weights.x + u_bones[j1] * a_weights.y;
+    p = sm * p;
+    n = mat3(sm) * n;
+  } else if (a_joints.w > 0.001) {
+    float spd = 1.9 + u_wind * 1.4;
+    float ph = u_time * spd + a_pos.x * 0.45 + a_pos.z * 0.35;
+    float amp = (0.18 + u_wind * 0.16) * a_joints.w;
+    p.x += sin(ph) * amp;
+    p.z += cos(ph * 0.82) * amp * 0.72;
+    p.y += sin(ph * 1.4) * amp * 0.25;
+  }
+  vec4 wp = u_model * p;
+  v_wpos = wp.xyz;
+  v_wnorm = normalize(mat3(u_model) * n);
+  v_col = a_col;
+  v_lpos = u_light_vp * wp;
+  v_mat = a_joints.z;
+  gl_Position = u_vp * wp;
+}
+"##
+
+/// Pass 3: Photorealistic Cook-Torrance GGX PBR + Micro-Normal Perturbation + Wetness + HDR Volcanic Magma Veins.
+pub const PBR_FRAG: str = r##"#version 300 es
+precision highp float;
+in vec3 v_wpos;
+in vec3 v_wnorm;
+in vec4 v_col;
+in vec4 v_lpos;
+in float v_mat;
+uniform vec3 u_sun_dir;
+uniform vec3 u_cam_pos;
+uniform vec3 u_tint;
+uniform float u_emissive;
+uniform float u_glow;
+uniform float u_time;
+uniform vec4 u_pulse;
+uniform vec4 u_env; // x: wetness, y: overcast, z: lava_glow, w: flash
+uniform sampler2D u_shadow;
+out vec4 o_col;
+
+float h21(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.5);
+  return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x),
+             mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm(vec2 p) {
+  return vnoise(p) * 0.54 + vnoise(p * 2.13 + 4.2) * 0.29 + vnoise(p * 4.41 + 9.7) * 0.17;
+}
+
+float sample_shadow(vec4 lpos, vec3 N, vec3 L) {
+  vec3 proj = lpos.xyz / lpos.w;
+  proj = proj * 0.5 + 0.5;
+  if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 1.0;
+  float bias = max(0.0022 * (1.0 - dot(N, L)), 0.0007);
+  vec2 texel = vec2(1.0 / 1024.0);
+  float vis = 0.0;
+  for (int x = -1; x <= 1; x++) {
+    for (int y = -1; y <= 1; y++) {
+      float d = texture(u_shadow, proj.xy + vec2(float(x), float(y)) * texel).r;
+      vis += (proj.z - bias <= d) ? 1.0 : 0.24;
+    }
+  }
+  return vis / 9.0;
+}
+
+float D_GGX(float ndh, float rough) {
+  float a = rough * rough;
+  float a2 = a * a;
+  float d = (ndh * ndh) * (a2 - 1.0) + 1.0;
+  return a2 / (3.14159 * d * d + 0.0001);
+}
+float G_Schlick(float ndx, float rough) {
+  float k = (rough + 1.0);
+  k = (k * k) * 0.125;
+  return ndx / (ndx * (1.0 - k) + k + 0.0001);
+}
+
+void main() {
+  vec3 N = normalize(v_wnorm);
+  vec3 L = normalize(u_sun_dir);
+  vec3 V = normalize(u_cam_pos - v_wpos);
+
+  float wetness = u_env.x;
+  float overcast = u_env.y;
+  float lava_glow = u_env.z;
+  float flash = u_env.w;
+
+  float n1 = fbm(v_wpos.xz * 0.45) - 0.5;
+  float n2 = vnoise(v_wpos.xz * 2.8 + v_wpos.y * 1.6) - 0.5;
+  float n3 = vnoise(v_wpos.xz * 11.5 - v_wpos.y * 5.2) - 0.5;
+  vec3 base_srgb = v_col.rgb * u_tint;
+
+  float rough = 0.72;
+  float metal = 0.02;
+  vec3 bump = vec3(0.0);
+  vec3 magma_emit = vec3(0.0);
+
+  if (v_mat < 0.5) {
+    float cliff = 1.0 - clamp(N.y, 0.0, 1.0);
+    float strata = sin(v_wpos.y * 5.2 + n1 * 4.5) * 0.08 * cliff;
+    base_srgb *= (1.0 + n1 * 0.14 + n2 * 0.09 + n3 * 0.04 + strata);
+    bump = vec3(n2 * 0.18 + n3 * 0.10, 0.0, n1 * 0.16 - n3 * 0.10) * (0.55 + cliff * 1.25);
+    rough = mix(0.84, 0.58, cliff);
+    float shore_wet = smoothstep(0.95, 0.02, v_wpos.y);
+    float w_tot = clamp(max(shore_wet * 0.85, wetness * 0.82), 0.0, 1.0);
+    base_srgb *= mix(1.0, 0.62, w_tot);
+    rough = mix(rough, 0.16, w_tot);
+  } else if (v_mat > 5.5) {
+    float rock_n = fbm(v_wpos.xz * 1.15 + v_wpos.y * 0.65);
+    float strata = sin(v_wpos.y * 6.5 + rock_n * 6.0) * 0.10;
+    base_srgb *= (0.85 + rock_n * 0.34 + strata);
+    bump = vec3(n2 * 0.28 + n3 * 0.15, strata * 0.22, n1 * 0.25 - n3 * 0.14);
+    rough = mix(0.68, 0.22, wetness * 0.8);
+
+    vec2 wp_q = v_wpos.xz * 0.42 + vec2(fbm(v_wpos.xz * 0.55 + 1.7), fbm(v_wpos.xz * 0.55 - 3.1)) * 1.45;
+    float crack = abs(fbm(wp_q * 1.45 + vec2(0.0, -u_time * 0.035)) - 0.50);
+    float vein = smoothstep(0.085, 0.012, crack);
+    float alt_mask = smoothstep(3.8, 6.8, v_wpos.y);
+    float pulse = 0.82 + 0.18 * sin(u_time * 2.4 + v_wpos.y * 1.5 + rock_n * 6.0);
+    float core = smoothstep(0.032, 0.004, crack);
+    vec3 lava_col = mix(vec3(1.45, 0.16, 0.02), vec3(2.8, 0.92, 0.18), core);
+    magma_emit = lava_col * vein * alt_mask * pulse * (2.6 * lava_glow);
+    float rim_glow = smoothstep(7.2, 10.6, v_wpos.y) * smoothstep(0.45, 0.82, rock_n);
+    magma_emit += vec3(1.2, 0.24, 0.04) * rim_glow * (0.9 * lava_glow);
+  } else if (v_mat < 1.5) {
+    base_srgb *= (1.0 + n2 * 0.18 + n3 * 0.08);
+    bump = vec3(n3 * 0.12, 0.0, n2 * 0.12);
+    rough = mix(0.48, 0.20, wetness * 0.75);
+  } else if (v_mat < 2.5) {
+    base_srgb *= (1.0 + n2 * 0.14 + n3 * 0.06);
+    base_srgb = mix(base_srgb, vec3(0.24, 0.46, 0.22), smoothstep(0.74, 0.98, N.y) * max(n1 + 0.18, 0.0) * 0.55);
+    bump = vec3(n3 * 0.18, 0.0, n2 * 0.18);
+    rough = mix(0.76, 0.26, wetness * 0.75);
+  } else if (v_mat < 3.5) {
+    float grain = (vnoise(vec2(v_wpos.x * 9.0 + v_wpos.z * 9.0, v_wpos.y * 2.2)) - 0.5) * 0.18;
+    base_srgb *= (1.0 + grain);
+    bump = vec3(grain * 0.22, 0.0, -grain * 0.18);
+    rough = mix(0.72, 0.24, wetness * 0.8);
+  } else if (v_mat < 4.5) {
+    rough = 0.14;
+    metal = 0.35;
+  } else {
+    base_srgb *= (1.0 + n3 * 0.07);
+    rough = mix(0.66, 0.32, wetness * 0.55);
+  }
+
+  N = normalize(N + bump);
+  vec3 H = normalize(L + V);
+  vec3 albedo = pow(clamp(base_srgb, 0.0, 1.0), vec3(2.2));
+  float ao = clamp(v_col.a, 0.38, 1.0);
+
+  float sun_el = max(L.y, 0.06);
+  vec3 sun_col = mix(vec3(2.45, 1.25, 0.58), vec3(2.15, 1.98, 1.72), smoothstep(0.14, 0.58, sun_el));
+  sun_col *= (1.0 - overcast * 0.76);
+
+  float ndl = max(dot(N, L), 0.0);
+  float ndv = max(dot(N, V), 0.001);
+  float ndh = max(dot(N, H), 0.0);
+  float vdh = max(dot(V, H), 0.0);
+  float sh = mix(sample_shadow(v_lpos, N, L), 1.0, overcast * 0.72);
+
+  vec3 F0 = mix(vec3(0.04), albedo, metal);
+  vec3 F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
+  float D = D_GGX(ndh, rough);
+  float G = G_Schlick(ndl, rough) * G_Schlick(ndv, rough);
+  vec3 spec_brdf = (D * G * F) / (4.0 * ndl * ndv + 0.001);
+  vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
+  vec3 direct = (kD * albedo / 3.14159 + spec_brdf) * sun_col * ndl * sh * 2.15;
+
+  vec3 sky_top = mix(vec3(0.24, 0.50, 0.88), vec3(0.14, 0.19, 0.26), overcast);
+  vec3 gnd_col = mix(vec3(0.28, 0.24, 0.18), vec3(0.10, 0.12, 0.15), overcast);
+  vec3 hemi = mix(gnd_col, sky_top, N.y * 0.5 + 0.5);
+  float lagoon_bounce = smoothstep(4.0, 0.2, v_wpos.y) * (1.0 - overcast * 0.7);
+  hemi += vec3(0.04, 0.22, 0.24) * lagoon_bounce * (0.5 - N.y * 0.5);
+  hemi += vec3(0.55, 0.72, 1.15) * flash * (0.6 + 0.4 * N.y);
+
+  vec3 R = reflect(-V, N);
+  vec3 env_ref = mix(gnd_col, sky_top * 1.45, smoothstep(-0.1, 0.6, R.y));
+  vec3 F_env = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 5.0);
+  vec3 ibl_spec = env_ref * F_env * (1.0 - rough * 0.72) * 0.75 * ao;
+
+  vec3 sss = vec3(0.0);
+  if (v_mat > 0.5 && v_mat < 1.5) {
+    float back = pow(max(dot(V, -L), 0.0), 3.0);
+    sss = vec3(0.45, 0.82, 0.16) * back * (0.55 * (1.0 - overcast * 0.75));
+  }
+
+  vec3 emissive_hdr = albedo * (u_emissive * 3.6) + magma_emit;
+  vec3 lit = direct + albedo * hemi * (0.78 * ao) + ibl_spec + sss + emissive_hdr;
+
+  if (u_pulse.w > 0.01) {
+    float pd = length(v_wpos.xz - u_pulse.xy);
+    float ring = exp(-pow((pd - u_pulse.z) * 1.05, 2.0)) * u_pulse.w;
+    lit += vec3(2.8, 1.85, 0.55) * ring;
+  }
+
+  o_col = vec4(max(lit, vec3(0.0)), 1.0);
+}
+"##
+
+/// Pass 4: Physical 5-Swell Gerstner Ocean Vertex Shader.
+pub const WATER_VERT: str = r##"#version 300 es
+precision highp float;
+layout(location = 0) in vec3 a_pos;
+layout(location = 3) in vec4 a_joints;
+uniform mat4 u_vp;
+uniform float u_time;
+uniform float u_wind;
+out vec3 v_wpos;
+out float v_bed_y;
+out float v_crest;
+out vec3 v_gnorm;
+
+void main() {
+  vec3 p = a_pos;
+  float depth = max(0.0, -a_joints.w);
+  float open_sea = clamp(depth * 0.42, 0.04, 1.0);
+  float scale = open_sea * (0.72 + u_wind * 0.52);
+
+  vec2 d0 = normalize(vec2( 0.85,  0.52)), d1 = normalize(vec2(-0.42,  0.91));
+  vec2 d2 = normalize(vec2( 0.30, -0.95)), d3 = normalize(vec2(-0.88, -0.47)), d4 = normalize(vec2( 0.96, -0.28));
+  float a0 = 0.16 * scale, a1 = 0.11 * scale, a2 = 0.07 * scale, a3 = 0.045 * scale, a4 = 0.030 * scale;
+  float ph0 = dot(p.xz, d0) * 0.19 - u_time * 1.35, ph1 = dot(p.xz, d1) * 0.31 - u_time * 1.75;
+  float ph2 = dot(p.xz, d2) * 0.48 - u_time * 2.15, ph3 = dot(p.xz, d3) * 0.72 - u_time * 2.65, ph4 = dot(p.xz, d4) * 1.05 - u_time * 3.20;
+  float h = sin(ph0)*a0 + sin(ph1)*a1 + sin(ph2)*a2 + sin(ph3)*a3 + sin(ph4)*a4;
+  vec2 slope = d0*(cos(ph0)*a0*0.19) + d1*(cos(ph1)*a1*0.31) + d2*(cos(ph2)*a2*0.48) + d3*(cos(ph3)*a3*0.72) + d4*(cos(ph4)*a4*1.05);
+  p.xz -= (d0*cos(ph0)*a0 + d1*cos(ph1)*a1 + d2*cos(ph2)*a2) * 0.45;
+  p.y += h;
+
+  v_wpos = p;
+  v_bed_y = a_joints.w;
+  v_crest = clamp(h / max(scale * 0.28, 0.06), 0.0, 1.0);
+  v_gnorm = normalize(vec3(-slope.x, 1.0, -slope.y));
+  gl_Position = u_vp * vec4(p, 1.0);
+}
+"##
+
+/// Pass 4 Fragment: Physical Beer-Lambert Spectral Ocean + Refracted Caustics + Wave-Crest Translucency + Lacey Surf.
+pub const WATER_FRAG: str = r##"#version 300 es
+precision highp float;
+in vec3 v_wpos;
+in float v_bed_y;
+in float v_crest;
+in vec3 v_gnorm;
+uniform vec3 u_sun_dir;
+uniform vec3 u_cam_pos;
+uniform float u_time;
+uniform float u_glow;
+uniform vec4 u_env; // x: wind, y: overcast, z: flash, w: unused
+out vec4 o_col;
+
+float h21(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.5);
+  return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x),
+             mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm(vec2 p) {
+  return vnoise(p) * 0.55 + vnoise(p * 2.1 + 3.1) * 0.30 + vnoise(p * 4.3 + 7.7) * 0.15;
+}
+float caustic_web(vec2 p, float t) {
+  vec2 a = p * 1.15 + vec2(t * 0.32, -t * 0.24);
+  vec2 b = p * 1.48 + vec2(-t * 0.27, t * 0.35);
+  float c1 = abs(vnoise(a + vec2(vnoise(b), vnoise(a.yx))) - 0.5);
+  float c2 = abs(vnoise(b * 1.25 - vec2(vnoise(a), vnoise(b.yx))) - 0.5);
+  float net = max(1.0 - min(c1, c2) * 3.2, 0.0);
+  return pow(net, 5.5);
+}
+
+void main() {
+  float depth = -v_bed_y;
+  if (depth < -0.14) discard;
+
+  float wind = u_env.x;
+  float overcast = u_env.y;
+  float flash = u_env.z;
+
+  vec2 p1 = v_wpos.xz * 0.72 + vec2(u_time * (0.48 + wind * 0.25), -u_time * 0.31);
+  vec2 p2 = v_wpos.xz * 1.85 + vec2(-u_time * 0.42, u_time * (0.62 + wind * 0.22));
+  vec2 p3 = v_wpos.xz * 4.20 + vec2(u_time * 0.85, u_time * 0.55);
+  float r1 = vnoise(p1) - 0.5;
+  float r2 = vnoise(p2) - 0.5;
+  float r3 = vnoise(p3) - 0.5;
+  float chop = 0.22 + wind * 0.14;
+  vec3 N = normalize(v_gnorm + vec3(r1 * chop + r2 * 0.14 + r3 * 0.06, 0.0, r2 * chop - r1 * 0.14 + r3 * 0.06));
+  vec3 V = normalize(u_cam_pos - v_wpos);
+  vec3 L = normalize(u_sun_dir);
+  vec3 H = normalize(L + V);
+
+  float ndv = max(dot(N, V), 0.02);
+  float sun_el = max(L.y, 0.06);
+  vec3 sun_col = mix(vec3(2.4, 1.25, 0.56), vec3(2.1, 1.95, 1.72), smoothstep(0.14, 0.58, sun_el)) * (1.0 - overcast * 0.78);
+
+  float water_d = max(depth, 0.02);
+  float path = water_d / max(ndv, 0.28);
+  vec3 absorb = exp(-path * vec3(1.18, 0.34, 0.21));
+
+  vec2 refr_xz = v_wpos.xz + N.xz * min(water_d * 0.45, 0.8);
+  float sand_var = vnoise(refr_xz * 0.9);
+  vec3 seabed = mix(vec3(0.46, 0.38, 0.24), vec3(0.62, 0.52, 0.35), sand_var);
+  float caust = caustic_web(refr_xz, u_time) * exp(-water_d * 0.45) * (1.0 - overcast * 0.8);
+  vec3 bed_lit = seabed * (sun_col * 0.52 + vec3(0.18, 0.34, 0.46) * (1.0 - overcast * 0.55)) + vec3(1.15, 1.05, 0.82) * caust * 1.15;
+
+  vec3 deep_body = mix(vec3(0.012, 0.11, 0.26), vec3(0.012, 0.026, 0.048), overcast);
+  float sss_crest = v_crest * pow(max(dot(V, -L), 0.0) * 0.65 + 0.35, 2.0) * (1.0 - overcast * 0.65);
+  vec3 shallow_tint = mix(vec3(0.02, 0.44, 0.50), vec3(0.03, 0.14, 0.18), overcast) * exp(-water_d * 0.28);
+  vec3 water_vol = mix(deep_body, bed_lit + shallow_tint, absorb) + vec3(0.02, 0.42, 0.46) * sss_crest * 0.70;
+
+  float fres = 0.02 + 0.98 * pow(1.0 - ndv, 4.5);
+  vec3 R = reflect(-V, N);
+  vec3 sky_h = mix(vec3(0.32, 0.64, 0.90), vec3(0.92, 0.48, 0.22), smoothstep(0.45, 0.09, sun_el));
+  vec3 sky_z = vec3(0.05, 0.26, 0.70);
+  vec3 sky_ref = mix(sky_h, sky_z, smoothstep(0.0, 0.50, max(R.y, 0.0)));
+  vec3 storm_ref = mix(vec3(0.08, 0.12, 0.18), vec3(0.03, 0.05, 0.09), smoothstep(0.0, 0.5, max(R.y, 0.0)));
+  sky_ref = mix(sky_ref, storm_ref, overcast * 0.88) + vec3(0.65, 0.82, 1.2) * flash * 0.9;
+
+  vec3 col = mix(water_vol, sky_ref, clamp(fres * 0.72, 0.03, 0.56));
+
+  float glint_sharp = pow(max(dot(N, H), 0.0), 220.0) * 4.8;
+  float glint_broad = pow(max(dot(N, H), 0.0), 28.0) * 0.34;
+  col += sun_col * (glint_sharp + glint_broad);
+
+  float foam_n = fbm(v_wpos.xz * 1.65 + vec2(u_time * 0.28, -u_time * 0.22));
+  float shore_band = 1.0 - smoothstep(0.0, 2.35, depth);
+  float wave_ring = sin(depth * 7.8 - u_time * 2.6 + foam_n * 3.8);
+  float lace_ring = smoothstep(0.62, 0.92, wave_ring) * smoothstep(0.32, 0.68, foam_n) * shore_band;
+  float edge_foam = (1.0 - smoothstep(-0.06, 0.28, depth)) * smoothstep(0.22, 0.56, foam_n + 0.22);
+  float whitecap = smoothstep(0.55, 0.92, v_crest * (0.45 + wind * 0.38) + foam_n * 0.42) * smoothstep(0.6, 2.0, depth);
+  float foam = clamp(max(max(lace_ring * 0.92, edge_foam * 0.96), whitecap * 0.68), 0.0, 1.0);
+
+  vec3 foam_lit = mix(vec3(0.88, 0.93, 0.98), vec3(0.42, 0.48, 0.56), overcast * 0.8) * (0.55 + 0.45 * max(dot(N, L), 0.15)) + vec3(0.5, 0.65, 0.9) * flash * 0.5;
+  col = mix(col, foam_lit, foam);
+
+  float alpha = clamp(mix(0.42, 0.98, smoothstep(0.02, 0.65, water_d)) + foam * 0.55, 0.0, 0.99);
+  o_col = vec4(max(col, vec3(0.0)), alpha);
+}
+"##
+
+pub const BEAM_VERT: str = r##"#version 300 es
+precision highp float;
+layout(location = 0) in vec3 a_pos;
+layout(location = 2) in vec4 a_col;
+layout(location = 3) in vec4 a_joints;
+uniform mat4 u_vp;
+uniform mat4 u_model;
+out vec4 v_col;
+out float v_h;
+void main() {
+  v_col = a_col;
+  v_h = a_joints.w;
+  gl_Position = u_vp * u_model * vec4(a_pos, 1.0);
+}
+"##
+
+pub const BEAM_FRAG: str = r##"#version 300 es
+precision highp float;
+in vec4 v_col;
+in float v_h;
+uniform float u_time;
+uniform float u_boost;
+out vec4 o_col;
+void main() {
+  float shimmer = 0.78 + 0.22 * sin(v_h * 14.0 - u_time * 4.2);
+  float fade = (u_boost > 2.5) ? 1.0 : (1.0 - v_h);
+  float alpha = v_col.a * fade * shimmer * 0.75;
+  o_col = vec4(v_col.rgb * shimmer * u_boost, alpha);
+}
+"##
+
+/// Pass 6: Depth-Aware Half-Res Volumetric 3D Cloud Sea.
+pub const CLOUDS_FRAG: str = r##"#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform mat4 u_inv_vp;
+uniform vec3 u_cam_pos;
+uniform vec3 u_sun_dir;
+uniform float u_time;
+uniform vec4 u_cloud; // x: density, y: overcast, z: flash, w: lava_glow
+uniform sampler2D u_depth;
+out vec4 o_col;
+
+float h31(vec3 p) {
+  p = fract(p * 0.1031);
+  p += dot(p, p.yzx + 33.33);
+  return fract((p.x + p.y) * p.z);
+}
+float noise3(vec3 p) {
+  vec3 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float n000 = h31(i + vec3(0,0,0)), n100 = h31(i + vec3(1,0,0));
+  float n010 = h31(i + vec3(0,1,0)), n110 = h31(i + vec3(1,1,0));
+  float n001 = h31(i + vec3(0,0,1)), n101 = h31(i + vec3(1,0,1));
+  float n011 = h31(i + vec3(0,1,1)), n111 = h31(i + vec3(1,1,1));
+  float nx00 = mix(n000, n100, f.x), nx10 = mix(n010, n110, f.x);
+  float nx01 = mix(n001, n101, f.x), nx11 = mix(n011, n111, f.x);
+  return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
+}
+float fbm3(vec3 p) {
+  return noise3(p) * 0.56 + noise3(p * 2.06 + vec3(5.2, 1.3, 8.1)) * 0.30 + noise3(p * 4.15 - vec3(2.7, 6.4, 3.3)) * 0.14;
+}
+
+float cloud_density(vec3 p, float deck_strength, float overcast, float t) {
+  float band_lo = mix(6.2, 5.0, overcast);
+  float band_hi = mix(11.4, 12.6, overcast);
+  if (p.y < band_lo || p.y > band_hi) return 0.0;
+  float h = (p.y - band_lo) / (band_hi - band_lo);
+  float v_prof = smoothstep(0.0, 0.28, h) * smoothstep(1.0, 0.30, h);
+
+  // Keep sunny beach cove crystal clear; drape billowing clouds tightly around the twin volcanic peaks & upper flanks!
+  float cove_clear = smoothstep(16.0, 27.0, length(p.xz - vec2(0.0, 12.0)));
+  float caldera_hug = exp(-dot(p.xz - vec2(-3.0, -9.0), p.xz - vec2(-3.0, -9.0)) / 240.0);
+  float outer_sea = smoothstep(26.0, 44.0, length(p.xz)) * smoothstep(88.0, 48.0, length(p.xz));
+  float shape = clamp(max(caldera_hug * 0.95, outer_sea * (0.45 + overcast * 0.5)) * cove_clear, 0.0, 1.0);
+  if (shape < 0.05) return 0.0;
+
+  vec3 q = p * vec3(0.085, 0.20, 0.085) + vec3(t * 0.045, 0.0, t * 0.022);
+  float n = fbm3(q);
+  float thresh = mix(0.50, 0.34, overcast);
+  float d = smoothstep(thresh, thresh + 0.30, n * shape + v_prof * 0.14);
+  return d * v_prof * deck_strength * mix(0.58, 0.95, overcast);
+}
+
+void main() {
+  float deck = u_cloud.x;
+  if (deck < 0.02) { o_col = vec4(0.0); return; }
+
+  vec2 ndc = v_uv * 2.0 - 1.0;
+  vec4 far_w = u_inv_vp * vec4(ndc, 1.0, 1.0);
+  vec3 rd = normalize(far_w.xyz / far_w.w - u_cam_pos);
+
+  float raw_d = texture(u_depth, v_uv).r;
+  float max_dist = 92.0;
+  if (raw_d < 0.9999) {
+    vec4 wp = u_inv_vp * vec4(ndc, raw_d * 2.0 - 1.0, 1.0);
+    max_dist = min(max_dist, length(wp.xyz / wp.w - u_cam_pos));
+  }
+
+  float overcast = u_cloud.y;
+  float flash = u_cloud.z;
+  float lava_glow = u_cloud.w;
+
+  float band_lo = mix(6.2, 5.0, overcast);
+  float band_hi = mix(11.4, 12.6, overcast);
+  float t0 = 2.0;
+  float t1 = max_dist;
+  if (abs(rd.y) > 0.001) {
+    float ta = (band_lo - u_cam_pos.y) / rd.y;
+    float tb = (band_hi - u_cam_pos.y) / rd.y;
+    t0 = max(t0, min(ta, tb));
+    t1 = min(t1, max(ta, tb));
+  } else if (u_cam_pos.y < band_lo || u_cam_pos.y > band_hi) {
+    o_col = vec4(0.0);
+    return;
+  }
+  if (t1 <= t0 + 0.5) { o_col = vec4(0.0); return; }
+
+  float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  const int STEPS = 14;
+  float step_len = (t1 - t0) / float(STEPS);
+  vec3 L = normalize(u_sun_dir);
+  float mu = dot(rd, L);
+  float hg_f = 0.25 / pow(max(1.36 - 1.2 * mu, 0.06), 1.5);
+  float hg_b = 0.64 / pow(max(1.09 + 0.6 * mu, 0.2), 1.5);
+  float phase = mix(0.65, 1.45, clamp(hg_f * 0.55 + hg_b * 0.25, 0.0, 1.0));
+
+  float sun_el = max(L.y, 0.06);
+  vec3 sun_c = mix(vec3(2.2, 1.15, 0.55), vec3(1.85, 1.78, 1.65), smoothstep(0.14, 0.55, sun_el)) * (1.0 - overcast * 0.72);
+  vec3 amb_c = mix(vec3(0.42, 0.58, 0.80), vec3(0.14, 0.19, 0.26), overcast) + vec3(0.75, 0.92, 1.4) * flash * 1.15;
+
+  vec3 acc_col = vec3(0.0);
+  float trans = 1.0;
+
+  for (int i = 0; i < STEPS; i++) {
+    float t = t0 + (float(i) + jitter) * step_len;
+    vec3 p = u_cam_pos + rd * t;
+    float d = cloud_density(p, deck, overcast, u_time);
+    if (d > 0.008) {
+      float d_sun = cloud_density(p + L * 2.8, deck, overcast, u_time);
+      float lit_sun = exp(-d_sun * 2.4);
+      float h_norm = clamp((p.y - band_lo) / (band_hi - band_lo), 0.0, 1.0);
+      vec3 sc = sun_c * lit_sun * phase * (0.45 + 0.55 * h_norm) + amb_c * (0.55 + 0.45 * h_norm);
+      float vol_d = length(p.xz - vec2(-3.0, -7.5));
+      sc += vec3(1.35, 0.34, 0.06) * exp(-vol_d * 0.09) * (1.0 - h_norm) * 0.36 * lava_glow;
+
+      float seg_a = 1.0 - exp(-d * step_len * 0.26);
+      acc_col += trans * sc * seg_a;
+      trans *= (1.0 - seg_a);
+      if (trans < 0.05) break;
+    }
+  }
+  o_col = vec4(acc_col, clamp(1.0 - trans, 0.0, 0.88));
+}
+"##
+
+/// Pass 7A: Quarter-Res Soft-Knee HDR Bright-Pass Bloom Extraction.
+pub const BLOOM_EXTRACT_FRAG: str = r##"#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_scene;
+out vec4 o_col;
+void main() {
+  vec3 c = texture(u_scene, v_uv).rgb;
+  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  float knee = 0.55;
+  float soft = clamp(lum - 1.05 + knee, 0.0, 2.0 * knee);
+  soft = (soft * soft) / (4.0 * knee + 0.0001);
+  float contrib = max(soft, lum - 1.05) / max(lum, 0.0001);
+  o_col = vec4(min(c * max(contrib, 0.0), vec3(6.0)), 1.0);
+}
+"##
+
+/// Pass 7B/C: Separable 9-Tap Gaussian Blur for Multi-Pass HDR Bloom.
+pub const BLUR_FRAG: str = r##"#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_src;
+uniform vec2 u_dir;
+out vec4 o_col;
+void main() {
+  vec3 s = texture(u_src, v_uv).rgb * 0.227027;
+  s += texture(u_src, v_uv + u_dir * 1.384615).rgb * 0.316216;
+  s += texture(u_src, v_uv - u_dir * 1.384615).rgb * 0.316216;
+  s += texture(u_src, v_uv + u_dir * 3.230769).rgb * 0.070270;
+  s += texture(u_src, v_uv - u_dir * 3.230769).rgb * 0.070270;
+  o_col = vec4(s, 1.0);
+}
+"##
+
+/// Pass 8: Final Full-Res Composite — Aerial Perspective Mist, Volumetric Clouds, HDR Bloom,
+/// Storm Rain Curtains, ACES Filmic Grade, Interleaved Dithering & Optional Composable Post-Style.
+pub const POST_FRAG: str = r##"#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_scene;
+uniform sampler2D u_depth;
+uniform sampler2D u_clouds;
+uniform sampler2D u_bloom;
+uniform mat4 u_inv_vp;
+uniform vec3 u_cam_pos;
+uniform vec3 u_sun_dir;
+uniform float u_time;
+uniform vec4 u_post;  // x: fog_thick, y: overcast, z: bloom_str, w: rain
+uniform vec4 u_grade; // x: style (0=Filmic,1=Vibrant,2=Noir,3=Ink), y: flash, z: texel_x, w: texel_y
+out vec4 o_col;
+
+vec3 aces(vec3 x) {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+float h21(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.5);
+  return fract(p.x * p.y);
+}
+
+void main() {
+  vec3 col = texture(u_scene, v_uv).rgb;
+  float raw_d = texture(u_depth, v_uv).r;
+  vec4 cl = texture(u_clouds, v_uv);
+  vec3 bloom = texture(u_bloom, v_uv).rgb;
+
+  float fog_thick = u_post.x;
+  float overcast = u_post.y;
+  float bloom_str = u_post.z;
+  float rain = u_post.w;
+  float style = u_grade.x;
+  float flash = u_grade.y;
+
+  if (raw_d < 0.9999) {
+    vec2 ndc = v_uv * 2.0 - 1.0;
+    vec4 wp = u_inv_vp * vec4(ndc, raw_d * 2.0 - 1.0, 1.0);
+    vec3 wpos = wp.xyz / wp.w;
+    vec3 to_p = wpos - u_cam_pos;
+    float dist = length(to_p);
+    vec3 rd = to_p / max(dist, 0.001);
+
+    float fog = 1.0 - exp(-pow(max(dist - 42.0, 0.0) * fog_thick, 1.35));
+    float sun_el = max(u_sun_dir.y, 0.06);
+    float sdot = max(dot(rd, normalize(u_sun_dir)), 0.0);
+    vec3 mist_day = mix(vec3(0.36, 0.64, 0.88), vec3(0.95, 0.50, 0.24), smoothstep(0.42, 0.10, sun_el));
+    mist_day += vec3(0.45, 0.28, 0.14) * pow(sdot, 4.0) * (1.0 - overcast * 0.8);
+    vec3 mist_storm = vec3(0.08, 0.11, 0.17) + vec3(0.45, 0.58, 0.85) * flash * 0.6;
+    vec3 mist_col = mix(mist_day, mist_storm, overcast * 0.88);
+    col = mix(col, mist_col, clamp(fog, 0.0, 0.52));
+  }
+
+  col = col * (1.0 - cl.a) + cl.rgb;
+  col += bloom * bloom_str;
+
+  // Crisp razor-thin 1-2px diagonal storm rain needles (zero blocky bars!).
+  if (rain > 0.05) {
+    vec2 ruv1 = vec2(v_uv.x * 230.0 + v_uv.y * 36.0, v_uv.y * 9.0 - u_time * 12.0);
+    vec2 f1 = fract(ruv1);
+    float needle1 = smoothstep(0.42, 0.50, f1.x) * smoothstep(0.58, 0.50, f1.x) * smoothstep(0.0, 0.25, f1.y) * smoothstep(1.0, 0.35, f1.y);
+    float m1 = step(0.84, h21(floor(ruv1)));
+    vec2 ruv2 = vec2(v_uv.x * 380.0 + v_uv.y * 56.0, v_uv.y * 14.0 - u_time * 16.5);
+    vec2 f2 = fract(ruv2);
+    float needle2 = smoothstep(0.40, 0.50, f2.x) * smoothstep(0.60, 0.50, f2.x) * smoothstep(0.0, 0.30, f2.y) * smoothstep(1.0, 0.40, f2.y);
+    float m2 = step(0.88, h21(floor(ruv2)));
+    col += vec3(0.58, 0.72, 0.88) * (needle1 * m1 * 0.26 + needle2 * m2 * 0.16) * rain * (1.0 + flash * 1.6);
+  }
+
+  vec3 srgb = pow(aces(col * 1.05), vec3(1.0 / 2.2));
+
+  if (style > 0.5 && style < 1.5) {
+    float lum = dot(srgb, vec3(0.299, 0.587, 0.114));
+    srgb = clamp(mix(vec3(lum), srgb, 1.24), 0.0, 1.0);
+  } else if (style >= 1.5 && style < 2.5) {
+    float lum = dot(srgb, vec3(0.299, 0.587, 0.114));
+    float hi = smoothstep(0.68, 0.95, srgb.r - srgb.b);
+    srgb = mix(vec3(smoothstep(0.04, 0.94, lum)), srgb, hi * 0.85);
+  } else if (style >= 2.5) {
+    vec2 px = vec2(u_grade.z, u_grade.w) * 1.5;
+    float d0 = texture(u_depth, v_uv).r;
+    float dx = abs(texture(u_depth, v_uv + vec2(px.x, 0.0)).r - d0) + abs(texture(u_depth, v_uv - vec2(px.x, 0.0)).r - d0);
+    float dy = abs(texture(u_depth, v_uv + vec2(0.0, px.y)).r - d0) + abs(texture(u_depth, v_uv - vec2(0.0, px.y)).r - d0);
+    srgb = mix(srgb, vec3(0.08, 0.10, 0.14), smoothstep(0.0022, 0.0095, dx + dy) * 0.78);
+  }
+
+  vec2 centered = v_uv - 0.5;
+  srgb *= (1.0 - dot(centered, centered) * 0.24);
+  float dither = (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+  o_col = vec4(clamp(srgb + dither, 0.0, 1.0), 1.0);
+}
+"##
