@@ -77,31 +77,71 @@ priv fn relief_texture(n: u64, h: [f32], extra: [f32], steep: f32) -> Vec<u8> {
 
 pub fn unit_byte(v: f32) -> u8 { (std.f32.clamp(v, 0.0f32, 1.0f32) * 255.0f32 + 0.5f32).to_u8() }
 
-/// Smooth ropy lava: soft lobes with deep seams, some of them wrinkled into arcs.
+/// Ropy lava as it lies: long tongues with round fronts, poured one over the other the same way, coiled
+/// ropes on some of them, and rubble in the gaps. The fourth channel is under 0.25 on rubble and above
+/// 0.4 on a tongue, lighter or darker from one to the next.
 pub fn lava_texture(n: u64) -> Vec<u8> {
     let h: Vec<f32> = Vec.filled(n * n, 0.0f32)
     let extra: Vec<f32> = Vec.filled(n * n, 0.0f32)
+    let wave: Vec<f32> = Vec.filled(n * n, 0.0f32)
     for y in 0..n {
         for x in 0..n {
             let u = x.to_f32() / n.to_f32()
             let v = y.to_f32() / n.to_f32()
-            let wu = u + (layered(u, v, 5i32, 21u32) - 0.5f32) * 0.16f32
-            let wv = v + (layered(u, v, 5i32, 31u32) - 0.5f32) * 0.16f32
-            let big = cells(wu, wv, 5i32, 3u32)
-            let small = cells(wu, wv, 13i32, 5u32)
-            let lobe = 1.0f32 - std.f32.exp(-(big.f2 - big.f1) * 5.0f32)
-            let toe = 1.0f32 - std.f32.exp(-(small.f2 - small.f1) * 6.0f32)
-            // Wrinkles run in arcs around a point outside the lobe.
-            let turn = big.id * 6.2831853f32
-            let ax = big.dx + std.f32.cos(turn) * 0.9f32
-            let ay = big.dy + std.f32.sin(turn) * 0.9f32
-            let arc = std.f32.sin(std.f32.sqrt(ax * ax + ay * ay) * 34.0f32 + layered(u, v, 9i32, 41u32) * 4.0f32)
-            let ropes = if big.id > 0.45f32 { 0.075f32 } else { 0.012f32 }
-            h[y * n + x] = lobe * 0.68f32 + toe * 0.2f32 * lobe + arc * ropes * lobe + layered(u, v, 24i32, 51u32) * 0.06f32
-            extra[y * n + x] = big.id * 0.5f32 + layered(u, v, 8i32, 61u32) * 0.5f32
+            let c = cells(u, v, 30i32, 3u32)
+            h[y * n + x] = 0.26f32 * std.f32.sqrt(std.f32.max(1.0f32 - c.f1 * c.f1 * 1.5f32, 0.0f32)) * (0.4f32 + 0.6f32 * c.id)
+            extra[y * n + x] = 0.22f32 * c.id
+            wave[y * n + x] = soft_noise(u, v, 6i32, 21u32) * 0.7f32 + soft_noise(u, v, 15i32, 22u32) * 0.3f32 - 0.5f32
         }
     }
-    relief_texture(n, h, extra, n.to_f32() * 0.022f32)
+    for k in 0i32..64i32 { pour(mut h, mut extra, wave, n, k) }
+    relief_texture(n, h, extra, n.to_f32() * 0.018f32)
+}
+
+/// Lays one tongue of lava over what is there.
+priv fn pour(mut h: Vec<f32>, mut extra: Vec<f32>, wave: [f32], n: u64, k: i32) {
+    let side = n.to_f32()
+    // Centres walk the golden ratio, so the tongues spread evenly.
+    let mx = ((k.to_f32() * 0.754878f32) % 1.0f32 * side).to_i32()
+    let my = ((k.to_f32() * 0.569840f32) % 1.0f32 * side).to_i32()
+    let long = side * (0.12f32 + 0.15f32 * chance(k, 1i32, 97i32, 5u32))
+    let broad = side * (0.048f32 + 0.05f32 * chance(k, 2i32, 97i32, 5u32))
+    let turn = chance(k, 3i32, 97i32, 5u32) - 0.5f32
+    let ropes = chance(k, 4i32, 97i32, 5u32) > 0.5f32
+    let hue = chance(k, 5i32, 97i32, 5u32)
+    let (cs, sn) = (std.f32.cos(turn), std.f32.sin(turn))
+    let reach = long.to_i32() + 6i32
+    for oy in -reach..=reach {
+        for ox in -reach..=reach {
+            let across = oy.to_f32() * cs - ox.to_f32() * sn
+            if std.f32.abs(across) > broad * 1.7f32 { continue }
+            let at = wrapped(my + oy, n) * n + wrapped(mx + ox, n)
+            let along = (ox.to_f32() * cs + oy.to_f32() * sn) / long
+            let w = wave[at]
+            let t = across / broad + w * 0.75f32
+            // Narrow where it came from, full at the front.
+            let slim = 0.55f32 + 0.45f32 * std.f32.smoothstep(-1.0f32, 0.35f32, along)
+            let s = along + w * 0.22f32
+            let q = t * t / (slim * slim) + s * s * s * s
+            if q >= 1.0f32 { continue }
+            let dome = std.f32.sqrt(std.f32.sqrt(1.0f32 - q))
+            let coil = 0.022f32 * std.f32.sin(t * 7.0f32 + w * 9.0f32)
+            if ropes {
+                // Ropes bow around a point upstream and are strongest near the front.
+                let ax = (s + 0.55f32) * long
+                let r = std.f32.sqrt(ax * ax + across * across * 1.5f32) / side * 40.0f32
+                let ridge = 1.0f32 - std.f32.abs(std.f32.sin(r * 3.14159f32))
+                coil = -0.13f32 * ridge * ridge * std.f32.smoothstep(-0.25f32, 0.15f32, s) * std.f32.min((1.0f32 - q) * 2.2f32, 1.0f32)
+            }
+            h[at] = 0.16f32 + (0.60f32 + 0.20f32 * hue) * dome + coil
+            extra[at] = 0.42f32 + 0.5f32 * hue + coil * 0.8f32
+        }
+    }
+}
+
+priv fn wrapped(i: i32, n: u64) -> u64 {
+    let m = n.to_i32()
+    ((i % m + m) % m).to_u64()
 }
 
 /// Turf: small soft clumps. The fourth channel is a wide, slow noise used for colour and cloud shade.

@@ -187,6 +187,9 @@ priv fn Town.raise(t: Town, mut c: world3d.Cell, l: Lot, x: f32, y: f32, h: f32)
     } }
 }
 
+/// Halemaʻumaʻu, the steaming crater within Kīlauea's caldera, in metres on the map.
+const VENT: (f64, f64) = (89486.0, 67507.0)
+
 /// Fair-weather clouds: they gather along the slopes, and the high mountains stand clear above them.
 pub fn Town.clouds(t: Town, land: world3d.Terrain, i: i32, j: i32, size: f64) -> world3d.Cell {
     let c = world3d.Cell { i: i, j: j, grain: 20u32, top: 2300.0f32, low: 1200.0f32, stands: Vec.new() }
@@ -195,6 +198,21 @@ pub fn Town.clouds(t: Town, land: world3d.Terrain, i: i32, j: i32, size: f64) ->
     let x0 = i.to_f64() * size
     let y0 = j.to_f64() * size
     let ground = land.height(ISLAND, x0 + size * 0.5, y0 + size * 0.5)
+    // Steam stands over the crater and leans with the trade wind.
+    let (vx, vy) = ((VENT.0 - x0).to_f32(), (VENT.1 - y0).to_f32())
+    if vx >= 0.0f32 && vy >= 0.0f32 && vx < size.to_f32() && vy < size.to_f32() {
+        let foot = land.height(ISLAND, VENT.0, VENT.1)
+        for k in 0..16u32 {
+            let up = k.to_f32() / 15.0f32
+            let s = 0.5f32 + 1.25f32 * up
+            c.stands.push(world3d.Stand {
+                model: t.ids[7u64 + (k % 2u32).to_u64()], x: vx - 250.0f32 * up * up + 14.0f32 * std.f32.sin(k.to_f32() * 2.3f32), y: vy - 170.0f32 * up * up, h: foot - 10.0f32 + 330.0f32 * up, yaw: k.to_f32() * 1.9f32,
+                wide: s, tall: s * 1.7f32, deep: s, tint: 0x96979cu32, trim: 0x808080u32,
+            })
+        }
+        c.low = foot
+        return c
+    }
     if ground > 1150.0f32 { return c }
     if d.roll() > (if ground > 150.0f32 { 0.72f32 } else { 0.34f32 }) { return c }
     let n = 1u32 + (d.roll() * 2.9f32).to_u32()

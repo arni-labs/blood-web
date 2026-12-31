@@ -8,7 +8,8 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     s.elapsed += dt
     s.view_w = if fi.width > 1.0f32 { fi.width } else { 1280.0f32 }
     s.view_h = if fi.height > 1.0f32 { fi.height } else { 720.0f32 }
-    let dpr = std.f32.clamp(fi.dpr, 0.75f32, 2.0f32)
+    let small = std.f32.min(s.view_w, s.view_h) < 520.0f32
+    let dpr = std.f32.clamp(fi.dpr, 0.75f32, 2.0f32) * keep_pace(mut s, fi.dt)
     s.travel.eye.aspect = s.view_w / s.view_h
     // A tall phone sees less to the sides, so it gets a wider lens.
     s.travel.eye.fov = if s.view_w < s.view_h { 1.22f32 } else { 1.02f32 }
@@ -16,13 +17,31 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     let g = web.GpuBuf.new()
     if !s.gpu_ready {
         s.land.upload_basics(mut g)
+        // A phone holds less and shows less, so real trees and houses end nearer.
+        if small {
+            s.land.limit(112u64)
+            s.props.layers[TREES].reach = 620.0f32
+            s.props.layers[HOUSES].reach = 1700.0f32
+            s.props.layers[STONES].reach = 170.0f32
+        }
         s.gpu_ready = true
     }
     s.land.unpack_one(ISLAND, mut g)
     s.props.upload(mut g)
+    if !s.ashore && !s.dragging { s.travel.eye.yaw += dt * 0.010f32 }
     let _ = s.travel.step(s.land, dt)
+    // A storm dims the sun and thickens the air; it comes and goes over some seconds.
+    s.gloom += ((if s.island.status == "Storming" { 1.0f32 } else if s.island.status == "Brewing" { 0.35f32 } else { 0.0f32 }) - s.gloom) * std.f32.min(dt * 0.35f32, 1.0f32)
+    s.weather = world3d.Weather.morning()
+    s.weather.sun_col = s.weather.sun_col.scale(1.0f32 - 0.55f32 * s.gloom)
+    s.weather.sky_col = s.weather.sky_col.scale(1.0f32 - 0.22f32 * s.gloom)
+    s.weather.haze = s.weather.haze.scale(1.0f32 - 0.25f32 * s.gloom)
+    s.weather.haze_per_m *= 1.0f32 + 3.0f32 * s.gloom
     s.travel.eye.above = above_ground(s)
-    if s.props.loaded && s.land.ready { plant_more(mut s) }
+    if s.props.loaded && s.land.ready {
+        plant_more(mut s)
+        if s.ashore && s.frame_seq % 8u64 == 0u64 { s.props.put_cell(MARKERS, marks_cell(s)) }
+    }
     draw_world(mut s, mut g, dpr)
     c.gpu("#stage", g.to_vec())
 
@@ -45,14 +64,31 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
         s.poll_acc = 0.0f32
         fetch_world(s, mut c)
     }
-    let need_dom = false
+    let need_dom = refresh_words(mut s, dt)
     if s.toast_age < 4.0f32 {
         let shown = s.toast_age < 3.2f32
         s.toast_age += dt
-        need_dom = shown && s.toast_age >= 3.2f32
+        need_dom = need_dom || (shown && s.toast_age >= 3.2f32)
     }
     if !need_dom { c.skip_draw() }
     true
+}
+
+/// Share of the full resolution to draw at: it gives way when frames come late, and comes back slowly.
+priv fn keep_pace(mut s: State, dt: f32) -> f32 {
+    // A pause of the whole page says nothing about drawing.
+    if dt > 0.25f32 || dt <= 0.0f32 { return s.sharp }
+    s.pace += (dt - s.pace) * 0.04f32
+    s.pace_age += dt
+    if s.pace > 0.0225f32 && s.pace_age > 1.2f32 && s.sharp > 0.5f32 {
+        s.sharp = std.f32.max(s.sharp * 0.86f32, 0.5f32)
+        s.pace_age = 0.0f32
+        s.pace_falls += 1.0f32
+    } else if s.pace < 0.0178f32 && s.sharp < 1.0f32 && s.pace_age > 6.0f32 * (1.0f32 + s.pace_falls) {
+        s.sharp = std.f32.min(s.sharp * 1.12f32, 1.0f32)
+        s.pace_age = 0.0f32
+    }
+    s.sharp
 }
 
 priv fn above_ground(s: State) -> f32 { s.travel.eye.h - std.f32.max(s.land.height(ISLAND, s.travel.eye.x, s.travel.eye.y), 0.0f32) }
@@ -61,7 +97,7 @@ priv fn above_ground(s: State) -> f32 { s.travel.eye.h - std.f32.max(s.land.heig
 priv fn plant_more(mut s: State) {
     if s.frame_seq % 64u64 == 0u64 { s.props.trim(s.travel.eye) }
     let high = above_ground(s)
-    for n in 0..s.props.layers.len() {
+    for n in 0..MARKERS {
         // From high up only the trees show.
         if high > s.props.layers[n].reach * 1.2f32 { continue }
         let turns: u64 = if n == TREES { 4u64 } else { 2u64 }
@@ -76,8 +112,9 @@ priv fn plant_more(mut s: State) {
 
 priv fn draw_world(mut s: State, mut g: web.GpuBuf, dpr: f32) {
     let shot = world3d.Shot.new(s.travel.eye, s.weather, s.elapsed)
-    let patches = s.land.pick(ISLAND, shot, 1.0f32)
+    let patches = s.land.pick(ISLAND, shot, if s.props.layers[TREES].reach < 900.0f32 { 0.8f32 } else { 1.0f32 })
     shot.trees_on = s.props.loaded
+    shot.tree_reach = s.props.layers[TREES].reach
     s.props.arrange(mut g, shot, 120.0f32)
     if above_ground(s) < 260.0f32 { s.props.cast(mut g, mut shot, 76.0f32) }
     g.bind_fbo(0u32)
@@ -92,4 +129,36 @@ priv fn draw_world(mut s: State, mut g: web.GpuBuf, dpr: f32) {
         g.set_cull(web.GPU_CULL_NONE)
         s.land.sea(mut g, shot, patches, distant)
     }
+}
+
+/// Keeps the words over the view true: names appear when the view holds still, and the place line follows you.
+priv fn refresh_words(mut s: State, dt: f32) -> bool {
+    if !s.ashore { return false }
+    let changed = false
+    let e: view world3d.Eye = s.travel.eye
+    let v = s.travel.speed
+    let moving = s.travel.trip.on || s.dragging || v.x * v.x + v.y * v.y + v.z * v.z > 0.09f32 + e.above * e.above * 0.00002f32
+    s.still = if moving { 0.0f32 } else { s.still + dt }
+    if moving && !s.tags.is_empty() { s.tags = Vec.new(); changed = true }
+    if !moving && s.still > 0.35f32 && s.still - dt <= 0.35f32 { s.tags = place_tags(s); changed = true }
+    s.here_age += dt
+    if s.here_age < 0.5f32 { return changed }
+    s.here_age = 0.0f32
+    let near = nearest_zone(s.zones, s.travel.eye.x, s.travel.eye.y, 1400.0f32)
+    let name = match find_zone(s.zones, near) {
+        .Some(z) => spot_for(z).name,
+        .None => match find_zone(s.zones, nearest_zone(s.zones, s.travel.eye.x, s.travel.eye.y, 12000.0f32)) { .Some(z) => "Near ${spot_for(z).name}", .None => "Hawaiʻi Island" },
+    }
+    let up = above_ground(s)
+    let ground = std.f32.max(s.travel.eye.h - up, 0.0f32)
+    let height = if s.travel.flying && up > 6.0f32 { "${round_height(up)} m up" } else { "${round_height(ground)} m above the sea" }
+    if name != s.here_name || height != s.here_height || energy_now(s) < 100i32 { changed = true }
+    s.here_name = name
+    s.here_height = height
+    changed
+}
+
+priv fn round_height(h: f32) -> i32 {
+    let step: f32 = if h > 2000.0f32 { 50.0f32 } else if h > 200.0f32 { 10.0f32 } else if h > 40.0f32 { 5.0f32 } else { 1.0f32 }
+    (std.f32.floor(h / step + 0.5f32) * step).to_i32()
 }

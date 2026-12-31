@@ -20,7 +20,7 @@ vec3 finish(vec3 c) {
 }
 vec3 haze_colour(vec3 dir) {
   float s = max(dot(normalize(dir), u_sun), 0.0);
-  return u_haze + u_sun_col * vec3(0.10, 0.075, 0.05) * pow(s, 6.0);
+  return u_haze + u_sun_col * (vec3(0.13, 0.085, 0.045) * pow(s, 5.0) + vec3(0.045, 0.028, 0.010) * s);
 }
 vec3 through_air(vec3 c, vec3 rel) {
   float d = length(rel);
@@ -76,16 +76,25 @@ uniform sampler2D u_lava;
 uniform sampler2D u_turf;
 uniform sampler2D u_crown;
 uniform vec4 u_tile;
+uniform vec2 u_map;      // where the tile lies in the repeat of the patterns
 uniform vec2 u_trees;    // x: how far real trees are planted, y: 1 when this tile has them
 out vec4 o_col;
 //LIGHT
 //SHADOW
 vec2 tilt(vec4 t) { return t.xy * 2.0 - 1.0; }
+// A texture laid in patches, each from another part of it, so that no repeat shows.
+vec4 patched(sampler2D t, vec2 p, float k) {
+  float l = k * 7.0, i = floor(l);
+  vec2 dx = dFdx(p), dy = dFdy(p);
+  vec4 a = textureGrad(t, p + sin(vec2(3.0, 7.0) * i) * 0.5, dx, dy);
+  vec4 b = textureGrad(t, p + sin(vec2(3.0, 7.0) * (i + 1.0)) * 0.5, dx, dy);
+  return mix(a, b, smoothstep(0.40, 0.60, l - i + (b.b - a.b) * 0.35));
+}
 void main() {
   if (v_h < -60.0) discard;
   float dist = length(v_rel);
   vec2 uv = (v_g + 0.5) / 257.0;
-  vec2 m = v_g * u_tile.x;                       // metres inside the tile
+  vec2 m = u_map + v_g * u_tile.x;               // metres on the map
   vec4 g = texture(u_ground, uv);
   vec4 lay = texture(u_lay, uv);
   vec2 slope = lay.xy * 2.0 - 1.0;
@@ -94,12 +103,12 @@ void main() {
   float near = 1.0 - smoothstep(60.0, 420.0, dist);
   float mid = 1.0 - smoothstep(700.0, 5000.0, dist);
 
-  vec4 lavaA = texture(u_lava, m / 10.0);
-  vec4 lavaB = texture(u_lava, m.yx / 64.0);
-  vec4 lavaC = texture(u_lava, m / 640.0);
   vec4 turf = texture(u_turf, m / 8.0);
   vec4 wide = texture(u_turf, m / 320.0);
   vec4 huge = texture(u_turf, m / 5120.0);
+  vec4 lavaA = patched(u_lava, m / 20.0, wide.a);
+  vec4 lavaB = patched(u_lava, m / 160.0, huge.a);
+  vec4 lavaC = texture(u_lava, m / 1280.0);
 
   // Rock against plants: the rock's own height decides the last bit, so edges are lobes, not blurs.
   float bare = g.r + (lavaB.b - 0.5) * 0.34 * mid + (lavaA.b - 0.55) * 0.22 * near + (wide.a - 0.5) * 0.18;
@@ -112,25 +121,28 @@ void main() {
   vec3 dry = mix(vec3(0.385, 0.295, 0.125), vec3(0.285, 0.275, 0.090), wide.a);
   vec3 lush = mix(vec3(0.115, 0.235, 0.026), vec3(0.185, 0.315, 0.036), wide.a);
   vec3 plant = mix(dry, lush, smoothstep(0.16, 0.62, tone));
+  // High on the mountains the pasture gives way to dry scrub.
+  plant = mix(plant, mix(vec3(0.255, 0.205, 0.090), vec3(0.170, 0.190, 0.060), wide.a), 0.75 * smoothstep(1350.0, 2100.0, v_h));
   plant *= 0.86 + 0.26 * mix(0.5, turf.b, near);
-  // Lava: warm charcoal when young, rust brown with age.
-  vec3 young = mix(vec3(0.050, 0.042, 0.043), vec3(0.082, 0.068, 0.066), lavaB.a);
-  vec3 old = mix(vec3(0.165, 0.098, 0.066), vec3(0.235, 0.150, 0.098), lavaB.a);
-  vec3 rock = mix(young, old, smoothstep(0.12, 0.80, g.a + (lavaC.b - 0.5) * 0.4));
-  float flow = mix(lavaB.b, turf.b * 0.4 + wide.b * 0.6, 0.55);
-  // Fresh lava keeps its ropes and cracks; old cinder has worn smooth.
-  float worn = smoothstep(0.25, 0.75, g.a);
-  rock *= mix(1.0, mix(0.50 + 0.72 * lavaA.b, 0.80 + 0.20 * lavaA.b + 0.16 * (turf.b - 0.4), worn), near) * mix(1.0, 0.80 + 0.32 * flow, mid * (1.0 - smoothstep(300.0, 1600.0, dist) * 0.8));
+  // Lava: sheets of plum-grey charcoal when young, rust brown with age, dark rubble in the seams between.
+  float rust = smoothstep(0.40, 1.02, g.a + (lavaC.a - 0.6) * 0.42 + (wide.a - 0.5) * 0.14);
+  vec3 sheet = mix(vec3(0.079, 0.070, 0.080), vec3(0.205, 0.128, 0.086), rust);
+  vec3 rubble = mix(vec3(0.042, 0.032, 0.033), vec3(0.120, 0.066, 0.043), rust);
+  float laidA = smoothstep(0.24, 0.36, lavaA.a), laidB = smoothstep(0.24, 0.36, lavaB.a);
+  float worn = smoothstep(0.35, 0.85, rust);
+  vec3 rock = sheet * (0.90 + 0.22 * (lavaC.a - 0.5));
+  rock = mix(rock, mix(rubble, sheet * (0.70 + 0.46 * lavaB.a), laidB), mid * mix(0.62, 0.30, worn));
+  rock = mix(rock, mix(rubble, rock * (0.74 + 0.44 * lavaA.a), laidA), near * mix(0.92, 0.40, worn));
   vec3 grain = mix(vec3(0.075, 0.066, 0.068), vec3(0.56, 0.45, 0.31), smoothstep(0.2, 0.7, g.a));
   grain *= 0.94 + 0.10 * turf.a;
 
   vec2 bend = slope;
-  bend += tilt(lavaA) * bare * (1.0 - sand) * near * mix(0.85, 0.22, worn);
-  bend += tilt(lavaB) * bare * (1.0 - sand) * mid * 0.26 + tilt(wide) * bare * (1.0 - sand) * mid * 0.30;
+  bend += tilt(lavaA) * bare * (1.0 - sand) * near * mix(0.80, 0.30, worn);
+  bend += tilt(lavaB) * bare * (1.0 - sand) * mid * mix(0.42, 0.22, worn);
   bend += tilt(turf) * (1.0 - bare) * (1.0 - sand) * near * 0.30;
 
   vec3 col = mix(plant, rock, bare);
-  float ao = mix(1.0, mix(1.0, mix(0.45 + 0.55 * lavaA.b, 1.0, worn * 0.8), near), bare * (1.0 - sand));
+  float ao = mix(1.0, mix(1.0, mix(0.50 + 0.62 * lavaA.b, 1.0, worn * 0.7), near), bare * (1.0 - sand));
   col = mix(col, grain, sand);
 
   // Woods far off: round crowns pressed together. Close by, real trees stand here instead.
@@ -186,6 +198,7 @@ uniform sampler2D u_lay;
 uniform sampler2D u_turf;
 uniform sampler2D u_lava;
 uniform vec4 u_tile;
+uniform vec2 u_map;      // where the tile lies in the repeat of the patterns
 uniform vec4 u_sea;      // x: 1 for open sea with no tile under it
 out vec4 o_col;
 //LIGHT
@@ -194,7 +207,7 @@ float deep_at(ivec2 p) { return texelFetch(u_relief, clamp(p, ivec2(0), ivec2(25
 void main() {
   float dist = length(v_rel);
   vec3 eye = normalize(v_rel);
-  vec2 m = v_g * u_tile.x;
+  vec2 m = u_map + v_g * u_tile.x;
   float depth = 60.0;
   float shore = -1000.0;
   if (u_sea.x < 0.5) {

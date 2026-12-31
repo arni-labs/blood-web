@@ -1,0 +1,119 @@
+/// What to do next. Every suggestion is read from Temper's own records: nothing here is kept apart from them.
+namespace kona3d
+
+@derive(Copy, Eq)
+pub enum Act { Wait, Survey, Measure, Plant, Shield, Harvest, Clear, Go }
+
+pub struct Step {
+    pub act: Act
+    pub title: str
+    pub note: str
+    pub button: str
+    pub cost: i32
+    /// What the move needs: a sense, a crop or a zone id.
+    pub with: str
+}
+
+priv fn step(act: Act, move title: str, move note: str, move button: str, cost: i32, move with: str) -> Step { Step { act, title, note, button, cost, with } }
+
+/// How well a crop likes a place, from what is known of it: 3 for every need met, less for every miss.
+pub fn liking(c: CropSpec, m: Meters) -> i32 {
+    let sum = 0i32
+    for n in [(c.s0, c.lo0, c.hi0), (c.s1, c.lo1, c.hi1), (c.s2, c.lo2, c.hi2)] {
+        let v = m.get(n.0)
+        if v < 0i32 { continue }
+        sum += if v < n.1 { (v - n.1) * 2i32 } else if v > n.2 { (n.2 - v) * 2i32 } else { 3i32 }
+    }
+    sum
+}
+
+pub fn best_crop(z: ZoneState, ring: i32) -> CropSpec {
+    let all = all_crops()
+    let m = effective_meters(z)
+    let best = 0u64
+    let most = -99i32
+    for i in 0u64..11u64 {
+        if all[i].ring > ring { continue }
+        // The same crop twice tires the soil.
+        let k = liking(all[i], m) - (if all[i].id == z.last_crop { 4i32 } else { 0i32 })
+        if k > most { most = k; best = i }
+    }
+    all[best].clone()
+}
+
+/// "sun 7, rain 6": the readings known so far, in words.
+pub fn readings(m: Meters) -> str {
+    let out = ""
+    for i in 0u32..6u32 {
+        let v = m.get(i)
+        if v < 0i32 { continue }
+        let one = "${sense_plain(i)} $v"
+        out = if out.is_empty() { one } else { "$out, $one" }
+    }
+    out
+}
+
+pub fn sense_plain(i: u32) -> str {
+    if i == 0u32 { "sun" } else if i == 1u32 { "rain" } else if i == 2u32 { "wind" } else if i == 3u32 { "heat" } else if i == 4u32 { "vog" } else { "soil" }
+}
+
+pub fn next_step(s: State) -> Step {
+    let .Some(me) = find_me(s) else { return step(.Wait, "One moment", "The island is looking up your name.", "", 0i32, "") }
+    if !s.headed.is_empty() {
+        let name = match find_zone(s.zones, s.headed) { .Some(z) => spot_for(z).name, .None => "the next place" }
+        return step(.Wait, "On the way to $name", "Look around while you travel.", "", 0i32, "")
+    }
+    let .Some(z) = find_zone(s.zones, me.at) else { return step(.Wait, "One moment", "Finding where you are.", "", 0i32, "") }
+    let spot = spot_for(z)
+    if z.status == "Uncharted" { return step(.Survey, "Survey ${spot.name}", "Nobody has charted this place yet. Find out how much sun and rain it gets.", "Survey", COST_SURVEY, "") }
+    if z.status == "Ripe" && z.planted_by == me.id { return step(.Harvest, "Harvest the ${crop_name(z.crop)}", "It is ripe. Pick it before the next storm does.", "Harvest", COST_HARVEST, "") }
+    if z.status == "Wilted" && z.planted_by == me.id {
+        let why = if z.verdict.is_empty() { "It did not suit the place." } else { z.verdict.clone() }
+        return step(.Clear, "The ${crop_name(z.crop)} wilted", why, "Clear the ground", COST_CLEAR, "")
+    }
+    if z.status == "Open" {
+        for i in 2u32..6u32 {
+            if z.known.get(i) >= 0i32 { continue }
+            return step(.Measure, "Measure the ${sense_plain(i)}", "Known so far: ${readings(z.known)}. The more you know, the surer the harvest.", "Measure", COST_PROBE, sense_name(i))
+        }
+        let c = best_crop(z, s.island.ring)
+        let m = effective_meters(z)
+        let hope = if liking(c, m) >= 5i32 { "Of all your seeds it suits this climate best" } else { "None of your seeds love this climate, and it has the best chance" }
+        return step(.Plant, "Plant ${c.name}", "$hope: ${readings(m)}.", "Plant", COST_PLANT, c.id)
+    }
+    if z.status == "Growing" && z.planted_by == me.id && z.shield.is_empty() {
+        return step(.Shield, "Shelter the ${crop_name(z.crop)}", "It is growing. A shield keeps the next storm off.", "Choose a shield", COST_BUILD, "")
+    }
+    let next = nearest_uncharted(s, z)
+    if next is .Some(n) {
+        let t = spot_for(n)
+        return step(.Go, "Travel to ${t.name}", t.note, "Go there", hex_apart(z.q, z.r, n.q, n.r) * 2i32, n.id)
+    }
+    step(.Wait, "The whole ring is charted", "Tend your crops, or visit a place you like. New ground rises when the island is ready.", "", 0i32, "")
+}
+
+priv fn nearest_uncharted(s: State, from: ZoneState) -> Option<ZoneState> {
+    let best: Option<ZoneState> = .None
+    let least = 1.0e12f32
+    for z in s.zones {
+        if z.status != "Uncharted" || z.id == from.id { continue }
+        let dx = z.wx - from.wx
+        let dy = z.wz - from.wz
+        let d = dx * dx + dy * dy
+        if d < least { least = d; best = .Some(z.clone()) }
+    }
+    best
+}
+
+/// The next stop on the way to a zone: as near to it as one walk allows.
+pub fn stop_toward(zones: [ZoneState], from: ZoneState, to: ZoneState) -> str {
+    if hex_apart(from.q, from.r, to.q, to.r) <= REACH { return to.id.clone() }
+    let best = to.id.clone()
+    let least = 999i32
+    for z in zones {
+        if z.id == from.id || hex_apart(from.q, from.r, z.q, z.r) > REACH { continue }
+        let d = hex_apart(z.q, z.r, to.q, to.r)
+        if d < least { least = d; best = z.id.clone() }
+    }
+    best
+}

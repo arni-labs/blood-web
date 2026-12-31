@@ -200,7 +200,19 @@ priv fn Island.fill_heights(w: Island, k: world3d.TileKey, square: Option<Square
         for r in 0..257u64 { for c in 0..257u64 { out[r * 257u64 + c] = h.px[(r0 + r) * h.w + c0 + c] } }
         return
     }
-    let .Some(s) = square else { return }
+    let .Some(s) = square else {
+        // A level 6 tile without a fine square of its own takes its heights from the 20 m survey.
+        let h: view Heights = w.heights[WIDE_LEVEL.to_u64()]
+        for r in 0..257u64 {
+            for c in 0..257u64 {
+                let at = (k.j.to_u64() * 128u64 + r / 2u64) * h.w + k.i.to_u64() * 128u64 + c / 2u64
+                let across = c % 2u64
+                let up = (r % 2u64) * h.w
+                out[r * 257u64 + c] = (h.px[at] + h.px[at + across] + h.px[at + up] + h.px[at + up + across]) * 0.25f32
+            }
+        }
+        return
+    }
     let fold = 1u64 << (FINE_LEVEL - k.level).to_u64()
     let tiles = 1u32 << (k.level - SQUARE_LEVEL)
     let c0 = (k.i % tiles).to_u64() * 256u64 * fold

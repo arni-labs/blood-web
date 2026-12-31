@@ -13,12 +13,13 @@ pub fn new_layers() -> Vec<world3d.Layer> {
     l.push(world3d.Layer.new(16.0, 56.0f32, 26.0f32, 60.0f32, false))
     l.push(world3d.Layer.new(256.0, 2600.0f32, 6.0f32, 24.0f32, true))
     l.push(world3d.Layer.new(5200.0, 44000.0f32, 3.5f32, 11.0f32, false))
+    l.push(world3d.Layer.new(ISLAND.size, 260000.0f32, 9.0f32, 60.0f32, true))
     l
 }
 
 /// Model numbers by use, looked up once the models are here.
 @derive(web.Wire, std.Default)
-pub struct Seeds { pub ids: Vec<u32> = [] }
+pub struct Seeds { pub ids: Vec<u32> = [], pub glades: Vec<Glade> = [] }
 const NAMES: [str; 24] = [
     "palm", "palm_young", "monkeypod", "mango", "grove", "ohia", "kiawe", "poinciana", "treefern", "fern", "banana", "hala",
     "ti", "lily", "bunchgrass", "grass", "coffee", "naupaka", "hibiscus", "boulder_a", "boulder_b", "boulder_c", "boulder_d", "boulders",
@@ -42,12 +43,12 @@ const GRASS: u64 = 15u64
 const COFFEE: u64 = 16u64
 const NAUPAKA: u64 = 17u64
 const HIBISCUS: u64 = 18u64
-const BOULDER: u64 = 19u64
+pub const BOULDER: u64 = 19u64
 
 pub fn Seeds.of(p: world3d.Props) -> Seeds {
     let ids: Vec<u32> = Vec.new()
     for n in NAMES { ids.push(p.model(n)) }
-    Seeds { ids: move ids }
+    Seeds { ids: move ids, glades: all_glades() }
 }
 
 pub struct Dice { at: u32 }
@@ -89,6 +90,8 @@ pub fn plant_cell(s: Seeds, town: Town, land: world3d.Terrain, n: u64, i: i32, j
     let step: f32 = if n == TREES { 9.15f32 } else if n == STONES { 3.2f32 } else { 1.34f32 }
     let lots = town.near(x0.to_f32(), y0.to_f32(), size.to_f32())
     let town_here = lots.len() > 1u64
+    let glades: Vec<Glade> = Vec.new()
+    for q in s.glades { if q.x > x0.to_f32() - 90.0f32 && q.x < (x0 + size).to_f32() + 90.0f32 && q.y > y0.to_f32() - 90.0f32 && q.y < (y0 + size).to_f32() + 90.0f32 { glades.push(q) } }
     let across = (size.to_f32() / step).to_u32()
     let dice = Dice.of(i, j, n.to_u32())
     let top = -1000.0f32
@@ -111,6 +114,7 @@ pub fn plant_cell(s: Seeds, town: Town, land: world3d.Terrain, n: u64, i: i32, j
             let pick = if n == TREES { tree_at(soil, mut dice) } else if n == STONES { stone_at(soil, mut dice, row) } else { tuft_at(soil, mut dice) }
             let .Some(p) = pick else { continue }
             if !lots.is_empty() && covered(lots, x0.to_f32() + px, y0.to_f32() + py, if n == TREES { 2.6f32 } else { 0.5f32 }) { continue }
+            if in_glade(glades, x0.to_f32() + px, y0.to_f32() + py, n == TREES) { continue }
             let hue = dice.roll()
             c.stands.push(world3d.Stand {
                 model: s.ids[p.0], x: px, y: py, h: soil.h - 0.06f32, yaw: dice.span(0.0f32, 6.283f32),
@@ -125,6 +129,15 @@ pub fn plant_cell(s: Seeds, town: Town, land: world3d.Terrain, n: u64, i: i32, j
     c
 }
 
+/// Trees keep out of the whole strip of a glade, low plants only out of its garden.
+priv fn in_glade(glades: [Glade], x: f32, y: f32, tree: bool) -> bool {
+    for g in glades {
+        let (side, on) = g.from(x, y)
+        if tree { if std.f32.abs(side) < 21.0f32 && on > -82.0f32 && on < 20.0f32 { return true } } else if std.f32.abs(side) < 13.5f32 && std.f32.abs(on) < 9.0f32 { return true }
+    }
+    false
+}
+
 /// Greens drift from yellow to blue from plant to plant, and dry places pale.
 priv fn leaf_tint(hue: f32, lush: f32) -> u32 {
     let dry = std.f32.clamp(0.45f32 - lush, 0.0f32, 0.45f32)
@@ -137,6 +150,11 @@ priv fn leaf_tint(hue: f32, lush: f32) -> u32 {
 priv fn tree_at(s: Soil, mut d: Dice) -> Option<(u64, f32)> {
     let r = d.roll()
     let q = d.roll()
+    // Young trees take hold in the seams of bare lava, in loose groups.
+    if s.bare > 0.55f32 && s.h > 25.0f32 && s.h < 2150.0f32 && s.road > 3.0f32 && s.wood < 0.4f32 {
+        if r > 0.16f32 * std.f32.smoothstep(0.35f32, 0.8f32, s.heap) { return .None }
+        return .Some((if s.h < 350.0f32 && s.lush < 0.35f32 && q < 0.6f32 { KIAWE } else { OHIA }, d.span(0.28f32, 0.62f32)))
+    }
     if s.road < (if s.town { 1.5f32 } else { 2.6f32 }) || s.shore < 4.5f32 || s.h < 0.7f32 { return .None }
     // Streets and gardens in town: palms and shade trees along the kerb, fruit and flower trees in the yards.
     if s.town && s.h < 420.0f32 {
@@ -200,8 +218,10 @@ priv fn stone_at(s: Soil, mut d: Dice, row: u32) -> Option<(u64, f32)> {
         return .Some((if q < 0.36f32 { HIBISCUS } else if q < 0.62f32 { TI } else if q < 0.84f32 { LILY } else { NAUPAKA }, d.span(0.7f32, 1.15f32)))
     }
     if s.bare > 0.55f32 {
-        if r < 0.020f32 { return .Some((some_stone, d.span(0.4f32, 1.5f32))) }
-        return if r < 0.034f32 && s.h < 2400.0f32 { .Some((BUNCHGRASS, d.span(0.7f32, 1.1f32))) } else { .None }
+        if r < 0.009f32 { return .Some((some_stone, d.span(0.3f32, 0.8f32))) }
+        // Golden grass and ferns gather in the same seams as the trees.
+        let seam = std.f32.smoothstep(0.30f32, 0.75f32, s.heap)
+        return if r < 0.012f32 + 0.13f32 * seam && s.h < 2400.0f32 { .Some((if q < 0.72f32 { BUNCHGRASS } else { FERN }, d.span(0.9f32, 1.7f32))) } else { .None }
     }
     if s.west && s.h > 210.0f32 && s.h < 760.0f32 && s.wood < 0.45f32 && s.lush > 0.42f32 {
         // Coffee stands in rows with room to walk between.

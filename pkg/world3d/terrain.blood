@@ -84,8 +84,8 @@ pub struct Weather {
 /// Late morning on the Kona coast: high sun from the south-east, light sea haze.
 pub fn Weather.morning() -> Weather {
     Weather {
-        sun: game3d.vec3(0.46f32, 0.66f32, 0.59f32).norm(), sun_col: game3d.vec3(2.55f32, 2.28f32, 1.86f32),
-        sky_col: game3d.vec3(0.64f32, 0.78f32, 1.02f32), haze: game3d.vec3(0.50f32, 0.70f32, 0.98f32),
+        sun: game3d.vec3(0.50f32, 0.56f32, 0.60f32).norm(), sun_col: game3d.vec3(2.86f32, 2.36f32, 1.70f32),
+        sky_col: game3d.vec3(0.66f32, 0.76f32, 1.00f32), haze: game3d.vec3(0.62f32, 0.73f32, 0.92f32),
         haze_per_m: 0.000034f32, cloud_shade: 0.8f32,
     }
 }
@@ -138,6 +138,13 @@ priv fn has(list: [u64], v: u64) -> bool {
 pub fn Terrain.slot_of(t: Terrain, key: u64) -> Option<u64> {
     for i in 0..t.slots.len() { if t.slots[i].key == key { return .Some(i) } }
     .None
+}
+
+/// Keeps fewer tiles, for devices with little graphics memory. Call it before any tile is here.
+pub fn Terrain.limit(mut t: Terrain, room: u64) {
+    t.room = std.num.min(t.room, room)
+    let most = t.room.to_u32()
+    t.free.retain { seat => seat < most }
 }
 
 /// File name of the next group worth fetching, nearest first; `.None` when nothing is missing or

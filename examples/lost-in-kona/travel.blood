@@ -27,11 +27,13 @@ pub struct Trip {
     pub from_pitch: f32 = 0.0f32
     pub to_x: f64 = 0.0
     pub to_y: f64 = 0.0
+    /// The height to end at: above the sea, or above the ground there when `near_ground`.
     pub to_h: f32 = 0.0f32
+    pub near_ground: bool = false
     pub to_yaw: f32 = 0.0f32
     pub to_pitch: f32 = 0.0f32
-    /// Whether to stand on the ground on arrival.
-    pub land: bool = false
+    /// How far ahead of the end the thing to look at stands; 0 keeps `to_pitch`.
+    pub ahead: f32 = 0.0f32
 }
 
 @derive(web.Wire)
@@ -48,9 +50,9 @@ pub struct Travel {
 }
 
 pub fn Travel.new() -> Travel {
-    let (x, y) = ISLAND.from_degrees(19.63905, -155.99560)
+    let (x, y) = (14640.0f64, 94020.0f64)
     Travel {
-        eye: world3d.Eye { x: x, y: y, h: 60.0f32, above: 50.0f32, yaw: 1.35f32, pitch: -0.12f32, fov: 1.02f32, aspect: 1.6f32 },
+        eye: world3d.Eye { x: x, y: y, h: 62.0f32, above: 60.0f32, yaw: 0.70f32, pitch: -0.13f32, fov: 1.02f32, aspect: 1.6f32 },
         flying: true, keys: 0u32, pad_x: 0.0f32, pad_y: 0.0f32, speed: game3d.Vec3.zero(), trip: Trip {}, stride: 0.0f32,
     }
 }
@@ -61,16 +63,26 @@ pub fn Travel.look(mut v: Travel, dx: f32, dy: f32) {
     v.eye.pitch = std.f32.clamp(v.eye.pitch + dy * k, -1.45f32, 1.30f32)
 }
 
-/// Starts a sweep to a spot `back` metres short of it, looking at it.
-pub fn Travel.go(mut v: Travel, x: f64, y: f64, h: f32, yaw: f32, pitch: f32, land: bool) {
-    let dx = x - v.eye.x
-    let dy = y - v.eye.y
+/// Starts a sweep to a point `h` metres above the sea.
+pub fn Travel.go(mut v: Travel, x: f64, y: f64, h: f32, yaw: f32, pitch: f32) { v.set_off(Trip { on: true, to_x: x, to_y: y, to_h: h, to_yaw: yaw, to_pitch: pitch }) }
+
+/// Starts a sweep to a viewpoint `back` metres short of a place and `above` the ground there, looking at the place.
+pub fn Travel.visit(mut v: Travel, x: f64, y: f64, yaw: f32, back: f32, above: f32) {
+    let (dx, dy) = ((std.f32.sin(yaw) * back).to_f64(), (std.f32.cos(yaw) * back).to_f64())
+    v.set_off(Trip { on: true, to_x: x - dx, to_y: y - dy, to_h: above, near_ground: true, to_yaw: yaw, ahead: back })
+}
+
+priv fn Travel.set_off(mut v: Travel, move to: Trip) {
+    let dx = to.to_x - v.eye.x
+    let dy = to.to_y - v.eye.y
     let far = std.f64.sqrt(dx * dx + dy * dy).to_f32()
-    v.trip = Trip {
-        on: true, t: 0.0f32, seconds: std.f32.clamp(1.6f32 + std.f32.sqrt(far) * 0.032f32, 1.6f32, 11.0f32),
-        from_x: v.eye.x, from_y: v.eye.y, from_h: v.eye.h, from_yaw: v.eye.yaw, from_pitch: v.eye.pitch,
-        to_x: x, to_y: y, to_h: h, to_yaw: yaw, to_pitch: pitch, land: land,
-    }
+    v.trip = move to
+    v.trip.seconds = std.f32.clamp(1.6f32 + std.f32.sqrt(far) * 0.032f32, 1.6f32, 11.0f32)
+    v.trip.from_x = v.eye.x
+    v.trip.from_y = v.eye.y
+    v.trip.from_h = v.eye.h
+    v.trip.from_yaw = v.eye.yaw
+    v.trip.from_pitch = v.eye.pitch
     v.flying = true
 }
 
@@ -134,7 +146,12 @@ priv fn Travel.step_trip(mut v: Travel, land: world3d.Terrain, dt: f32) -> bool 
     v.eye.x = v.trip.from_x + dx * k.to_f64()
     v.eye.y = v.trip.from_y + dy * k.to_f64()
     let arch = std.f32.sin(3.14159265f32 * k)
-    let end = if v.trip.land { land.height(ISLAND, v.trip.to_x, v.trip.to_y) + EYE_HEIGHT } else { v.trip.to_h }
+    // The ground is known better the nearer it is, so the end is worked out afresh each step.
+    let end = v.trip.to_h + (if v.trip.near_ground { std.f32.max(land.height(ISLAND, v.trip.to_x, v.trip.to_y), 0.0f32) } else { 0.0f32 })
+    if v.trip.ahead > 0.0f32 {
+        let (px, py) = (v.trip.to_x + (std.f32.sin(v.trip.to_yaw) * v.trip.ahead).to_f64(), v.trip.to_y + (std.f32.cos(v.trip.to_yaw) * v.trip.ahead).to_f64())
+        v.trip.to_pitch = std.f32.max(std.f32.atan2(std.f32.max(land.height(ISLAND, px, py), 0.0f32) + 3.0f32 - end, v.trip.ahead), -0.28f32)
+    }
     let h = std.f32.lerp(v.trip.from_h, end, k) + arch * std.f32.min(far * 0.16f32, 9000.0f32)
     v.eye.h = std.f32.max(h, std.f32.max(land.height(ISLAND, v.eye.x, v.eye.y), 0.0f32) + EYE_HEIGHT + arch * 60.0f32)
     // Over a long way, look where you are going and down at the land.
@@ -147,7 +164,6 @@ priv fn Travel.step_trip(mut v: Travel, land: world3d.Terrain, dt: f32) -> bool 
     if t < 1.0f32 { return false }
     v.trip.on = false
     v.speed = game3d.Vec3.zero()
-    if v.trip.land { v.flying = false }
     true
 }
 

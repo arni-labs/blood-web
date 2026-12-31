@@ -68,9 +68,8 @@ priv fn run(data: str, out: str, finest: u32) needs { std.sys.Fs, std.sys.Stdio,
             let four: Vec<Vec<u8>> = Vec.new()
             for c in 0..4u32 {
                 let k = child(p, c)
-                let has = w.squares.contains((k.i, k.j))
-                let s: Option<Square> = if has { .Some(w.load_square(k.i, k.j)?) } else { .None }
-                four.push(if w.bake(k, s) is .Some(t) { if has { world3d.Tile.encode(t) } else { world3d.Tile.encode(w.enlarged(k, move t)) } } else { Vec.new() })
+                let s: Option<Square> = if w.squares.contains((k.i, k.j)) { .Some(w.load_square(k.i, k.j)?) } else { .None }
+                four.push(if w.bake(k, s) is .Some(t) { world3d.Tile.encode(t) } else { Vec.new() })
             }
             total += keep(out, p, world3d.pack_group(four), mut made)?
         }
@@ -96,26 +95,6 @@ priv fn Island.wanted(w: Island, k: world3d.TileKey) -> bool {
         if square_gap(q, x, y, side) == 0.0 { return true }
     }
     false
-}
-
-/// A level 6 tile without a fine square of its own takes its heights from the 20 m survey.
-priv fn Island.enlarged(w: Island, k: world3d.TileKey, move t: world3d.Tile) -> world3d.Tile {
-    let h: view Heights = w.heights[WIDE_LEVEL.to_u64()]
-    let out: Vec<f32> = Vec.filled(AREA, 0.0f32)
-    for r in 0..257u64 {
-        for c in 0..257u64 {
-            let col = k.i.to_u64() * 128u64 + c / 2u64
-            let row = k.j.to_u64() * 128u64 + r / 2u64
-            let a = h.px[row * h.w + col]
-            let b = h.px[row * h.w + col + c % 2u64]
-            let d = h.px[(row + r % 2u64) * h.w + col]
-            let e = h.px[(row + r % 2u64) * h.w + col + c % 2u64]
-            let shore = (t.relief[(r * 257u64 + c) * 4u64 + 3u64].to_f32() - 128.0f32) / world3d.SHORE_STEPS * 10.0f32
-            out[r * 257u64 + c] = shaped_height((a + b + d + e) * 0.25f32, shore, -40.0f32, 100.0f32)
-        }
-    }
-    t.set_heights(out)
-    t
 }
 
 pub fn child(p: world3d.TileKey, c: u32) -> world3d.TileKey {

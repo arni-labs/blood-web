@@ -20,11 +20,30 @@ pub struct State {
     pub draft_name: str = ""
     pub draft_color: i32 = 1i32
     pub ashore: bool = false
-    pub picked: str = "z0-0"
+    pub picked: str = ""
+    /// Where a journey of several walks is bound for; empty when standing still.
+    pub headed: str = ""
     pub tray: str = ""
-    pub trying: str = ""
-    pub journal_tab: str = ""
-    pub core_open: bool = false
+    /// The paper that lies open: places, journal, about, or none.
+    pub paper: str = ""
+    pub journal_tab: str = "notes"
+    pub tags: Vec<Tag> = []
+    pub still: f32 = 0.0f32
+    pub here_name: str = ""
+    pub here_height: str = ""
+    pub here_age: f32 = 9.0f32
+    /// When Temper last changed this explorer's energy, on this page's clock.
+    pub energy_at: i64 = 0i64
+    pub rested_from: f32 = -200.0f32
+    pub gloom: f32 = 0.0f32
+    /// Mean time of a frame, share of full resolution, seconds since it last changed, times it fell.
+    pub pace: f32 = 0.0166f32
+    pub sharp: f32 = 1.0f32
+    pub pace_age: f32 = 0.0f32
+    pub pace_falls: f32 = 0.0f32
+    pub pad_x0: f32 = 0.0f32
+    pub pad_y0: f32 = 0.0f32
+    pub pad_on: bool = false
     pub busy: bool = false
     pub toast: str = ""
     pub toast_err: bool = false
@@ -81,18 +100,18 @@ pub enum Msg {
     NameInput(str)
     PickColor(i32)
     EnterKona
-    SelectZone(str)
+    PickZone(str)
+    TravelTo(str)
     CloseCard
-    DoSurveyOrProbe
-    DoProbe(str)
+    DoNext
     OpenTray(str)
-    TryItem(str)
     DoPlant(str)
     DoBuild(str)
-    DoHarvestOrClear
+    OpenPaper(str)
+    JournalPage(str)
     Overview
-    ToggleJournal(str)
-    ToggleCore
+    PadMove(f32, f32, bool)
+    PadEnd
     ToggleMute
     DragStart(f32, f32)
     DragMove(f32, f32)
@@ -121,11 +140,14 @@ pub fn init(move p: Props) -> State {
     }
 }
 
+/// Begins the name of every baked file. A name is kept for ever, so a new bake takes a new one.
+const ISLAND_CUT: str = "k1-"
+
 /// Where the baked island lies: next to the app on the box, or beside the page.
 priv fn asset(h: unikon.Host, name: str) -> str {
     match h {
-        .Metal { app } | .Node { app } => "/automatons/${web.percent_encode(app)}/assets/$name",
-        .Kit => "assets/$name",
+        .Metal { app } | .Node { app } => "/automatons/${web.percent_encode(app)}/assets/$ISLAND_CUT$name",
+        .Kit => "assets/$ISLAND_CUT$name",
     }
 }
 
@@ -208,13 +230,52 @@ pub fn find_zone(zones: [ZoneState], id: str) -> Option<ZoneState> {
     .None
 }
 
+priv fn zone_of_me(s: State) -> str { match find_me(s) { .Some(m) => m.at, .None => "" } }
+
+/// Energy comes back by one every second and a half, up to a hundred.
+pub fn energy_now(s: State) -> i32 {
+    let .Some(m) = find_me(s) else { return 100i32 }
+    clamp_i32(m.energy + ((s.elapsed - s.rested_from) / 1.5f32).to_i32(), 0i32, 100i32)
+}
+
+/// Makes one move of a zone. `more` is what the move needs besides who makes it.
+priv fn zone_move(mut s: State, zone: str, name: str, more: str, mut c: web.Cmds<Msg>) {
+    if zone.is_empty() { return }
+    s.busy = true
+    s.tray = ""
+    let body = "{\"key\":${std.json.encode(s.saved.key)},\"explorer\":${std.json.encode(s.saved.id)}$more}"
+    post_temper(s, mut c, "kona:move:$name", "/Zone/$zone/$name", body)
+}
+
+/// Sets off for a place: the view flies there while Temper takes the walks one by one.
+priv fn travel_to(mut s: State, zone: str, mut c: web.Cmds<Msg>) {
+    let .Some(me) = find_me(s) else { return }
+    s.picked = ""
+    s.paper = ""
+    s.tray = ""
+    focus_zone(mut s, zone)
+    if me.at == zone { return }
+    s.headed = zone.clone()
+    walk_on(mut s, me, mut c)
+    play_sfx(s, 1u32, 1.1f32, mut c)
+}
+
+/// The next walk of a journey, or its end.
+priv fn walk_on(mut s: State, me: ExplorerState, mut c: web.Cmds<Msg>) {
+    if s.headed.is_empty() || s.busy { return }
+    if me.at == s.headed { s.headed = ""; return }
+    let .Some(from) = find_zone(s.zones, me.at) else { return }
+    let .Some(to) = find_zone(s.zones, s.headed) else { s.headed = ""; return }
+    s.busy = true
+    post_temper(s, mut c, "kona:move:go", "/Explorer/${s.saved.id}/go", "{\"key\":${std.json.encode(s.saved.key)},\"zone\":${std.json.encode(stop_toward(s.zones, from, to))}}")
+}
+
 /// Flies to a zone and stops at its viewpoint.
-priv fn focus_zone(mut s: State, id: str, _close: bool) {
+priv fn focus_zone(mut s: State, id: str) {
     let .Some(z) = find_zone(s.zones, id) else { return }
     let spot = spot_for(z)
     let (x, y) = ISLAND.from_degrees(spot.lat, spot.lon)
-    let ground = std.f32.max(s.land.height(ISLAND, x, y), 0.0f32)
-    s.travel.go(x, y, ground + spot.above, spot.face * 0.017453292f32, -0.10f32, false)
+    s.travel.visit(x, y, spot.face * 0.017453292f32, spot.back, spot.above)
 }
 
 priv fn set_toast(mut s: State, text: str, err: bool) {
@@ -313,11 +374,14 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             if res is .Ok(reply) && reply.status >= 200u16 && reply.status < 300u16 {
                 let had_me = find_me(s) is .Some(_)
                 s.explorers = decode_explorers(reply.text())
-                if !had_me && s.ashore {
+                if find_me(s) is .Some(m) {
+                    if m.energy_at != s.energy_at { s.rested_from = if s.energy_at == 0i64 { -200.0f32 } else { s.elapsed }; s.energy_at = m.energy_at }
+                    walk_on(mut s, m, mut c)
+                }
+                if !had_me && s.ashore && !s.travel.trip.on {
                     match find_me(s) {
                         .Some(m) => {
-                            s.picked = m.at.clone()
-                            focus_zone(mut s, m.at, true)
+                            focus_zone(mut s, m.at)
                         },
                         .None => (),
                     }
@@ -338,8 +402,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                         s.saved = me.clone()
                         web.browser.keep(mut c, "kona_me_v1", "${me.id}|${me.key}|${me.name}|${me.color}")
                         s.ashore = true
-                        s.picked = "z0-0"
-                        focus_zone(mut s, "z0-0", true)
+                        focus_zone(mut s, "z0-0")
                         log_move(mut s, MoveLogItem { record: "Explorer", id: me.id, move_name: "join", detail: "Came ashore as ${me.name}" })
                         set_toast(mut s, "Welcome ashore, ${me.name}!", false)
                         play_sfx(s, 2u32, 1.0f32, mut c)
@@ -359,12 +422,13 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             match res {
                 .Ok(reply) => {
                     if reply.status >= 200u16 && reply.status < 300u16 {
-                        log_move(mut s, MoveLogItem { record: "Zone", id: s.picked.clone(), move_name: label.clone(), detail: "Accepted by Temper" })
+                        log_move(mut s, MoveLogItem { record: "Zone", id: zone_of_me(s), move_name: label.clone(), detail: "Accepted by Temper" })
                         play_sfx(s, 2u32, 1.08f32, mut c)
                         fetch_world(s, mut c)
                     } else {
                         let reason = decode_refusal(reply.text())
-                        log_move(mut s, MoveLogItem { record: "Zone", id: s.picked.clone(), move_name: label.clone(), refused: true, detail: reason.clone() })
+                        log_move(mut s, MoveLogItem { record: "Zone", id: zone_of_me(s), move_name: label.clone(), refused: true, detail: reason.clone() })
+                        s.headed = ""
                         set_toast(mut s, reason, true)
                         play_sfx(s, 3u32, 0.85f32, mut c)
                     }
@@ -392,8 +456,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             match find_me(s) {
                 .Some(existing) => {
                     s.ashore = true
-                    s.picked = existing.at.clone()
-                    focus_zone(mut s, existing.at, true)
+                    focus_zone(mut s, existing.at)
                     play_sfx(s, 2u32, 1.0f32, mut c)
                 },
                 .None => {
@@ -412,124 +475,67 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                 },
             }
         },
-        .SelectZone(zid) => {
+        .PickZone(zid) => {
             ensure_audio(mut s, mut c)
-            s.picked = zid.clone()
+            s.picked = zid
             s.tray = ""
-            s.trying = ""
-            focus_zone(mut s, zid.clone(), true)
+            s.paper = ""
             play_sfx(s, 1u32, 1.0f32, mut c)
-            // If explorer is ashore and not already at this zone, walk there on Temper!
-            if s.ashore && !s.busy {
-                match find_me(s) {
-                    .Some(me_row) => {
-                        if me_row.at != zid {
-                            // Choose a reachable step <= REACH toward target zone
-                            let target_z = find_zone(s.zones, zid.clone())
-                            let from_z = find_zone(s.zones, me_row.at.clone())
-                            let step_id = zid.clone()
-                            if from_z is .Some(fz) && target_z is .Some(tz) {
-                                if hex_apart(fz.q, fz.r, tz.q, tz.r) > REACH {
-                                    let best_d = 999i32
-                                    for i in 0u64..s.zones.len() {
-                                        let cand = s.zones[i]
-                                        if hex_apart(fz.q, fz.r, cand.q, cand.r) <= REACH {
-                                            let d = hex_apart(cand.q, cand.r, tz.q, tz.r)
-                                            if d < best_d { best_d = d; step_id = cand.id.clone() }
-                                        }
-                                    }
-                                }
-                            }
-                            s.busy = true
-                            let body = "{\"key\":${std.json.encode(s.saved.key)},\"zone\":${std.json.encode(step_id)}}"
-                            post_temper(s, mut c, "kona:move:go", "/Explorer/${s.saved.id}/go", body)
-                        }
-                    },
-                    .None => (),
-                }
-            }
         },
-        .CloseCard => { s.picked = ""; s.tray = ""; s.trying = "" },
-        .DoSurveyOrProbe => {
+        .TravelTo(zid) => { ensure_audio(mut s, mut c); travel_to(mut s, zid, mut c) },
+        .CloseCard => { s.picked = "" },
+        .DoNext => {
             ensure_audio(mut s, mut c)
             if s.busy || !s.ashore { return }
-            let .Some(me_row) = find_me(s) else { return }
-            let .Some(z) = find_zone(s.zones, me_row.at.clone()) else { return }
-            s.picked = z.id.clone()
-            s.busy = true
-            if z.status == "Uncharted" {
-                let body = "{\"key\":${std.json.encode(s.saved.key)},\"explorer\":${std.json.encode(s.saved.id)}}"
-                post_temper(s, mut c, "kona:move:survey", "/Zone/${z.id}/survey", body)
-            } else {
-                let next_sense = ""
-                for i in 0u32..6u32 {
-                    if z.known.get(i) < 0i32 { next_sense = sense_name(i); break }
-                }
-                if next_sense.is_empty() {
-                    s.busy = false
-                    set_toast(mut s, "All 6 climate readings are already known here.", false)
-                    return
-                }
-                let body = "{\"key\":${std.json.encode(s.saved.key)},\"explorer\":${std.json.encode(s.saved.id)},\"sense\":${std.json.encode(next_sense)}}"
-                post_temper(s, mut c, "kona:move:probe", "/Zone/${z.id}/probe", body)
+            let .Some(me) = find_me(s) else { return }
+            let n = next_step(s)
+            match n.act {
+                .Survey => zone_move(mut s, me.at, "survey", "", mut c),
+                .Measure => zone_move(mut s, me.at, "probe", ",\"sense\":${std.json.encode(n.with)}", mut c),
+                .Plant => zone_move(mut s, me.at, "plant", ",\"crop\":${std.json.encode(n.with)},\"island\":${std.json.encode(ISLAND_ID)}", mut c),
+                .Harvest => zone_move(mut s, me.at, "harvest", "", mut c),
+                .Clear => zone_move(mut s, me.at, "clear", "", mut c),
+                .Shield => { s.tray = "build" },
+                .Go => travel_to(mut s, n.with, mut c),
+                .Wait => (),
             }
-        },
-        .DoProbe(sense) => {
-            ensure_audio(mut s, mut c)
-            if s.busy || !s.ashore { return }
-            let .Some(me_row) = find_me(s) else { return }
-            s.busy = true
-            let body = "{\"key\":${std.json.encode(s.saved.key)},\"explorer\":${std.json.encode(s.saved.id)},\"sense\":${std.json.encode(sense)}}"
-            post_temper(s, mut c, "kona:move:probe", "/Zone/${me_row.at}/probe", body)
         },
         .OpenTray(what) => {
             ensure_audio(mut s, mut c)
-            if s.tray == what { s.tray = ""; s.trying = "" }
-            else {
-                s.tray = what
-                s.trying = ""
-                if find_me(s) is .Some(m) { s.picked = m.at }
-            }
+            s.tray = if s.tray == what { "" } else { what }
+            s.picked = ""; s.paper = ""
             play_sfx(s, 1u32, 1.05f32, mut c)
         },
-        .TryItem(item) => { s.trying = item; play_sfx(s, 1u32, 1.15f32, mut c) },
         .DoPlant(crop_id) => {
-            ensure_audio(mut s, mut c)
             if s.busy || !s.ashore { return }
-            let .Some(me_row) = find_me(s) else { return }
-            s.tray = ""; s.trying = ""; s.busy = true
-            let body = "{\"key\":${std.json.encode(s.saved.key)},\"explorer\":${std.json.encode(s.saved.id)},\"crop\":${std.json.encode(crop_id)},\"island\":${std.json.encode(ISLAND_ID)}}"
-            post_temper(s, mut c, "kona:move:plant", "/Zone/${me_row.at}/plant", body)
+            zone_move(mut s, zone_of_me(s), "plant", ",\"crop\":${std.json.encode(crop_id)},\"island\":${std.json.encode(ISLAND_ID)}", mut c)
         },
         .DoBuild(shield_id) => {
-            ensure_audio(mut s, mut c)
             if s.busy || !s.ashore { return }
-            let .Some(me_row) = find_me(s) else { return }
-            s.tray = ""; s.trying = ""; s.busy = true
-            let body = "{\"key\":${std.json.encode(s.saved.key)},\"explorer\":${std.json.encode(s.saved.id)},\"shield\":${std.json.encode(shield_id)}}"
-            post_temper(s, mut c, "kona:move:build", "/Zone/${me_row.at}/build", body)
-        },
-        .DoHarvestOrClear => {
-            ensure_audio(mut s, mut c)
-            if s.busy || !s.ashore { return }
-            let .Some(me_row) = find_me(s) else { return }
-            let .Some(z) = find_zone(s.zones, me_row.at.clone()) else { return }
-            let act = if z.status == "Wilted" { "clear" } else { "harvest" }
-            s.busy = true
-            let body = "{\"key\":${std.json.encode(s.saved.key)},\"explorer\":${std.json.encode(s.saved.id)}}"
-            post_temper(s, mut c, "kona:move:${act}", "/Zone/${z.id}/${act}", body)
+            zone_move(mut s, zone_of_me(s), "build", ",\"shield\":${std.json.encode(shield_id)}", mut c)
         },
         .Overview => {
-            s.picked = ""; s.tray = ""; s.trying = ""; s.core_open = false
+            s.picked = ""; s.tray = ""; s.paper = ""
             let (x, y) = ISLAND.from_degrees(19.58, -156.42)
-            s.travel.go(x, y, 21000.0f32, 1.60f32, -0.36f32, false)
+            s.travel.go(x, y, 21000.0f32, 1.60f32, -0.36f32)
         },
-        .ToggleJournal(tab) => {
-            s.journal_tab = if s.journal_tab == tab { "" } else { tab }
-            s.core_open = false
+        .OpenPaper(name) => {
+            s.paper = if s.paper == name { "" } else { name }
+            s.picked = ""
+            s.tray = ""
             play_sfx(s, 1u32, 1.0f32, mut c)
         },
-        .ToggleCore => { s.core_open = !s.core_open; s.journal_tab = ""; s.tray = ""; play_sfx(s, 1u32, 1.0f32, mut c) },
+        .JournalPage(tab) => { s.journal_tab = tab },
+        .PadMove(x, y, down) => {
+            if down { s.pad_on = true; s.pad_x0 = x; s.pad_y0 = y; ensure_audio(mut s, mut c) }
+            if !s.pad_on { c.skip_draw(); return }
+            let dx = (x - s.pad_x0) / 46.0f32
+            let dy = (y - s.pad_y0) / -46.0f32
+            let n = std.f32.max(std.f32.sqrt(dx * dx + dy * dy), 1.0f32)
+            s.travel.pad_x = dx / n
+            s.travel.pad_y = dy / n
+        },
+        .PadEnd => { s.pad_on = false; s.travel.pad_x = 0.0f32; s.travel.pad_y = 0.0f32 },
         .ToggleMute => { s.muted = !s.muted },
         .DragStart(x, y) => {
             ensure_audio(mut s, mut c)
@@ -548,7 +554,13 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             c.skip_draw()
         },
         .DragEnd(x, y) => {
+            let tapped = s.dragging && s.moved_drag < 7.0f32
             s.dragging = false
+            if tapped && s.ashore {
+                for t in pins_in_view(s) {
+                    if game3d.absf(t.x - x) < 26.0f32 && y > t.y - 24.0f32 && y < t.y + 40.0f32 { s.picked = t.id.clone(); s.paper = ""; return }
+                }
+            }
             c.skip_draw()
         },
     }
@@ -601,95 +613,18 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
         }
 
         if !s.ashore {
-            draw_splash(s, mut v)
+            draw_welcome(s, mut v)
         } else {
-            // Minimalist Matte-Glass Top Bar: Brand + Vernier Compass Bar + Monoline Circular Nav Rings (Reference Sheet #1)
-            v.el("header", .{ class: "kona-top" }) { v =>
-                v.el("div", .{ class: "brand-box" }) { v =>
-                    v.el("h1", .{ class: "brand-title" }) { v => v.text("LOST IN KONA") }
-                    let pct = if s.island.ring_zones > 0i32 { (s.island.ring_charted * 100i32) / s.island.ring_zones } else { 0i32 }
-                    v.el("div", .{ class: "ring-prog" }) { v =>
-                        v.el("span", .{}) { v => v.text("RING ${s.island.ring} · ${s.island.ring_charted}/${s.island.ring_zones} CHARTED") }
-                        v.el("div", .{ class: "prog-bar" }) { v =>
-                            v.el("i", .{}) { v => v.attr("style", "width:${pct}%") }
-                        }
-                    }
-                }
-
-                v.el("div", .{ class: "g3-compass" }) { v =>
-                    let compass_title = match find_zone(s.zones, s.picked) {
-                        .Some(z) => z.title,
-                        .None => if s.island.status == "Storming" && s.island.has_storm { hazard_label(s.island.storm.hazard) }
-                            else if s.island.status == "Brewing" && s.island.has_storm { "${hazard_label(s.island.storm.hazard)} BREWING" }
-                            else { "CALDERA RIDGE" },
-                    }
-                    let compass_metric = match find_zone(s.zones, s.picked) {
-                        .Some(z) => if z.height > 1i32 { "${z.height * 400}M" } else { "COAST" },
-                        .None => "${s.island.charted}/${s.island.zones} MAPPED",
-                    }
-                    v.el("div", .{ class: "g3-compass-head" }) { v =>
-                        v.el("span", .{ class: "g3-compass-title" }) { v => v.text(compass_title) }
-                        v.el("span", .{ class: "g3-compass-metric" }) { v => v.text(compass_metric) }
-                    }
-                    v.el("div", .{ class: "g3-compass-scale" }) { v =>
-                        v.el("span", .{ class: "g3-compass-ticks" }) { _ => () }
-                        v.el("span", .{ class: "g3-compass-needle" }) { _ => () }
-                    }
-                }
-
-                v.el("nav", .{ class: "top-nav" }) { v =>
-                    v.el("button", .{ class: "nav-btn ico-compass", label: "Whole Island" }) { v => v.on(web.CLICK) { _ => .Some(.Overview) } }
-                    v.el("button", .{ class: "nav-btn ico-book", label: "Field Journal" }) { v => v.on(web.CLICK) { _ => .Some(.ToggleJournal("board")) } }
-                    v.el("button", .{ class: if s.muted { "nav-btn ico-mute" } else { "nav-btn ico-sound" }, label: "Sound" }) { v => v.on(web.CLICK) { _ => .Some(.ToggleMute) } }
-                    v.el("button", .{ class: if s.core_open { "nav-btn ico-core on" } else { "nav-btn ico-core" }, label: "Living Core" }) { v => v.on(web.CLICK) { _ => .Some(.ToggleCore) } }
-                }
-            }
-
-            draw_zone_card(s, mut v)
-            draw_core_drawer(s, mut v)
-            draw_journal(s, mut v)
-
-            // Bottom Action Deck: Tray + Energy + 4 Core Temper Moves
-            v.el("footer", .{ class: "kona-deck" }) { v =>
-                draw_tray(s, mut v)
-                let me_opt = find_me(s)
-                let en = match me_opt { .Some(m) => clamp_i32(m.energy, 0i32, 100i32), .None => 100i32 }
-                let cur_z: Option<ZoneState> = match me_opt { .Some(m) => find_zone(s.zones, m.at), .None => .None }
-                let (z_st, unk) = match cur_z {
-                    .Some(z) => (z.status.clone(), z.known.unknown_count()),
-                    .None => ("Uncharted", 6u32),
-                }
-
-                v.el("div", .{ class: "glass dock" }) { v =>
-                    v.el("div", .{ class: "energy-box" }) { v =>
-                        v.el("span", .{}) { v => v.text("Energy") }
-                        v.el("strong", .{}) { v => v.text("${en}") }
-                        v.el("div", .{ class: "prog-bar" }) { v => v.el("i", .{}) { v => v.attr("style", "width:${en}%") } }
-                    }
-                    let s_lbl = if z_st == "Uncharted" { "Survey (${COST_SURVEY})" } else { "Measure (${COST_PROBE})" }
-                    v.el("button", .{ class: "act-btn", disabled: s.busy || (z_st != "Uncharted" && unk == 0u32) }) { v =>
-                        v.on(web.CLICK) { _ => .Some(.DoSurveyOrProbe) }
-                        v.text(s_lbl)
-                    }
-                    v.el("button", .{ class: if s.tray == "plant" { "act-btn on" } else { "act-btn" }, disabled: s.busy || z_st != "Open" }) { v =>
-                        v.on(web.CLICK) { _ => .Some(.OpenTray("plant")) }
-                        v.text("Plant (${COST_PLANT})")
-                    }
-                    v.el("button", .{ class: if s.tray == "build" { "act-btn on" } else { "act-btn" }, disabled: s.busy || z_st == "Uncharted" }) { v =>
-                        v.on(web.CLICK) { _ => .Some(.OpenTray("build")) }
-                        v.text("Build (${COST_BUILD})")
-                    }
-                    let h_lbl = if z_st == "Wilted" { "Clear (${COST_CLEAR})" } else { "Harvest (${COST_HARVEST})" }
-                    v.el("button", .{ class: "act-btn", disabled: s.busy || (z_st != "Ripe" && z_st != "Wilted") }) { v =>
-                        v.on(web.CLICK) { _ => .Some(.DoHarvestOrClear) }
-                        v.text(h_lbl)
-                    }
-                }
-            }
+            draw_over_view(s, mut v)
+            draw_where(s, mut v)
+            draw_tools(s, mut v)
+            draw_step(s, mut v)
+            draw_place(s, mut v)
+            draw_paper(s, mut v)
         }
 
         if s.toast_age < 3.2f32 && !s.toast.is_empty() {
-            v.el("div", .{ class: if s.toast_err { "glass toast err" } else { "glass toast" } }) { v => v.text(s.toast) }
+            v.el("div", .{ class: if s.toast_err { "toast err" } else { "toast" } }) { v => v.text(s.toast) }
         }
     }
 }

@@ -155,7 +155,7 @@ pub fn Terrain.ground(t: Terrain, mut g: web.GpuBuf, s: Shot, patches: [Patch], 
     g.bind_texture(5u32, TEX_CROWN, "u_crown")
     let grid = 9u32
     for p in patches {
-        if !p.in_half(distant) { continue }
+        if !p.in_half(s, distant) { continue }
         let .Some(i) = p.slot else { continue }
         let slot: view Slot = t.slots[i]
         if !slot.has_land && slot.tile.low < -70.0f32 && slot.hi < -60.0f32 { continue }
@@ -184,7 +184,7 @@ pub fn Terrain.sea(t: Terrain, mut g: web.GpuBuf, s: Shot, patches: [Patch], dis
     let grid = 3u32
     g.bind_attrib(BUF_GRID + grid, 0u32, 3u32, 12u32, 0u32)
     for p in patches {
-        if !p.in_half(distant) { continue }
+        if !p.in_half(s, distant) { continue }
         let open = true
         if p.slot is .Some(i) {
             if !t.slots[i].has_sea { continue }
@@ -206,8 +206,16 @@ pub fn Terrain.sea(t: Terrain, mut g: web.GpuBuf, s: Shot, patches: [Patch], dis
     g.set_blend(web.GPU_BLEND_NONE)
 }
 
-pub fn Patch.in_half(p: Patch, distant: bool) -> bool { if distant { p.far > SPLIT_NEAR } else { p.near < SPLIT_FAR } }
+/// Whether a patch reaches into the far or the near half. The halves are cut by depth, and towards the
+/// corners of the view the same depth lies farther away.
+pub fn Patch.in_half(p: Patch, s: Shot, distant: bool) -> bool {
+    if distant { return p.far > SPLIT_NEAR }
+    let th = std.f32.tan(s.eye.fov * 0.5f32)
+    p.near < SPLIT_FAR * std.f32.sqrt(1.0f32 + th * th * (1.0f32 + s.eye.aspect * s.eye.aspect))
+}
 
 priv fn Shot.place(s: Shot, mut g: web.GpuBuf, p: Patch) {
     g.uniform_3f("u_corner", (p.x - s.eye.x).to_f32(), -s.eye.h, (s.eye.y - p.y).to_f32())
+    // Every pattern repeats within 10,240 m, so this much of the position carries them across tile edges.
+    g.uniform_2f("u_map", (p.x % 10240.0).to_f32(), (p.y % 10240.0).to_f32())
 }

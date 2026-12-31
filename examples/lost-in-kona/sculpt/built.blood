@@ -473,6 +473,29 @@ priv fn turtle(d: u64) -> Clay {
     m
 }
 
+/// A pin over a place, one metre tall and made to be scaled: a drop in the colour of the place's state.
+priv fn pin(d: u64) -> Clay {
+    let s = site(d)
+    let path: Vec<bloodshot.Profile3D> = [bloodshot.profile3d(0.004, 0.0)]
+    for k in 1..=12u64 {
+        let t = k.to_f32() / 12.0
+        let a = 3.14159 * t
+        path.push(bloodshot.profile3d(std.f32.max(0.30 * std.f32.sin(a) * mix(0.55, 1.0, ease(0.0, 0.6, t)), 0.003), 0.50 - 0.50 * std.f32.cos(a)))
+    }
+    s.m.add(bloodshot.Mesh3D.lathe(path, [22u64, 14u64, 10u64][d]), PAINT, TINTED)
+    s.m.add(bloodshot.Mesh3D.lathe([bloodshot.profile3d(0.302, 0.60), bloodshot.profile3d(0.318, 0.63), bloodshot.profile3d(0.302, 0.66)], [22u64, 14u64, 10u64][d]), WHITE, STILL)
+    let m = Clay {}
+    std.mem.swap(mut m, mut s.m)
+    m
+}
+
+/// A small round light: another explorer, seen from any side.
+priv fn light(d: u64) -> Clay {
+    let m = Clay {}
+    m.add(bloodshot.Mesh3D.icosphere(1.0, [3u32, 2u32, 1u32][d]), v(1.0, 1.0, 1.0), TINTED)
+    m
+}
+
 /// A fair-weather cloud, a hundred metres across: heaped puffs over a flat base.
 priv fn cloud(d: u64, seed: u32) -> Clay {
     let m = Clay {}
@@ -528,6 +551,8 @@ pub fn all_built(mut out: Vec<Sculpt>) {
     put(mut out, "pier", pier(0), pier(1), pier(2))
     put(mut out, "canoe", canoe(0), canoe(1), canoe(2))
     put(mut out, "turtle", turtle(0), turtle(1), turtle(2))
+    put(mut out, "pin", pin(0), pin(1), pin(2))
+    put(mut out, "light", light(0), light(1), light(2))
     put(mut out, "cloud_a", cloud(0, 3u32), cloud(1, 3u32), cloud(2, 3u32))
     put(mut out, "cloud_b", cloud(0, 91u32), cloud(1, 91u32), cloud(2, 91u32))
 }
