@@ -214,7 +214,10 @@ test "a history, a run and the app are read as the kit says them, and anything e
     assert r == Run { state: .Running, name: "draft", line: "Reading", started: 9, ended: 0, numbers: "{\"pages\":2}" }
     let none: Option<Run> = try read_run("null")
     assert none is .None
-    assert read_app("{\"name\":\"Trips\",\"summary\":\"\",\"people\":[{\"id\":\"p\",\"name\":\"Ana\",\"role\":\"owner\",\"here\":true}]}")?.people[0].is("owner")
+    let app = read_app("{\"name\":\"Trips\",\"summary\":\"\",\"people\":[{\"id\":\"p\",\"name\":\"Ana\",\"role\":\"owner\",\"here\":true}],\"labels\":[[\"slot\",\"Open time\"],[\"slot/move/hold_slot\",\"Hold it\"]],\"tokens\":[[\"here\",\"#ff0\"]]}")?
+    assert app.people[0].is("owner")
+    assert app.label("Slot") == "Open time" && app.label("Slot", "move", "hold_slot") == "Hold it" && app.label("Slot", "place", "in_progress") == "in progress"
+    assert app.token("here") == "#ff0" && app.token("none") == ""
 }
 
 test "how long ago, in words" {

@@ -42,6 +42,20 @@
   });
   const asked = (params) => JSON.parse(params.get("q") || "{}");
 
+  // What the app calls its things, and all that is theirs: [["slot", "Slot"], ["slot/place/open", "Open"]].
+  const labels = () => Object.entries(kit.things).flatMap(([thing, t]) => [
+    [thing, kit.label(thing, "thing")], [`${thing}/things`, kit.label(thing, "things")], [`${thing}/add`, kit.label(thing, "add")],
+    ...[["place", t.states], ["move", t.moves], ["field", t.fields]].flatMap(([kind, all]) => (all ?? []).map(({ name }) => [`${thing}/${kind}/${name}`, kit.label(thing, kind, name)])),
+  ]);
+
+  // An element with `data-reach="slot"` and `data-record` opens that record's moves on a long press, a right click or the
+  // menu key, as the kit's own do. The window hears a press before the kit does.
+  const reach = (e) => {
+    const el = e.target.closest?.("[data-reach]");
+    if (el) kit.reach(el, { thing: el.dataset.reach, record: el.dataset.record });
+  };
+  for (const type of ["pointerdown", "contextmenu", "keydown"]) window.addEventListener(type, reach, true);
+
   // How much of what one `<input type="file">` gave has gone: its id -> the streams that hear it.
   const hearing = new Map();
   const chosen = (id) => [...(document.getElementById(id)?.files ?? [])];
@@ -84,7 +98,7 @@
       const r = kit.run(thing, id);
       return json(r && { ...r, started: at(r.started_at), ended: at(r.ended_at), numbers: r.numbers ?? null });
     },
-    app: () => json({ name: kit.app.name, summary: kit.app.summary, people: kit.people }),
+    app: () => json({ name: kit.app.name, summary: kit.app.summary, people: kit.people, labels: labels(), tokens: Object.entries(kit.look.tokens).map(([k, v]) => [k, String(v)]) }),
     open: async (_, __, url) => answer(await kit.open(url)),
     busy([on]) { kit.busy(on === "true"); return json({ ok: true }); },
     how() { kit.howItWorks(); return json({ ok: true }); },

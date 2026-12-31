@@ -11,6 +11,8 @@ const kit = {
   app: { id: "a1", name: "Trips", summary: "" }, me: { id: "p", name: "Ana", role: "owner", holds: ["guide"] }, people: [{ id: "p", name: "Ana", role: "owner", here: true }], path: "/trips/5",
   on(name, fn) { heard.set(name, [...(heard.get(name) ?? []), fn]); return () => heard.set(name, heard.get(name).filter((x) => x !== fn)); },
   ready: async () => {},
+  things: { slot: { states: [{ name: "open" }], moves: [{ name: "book" }], fields: [] } }, look: { tokens: { here: "#ff0" } },
+  label: (...a) => a.join(" "), reach: (el, at) => did.push(["reach", at]),
   records: () => (come ? [rec] : []), record: (_, id) => (id === "s1" ? rec : null), coming: () => !come,
   count: () => tally, who: (p) => p.name, history: async () => ({ ok: true, moves: [{ at: "2026-12-31T00:00:00Z", move: "book", from: "", to: "open", by: [{ id: "p", name: "Ana" }] }], whole: true, gap: "" }),
   run: () => null, busy: (on) => did.push(["busy", on]), howItWorks: () => did.push(["how"]), route: (...a) => did.push(["route", ...a]),
@@ -19,7 +21,8 @@ const kit = {
   upload: async (file, { onProgress }) => { onProgress(file.size / 2, file.size); return { ok: true, file_id: `af-${file.name}` }; },
 };
 const inputs = { files: { files: [new File(["ab"], "a.png"), new File(["cd"], "b.png")] }, "bw-media": { textContent: JSON.stringify([`https://site.test/api/apps/a1/media/s/live/${HASH}.bin`]) } };
-globalThis.window = { katagami: kit };
+const pressed = new Map();
+globalThis.window = { katagami: kit, addEventListener: (type, fn) => pressed.set(type, fn) };
 globalThis.document = { readyState: "complete", getElementById: (id) => inputs[id] ?? null };
 await import("../pkg/unikon/kit-port.js");
 const port = globalThis.__bwPorts.unikon;
@@ -47,7 +50,13 @@ const ask = async (path, body, type = "") => {
   assert.deepEqual(did, [["move", "slot", "open_slot", [{ values: { label: "x" } }]], ["open", "https://example.org/a?b=1"], ["busy", true], ["busy", false], ["how"]]);
   assert.equal((await ask("/history/slot/s1")).moves[0].at, Date.parse("2026-12-31T00:00:00Z"));
   assert.equal(await ask("/run/slot/s1"), null);
-  assert.equal((await ask("/app")).name, "Trips");
+  const app = await ask("/app");
+  assert.equal(app.name, "Trips");
+  assert.deepEqual(app.labels, [["slot", "slot thing"], ["slot/things", "slot things"], ["slot/add", "slot add"], ["slot/place/open", "slot place open"], ["slot/move/book", "slot move book"]]);
+  assert.deepEqual(app.tokens, [["here", "#ff0"]]);
+  pressed.get("contextmenu")({ target: { closest: () => ({ dataset: { reach: "slot", record: "s1" } }) } });
+  pressed.get("pointerdown")({ target: { closest: () => null } });
+  assert.deepEqual(did.at(-1), ["reach", { thing: "slot", record: "s1" }]);
 }
 // Files go one after another, and tell how much of them all has gone.
 {

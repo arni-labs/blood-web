@@ -145,9 +145,32 @@ pub struct About {
     pub name: str = ""
     pub summary: str = ""
     pub people: Vec<Person> = []
+    /// Read them with `label` and `token`.
+    pub labels: Vec<Named> = []
+    pub tokens: Vec<Named> = []
 }
 
-/// Asks for the app's own name and who is in it. Its answer comes to `on_app`. Ask again when `live` tells of anything.
+@derive(Eq, Show, web.Wire)
+pub struct Named { pub key: str, pub words: str }
+
+/// What the app calls something, in its own words: `label("slot", "place", "open")`. `kind` is `"place"`, `"move"` or
+/// `"field"`, or for the thing itself `""`, `"things"` for many of it and `"add"` for making one, all three with no `name`.
+pub fn About.label(a: About, thing: str, kind: str = "", name: str = "") -> str {
+    let key = snake(thing)
+    if kind != "" { key.push("/$kind") }
+    if name != "" { key.push("/$name") }
+    found(a.labels, key) ?? (if name == "" { thing.clone() } else { name.replace("_", " ") })
+}
+
+/// A value of the look, for what is drawn on a canvas: `token("here")`. HTML and SVG take `var(--k-here)`.
+pub fn About.token(a: About, name: str) -> str { found(a.tokens, name) ?? "" }
+
+priv fn found(all: Vec<Named>, key: str) -> Option<str> {
+    for i in 0..all.len() { if all[i].key == key { return .Some(all[i].words.clone()) } }
+    .None
+}
+
+/// Asks for the app's own name, its words, its look and who is in it. Its answer comes to `on_app`. Ask again when `live` tells of anything.
 pub fn Host.ask_app<M>(h: Host, mut c: web.Cmds<M>) { if h is .Kit { c.fetch(APP, "$PORT/app") } }
 
 pub fn on_app<M>(mut v: web.View<M>, send: (move About) -> M) {
@@ -164,7 +187,19 @@ priv fn read_app(body: str) -> About fails { std.json.Bad } {
     let people: Vec<Person> = []
     let list = root.field("people")?
     while list.next_elem()? is .Some(p) { people.push(Person { id: p.str_or("id", "")?, name: p.str_or("name", "")?, roles: [p.str_or("role", "")?], here: p.bool_or("here", false)? }) }
-    About { name: root.str_or("name", "")?, summary: root.str_or("summary", "")?, people: move people }
+    About { name: root.str_or("name", "")?, summary: root.str_or("summary", "")?, people: move people, labels: pairs(root, "labels")?, tokens: pairs(root, "tokens")? }
+}
+
+priv fn pairs(root: std.json.Cursor, name: str) -> Vec<Named> fails { std.json.Bad } {
+    let out: Vec<Named> = []
+    let list = root.field(name)?
+    while list.next_elem()? is .Some(one) {
+        let p = one
+        let .Some(key) = p.next_elem()? else { continue }
+        let .Some(words) = p.next_elem()? else { continue }
+        out.push(Named { key: key.as_str()?, words: words.as_str()? })
+    }
+    move out
 }
 
 // ── What a page asks of its host ─────────────────────────────────────────────
