@@ -1,0 +1,18 @@
+/// Builds the standalone self-contained Pure-Blood `kona-pure-blood.html` bundle for bare-metal Temper
+/// (`PUT /automatons/lost_in_kona/page`) — 0% Three.js, 0% app JS, 0% React, 0% Quint.
+namespace kona3d_build
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        unikon_page.write(.{
+            title: "Lost in Kona",
+            description: "Explore a living volcanic island together. 100% Pure-Blood 3D on pkg/game3d v0.3.0 (0% Three.js, 0% app JS).",
+            css: ["examples/lost-in-kona/kona.css"],
+            browser: true,
+            gpu: true,
+            audio: true,
+        }) { host, at, v =>
+            v.island(kona3d.app().with(kona3d.Props { host: host.clone() }), at)
+        }
+    }
+}

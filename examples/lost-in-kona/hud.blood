@@ -1,0 +1,290 @@
+/// Lost in Kona — Declarative Pure-Blood HUD Components (Splash, Zone Inspector, Plant/Build Trays,
+/// Field Journal Modal & Living Core Drawer). 0% app JS, 0% React.
+namespace kona3d
+
+pub fn draw_splash(s: State, mut v: web.View<Msg>) {
+    v.el("section", .{ class: "kona-splash" }) { v =>
+        v.el("div", .{ class: "splash-head" }) { v =>
+            v.el("h1", .{ class: "splash-title" }) { v => v.text("Lost in Kona") }
+            let sub = if s.island.charted > 0i32 {
+                "${s.island.charted} of ${s.island.zones} places on the map · Ring ${s.island.ring}"
+            } else {
+                "Explore a living volcanic island · 100% Pure Blood 3D"
+            }
+            v.el("p", .{ class: "splash-sub" }) { v => v.text(sub) }
+        }
+        v.el("div", .{ class: "glass splash-card" }) { v =>
+            v.el("div", .{ class: "color-row" }) { v =>
+                for i in 0i32..8i32 {
+                    let cls = if s.draft_color == i { "swatch on" } else { "swatch" }
+                    let bg = "background:${explorer_hex_color(i)}"
+                    let lbl = "Explorer color ${i + 1}"
+                    let ci = i
+                    v.el("button", .{ class: cls, label: lbl }) { v =>
+                        v.attr("style", bg)
+                        v.on(web.CLICK) { _ => .Some(.PickColor(ci)) }
+                    }
+                }
+            }
+            v.el("div", .{ class: "join-row" }) { v =>
+                v.field("explorer-name", "Explorer name", s.draft_name,
+                    name: "explorer", class: "name-input", placeholder: "Your explorer's name", max_len: 18u32, bare: true
+                ) { move val => .NameInput(move val) }
+                let btn_lbl = if find_me(s) is .Some(_) { "Back to Kona" } else if s.busy { "Landing..." } else { "Enter Kona" }
+                v.el("button", .{ class: "go-btn", disabled: s.busy }) { v =>
+                    v.on(web.CLICK) { _ => .Some(.EnterKona) }
+                    v.text(btn_lbl)
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_zone_card(s: State, mut v: web.View<Msg>) {
+    if !s.ashore || s.picked.is_empty() { return }
+    let .Some(z) = find_zone(s.zones, s.picked.clone()) else { return }
+    let is_here = match find_me(s) { .Some(m) => m.at == z.id, .None => false }
+    let eff = effective_meters(z)
+
+    v.el("aside", .{ class: "glass zone-card" }) { v =>
+        v.el("div", .{ class: "card-top" }) { v =>
+            v.el("div", .{}) { v =>
+                v.el("h3", .{ class: "card-title" }) { v => v.text(z.title) }
+                let elev = if z.height > 1i32 { "${z.height * 400} m up" } else { "sea level" }
+                let meta = "${biome_label(z.biome)} · ${elev}"
+                v.el("p", .{ class: "card-where" }) { v => v.text(meta) }
+            }
+            v.el("button", .{ class: "shut-btn", label: "Close" }) { v =>
+                v.on(web.CLICK) { _ => .Some(.CloseCard) }
+                v.text("✕")
+            }
+        }
+
+        if z.status == "Uncharted" {
+            let msg = if is_here { "Cloud lies over this place. Survey it to put it on the map." } else { "Uncharted — tap to walk here and survey." }
+            v.el("p", .{ class: "card-note" }) { v => v.text(msg) }
+        } else {
+            v.el("div", .{ class: "gauges" }) { v =>
+                for i in 0u32..6u32 {
+                    let sname = sense_name(i)
+                    let scol = sense_color(i)
+                    let val = eff.get(i)
+                    let known = val >= 0i32
+                    v.el("div", .{ class: "gauge" }) { v =>
+                        v.el("span", .{ class: "g-lbl" }) { v => v.text(sname) }
+                        v.el("div", .{ class: "g-bar" }) { v =>
+                            if known {
+                                let w = val * 10i32
+                                v.el("i", .{ class: "g-fill" }) { v => v.attr("style", "width:${w}%;background:${scol}") }
+                            }
+                        }
+                        if known {
+                            v.el("strong", .{ class: "g-val" }) { v => v.text("${val}") }
+                        } else {
+                            let sn = sname.clone()
+                            v.el("button", .{ class: "ask-btn", disabled: !is_here || s.busy }) { v =>
+                                v.on(web.CLICK) { _ => .Some(.DoProbe(sn.clone())) }
+                                v.text(if is_here { "Measure" } else { "?" })
+                            }
+                        }
+                    }
+                }
+            }
+            if !z.crop.is_empty() {
+                let bad = z.status == "Wilted"
+                let cname = crop_name(z.crop)
+                let st_txt = if bad { "${cname} wilted" } else if z.status == "Ripe" { "${cname} is ripe!" } else { "${cname} growing (${z.health}%)" }
+                v.el("div", .{ class: if bad { "stand bad" } else { "stand" } }) { v =>
+                    v.el("strong", .{}) { v => v.text(st_txt) }
+                    if !z.verdict.is_empty() { v.el("span", .{}) { v => v.text(z.verdict) } }
+                }
+            }
+            if !z.shield.is_empty() {
+                let sh_txt = "${shield_name(z.shield)} · Lv ${z.level}/3 (${z.sturdy}%)"
+                v.el("div", .{ class: "stand" }) { v =>
+                    v.el("strong", .{}) { v => v.text(sh_txt) }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_tray(s: State, mut v: web.View<Msg>) {
+    if s.tray.is_empty() || !s.ashore { return }
+    v.el("div", .{ class: "glass tray" }) { v =>
+        if s.tray == "plant" {
+            let crops = all_crops()
+            v.el("div", .{ class: "tray-list" }) { v =>
+                for i in 0u64..11u64 {
+                    let cp = crops[i]
+                    let locked = cp.ring > s.island.ring
+                    let cid = cp.id.clone()
+                    let cls = if s.trying == cid { "pick-btn on" } else { "pick-btn" }
+                    v.el("button", .{ class: cls, disabled: locked }) { v =>
+                        v.on(web.CLICK) { _ => .Some(.TryItem(cid.clone())) }
+                        v.text(if locked { "${cp.name} (R${cp.ring})" } else { cp.name.clone() })
+                    }
+                }
+            }
+            if !s.trying.is_empty() {
+                let chosen = s.trying.clone()
+                let cname = crop_name(chosen.clone())
+                v.el("div", .{ class: "tray-foot" }) { v =>
+                    v.el("span", .{}) { v => v.text("Plant ${cname} here for ${COST_PLANT} energy") }
+                    v.el("button", .{ class: "go-btn sm", disabled: s.busy }) { v =>
+                        v.on(web.CLICK) { _ => .Some(.DoPlant(chosen.clone())) }
+                        v.text("Plant it")
+                    }
+                }
+            }
+        } else if s.tray == "build" {
+            let shs = all_shields()
+            v.el("div", .{ class: "tray-list" }) { v =>
+                for i in 0u64..6u64 {
+                    let sh = shs[i]
+                    let sid = sh.id.clone()
+                    let cls = if s.trying == sid { "pick-btn on" } else { "pick-btn" }
+                    v.el("button", .{ class: cls }) { v =>
+                        v.on(web.CLICK) { _ => .Some(.TryItem(sid.clone())) }
+                        v.text(sh.name.clone())
+                    }
+                }
+            }
+            if !s.trying.is_empty() {
+                let chosen = s.trying.clone()
+                let sname = shield_name(chosen.clone())
+                v.el("div", .{ class: "tray-foot" }) { v =>
+                    v.el("span", .{}) { v => v.text("Build ${sname} for ${COST_BUILD} energy") }
+                    v.el("button", .{ class: "go-btn sm", disabled: s.busy }) { v =>
+                        v.on(web.CLICK) { _ => .Some(.DoBuild(chosen.clone())) }
+                        v.text("Build it")
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_journal(s: State, mut v: web.View<Msg>) {
+    if s.journal_tab.is_empty() { return }
+    v.el("div", .{ class: "modal-backdrop" }) { v =>
+        v.el("div", .{ class: "glass modal-card" }) { v =>
+            v.el("div", .{ class: "modal-tabs" }) { v =>
+                let tabs: [(str, str); 4] = [("board", "Leaders"), ("notes", "Notes"), ("mountain", "Mountain"), ("handbook", "Handbook")]
+                for i in 0u64..4u64 {
+                    let (tk, tl) = tabs[i]
+                    let cls = if s.journal_tab == tk { "tab-btn on" } else { "tab-btn" }
+                    v.el("button", .{ class: cls }) { v =>
+                        v.on(web.CLICK) { _ => .Some(.ToggleJournal(tk.clone())) }
+                        v.text(tl)
+                    }
+                }
+                v.el("button", .{ class: "shut-btn", label: "Close" }) { v =>
+                    v.on(web.CLICK) { _ => .Some(.ToggleJournal("")) }
+                    v.text("✕")
+                }
+            }
+            v.el("div", .{ class: "modal-body" }) { v =>
+                if s.journal_tab == "board" {
+                    if s.explorers.is_empty() {
+                        v.el("p", .{ class: "muted" }) { v => v.text("No explorers ashore yet.") }
+                    } else {
+                        for i in 0u64..s.explorers.len() {
+                            let ex = s.explorers[i]
+                            let tot = explorer_total(ex)
+                            v.el("div", .{ class: "rank-row" }) { v =>
+                                v.el("span", .{ class: "rank-dot" }) { v => v.attr("style", "background:${explorer_hex_color(ex.color)}") }
+                                v.el("strong", .{}) { v => v.text(ex.name) }
+                                v.el("span", .{ class: "rank-pts" }) { v => v.text("${tot} pts") }
+                            }
+                        }
+                    }
+                } else if s.journal_tab == "mountain" {
+                    for i in 0u64..s.island.lessons.len() {
+                        let l = s.island.lessons[s.island.lessons.len() - 1u64 - i]
+                        v.el("div", .{ class: "log-row" }) { v =>
+                            v.el("strong", .{}) { v => v.text(l.title) }
+                            v.el("span", .{}) { v => v.text(l.text) }
+                        }
+                    }
+                } else if s.journal_tab == "notes" {
+                    match find_me(s) {
+                        .Some(m) => {
+                            if m.journal.is_empty() {
+                                v.el("p", .{ class: "muted" }) { v => v.text("Survey a zone to start your field notes.") }
+                            } else {
+                                for i in 0u64..m.journal.len() {
+                                    let n = m.journal[m.journal.len() - 1u64 - i]
+                                    v.el("div", .{ class: "log-row" }) { v =>
+                                        v.el("strong", .{}) { v => v.text(n.place) }
+                                        v.el("span", .{}) { v => v.text(n.text) }
+                                    }
+                                }
+                            }
+                        },
+                        .None => { v.el("p", .{ class: "muted" }) { v => v.text("Come ashore first to record field notes.") } },
+                    }
+                } else {
+                    let crops = all_crops()
+                    for i in 0u64..11u64 {
+                        let cp = crops[i]
+                        let desc = "${sense_name(cp.s0)} ${cp.lo0}-${cp.hi0} · ${sense_name(cp.s1)} ${cp.lo1}-${cp.hi1} · ${sense_name(cp.s2)} ${cp.lo2}-${cp.hi2}"
+                        v.el("div", .{ class: "log-row" }) { v =>
+                            v.el("strong", .{}) { v => v.text("${cp.name} (Ring ${cp.ring})") }
+                            v.el("span", .{}) { v => v.text(desc) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_core_drawer(s: State, mut v: web.View<Msg>) {
+    if !s.core_open { return }
+    v.el("aside", .{ class: "glass core-drawer" }) { v =>
+        v.el("div", .{ class: "card-top" }) { v =>
+            v.el("div", .{}) { v =>
+                v.el("h3", .{ class: "card-title" }) { v => v.text("Living Core") }
+                v.el("p", .{ class: "card-where" }) { v => v.text("100% Pure Blood · game3d v0.3.0 · 0% Three.js") }
+            }
+            v.el("button", .{ class: "shut-btn", label: "Close" }) { v =>
+                v.on(web.CLICK) { _ => .Some(.ToggleCore) }
+                v.text("✕")
+            }
+        }
+        v.el("div", .{ class: "core-box" }) { v =>
+            v.el("strong", .{}) { v => v.text("Temper Automaton · v${s.island.app_version}") }
+            v.el("span", .{}) { v => v.text("23/23 rules held · 14,886 states verified · seq #${s.island.event_seq}") }
+        }
+        v.el("div", .{ class: "core-box" }) { v =>
+            v.el("strong", .{}) { v => v.text("Atmosphere Preview") }
+            v.el("div", .{ class: "wx-row" }) { v =>
+                let wx: [(i32, str); 5] = [(-1i32, "Live"), (0i32, "Trades"), (1i32, "Golden"), (2i32, "Storm"), (3i32, "Volcanic")]
+                for i in 0u64..5u64 {
+                    let (wi, wl) = wx[i]
+                    let cls = if s.weather_override == wi { "pick-btn on" } else { "pick-btn" }
+                    v.el("button", .{ class: cls }) { v =>
+                        v.on(web.CLICK) { _ => .Some(.SetWeatherOverride(wi)) }
+                        v.text(wl)
+                    }
+                }
+            }
+        }
+        v.el("div", .{ class: "core-moves" }) { v =>
+            v.el("strong", .{}) { v => v.text("Live Temper Moves") }
+            if s.moves.is_empty() {
+                v.el("p", .{ class: "muted" }) { v => v.text("Make a move to watch Temper seal it in real time.") }
+            } else {
+                for i in 0u64..s.moves.len() {
+                    let mv = s.moves[s.moves.len() - 1u64 - i]
+                    let cls = if mv.refused { "mv-row refused" } else { "mv-row" }
+                    v.el("div", .{ class: cls }) { v =>
+                        v.el("strong", .{}) { v => v.text("${mv.record}/${mv.id} · ${mv.move_name}") }
+                        v.el("span", .{}) { v => v.text(mv.detail) }
+                    }
+                }
+            }
+        }
+    }
+}

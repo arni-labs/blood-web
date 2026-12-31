@@ -1,0 +1,729 @@
+/// Lost in Kona — 100% Pure-Blood WASM 3D Game & Live Temper Client on `pkg/game3d v0.3.0`.
+/// Zero Three.js, zero app JS, zero React, zero Quint, zero Blender.
+namespace kona3d
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct Props {
+    pub host: unikon.Host = .Kit
+}
+
+@derive(Eq, Show, web.Wire)
+pub struct State {
+    pub host: unikon.Host = .Kit
+    pub island: IslandState = IslandState {}
+    pub zones: Vec<ZoneState> = []
+    pub explorers: Vec<ExplorerState> = []
+    pub landmarks: Vec<LandmarkState> = []
+    pub moves: Vec<MoveLogItem> = []
+    pub saved: SavedMe = SavedMe {}
+    pub pending_join: SavedMe = SavedMe {}
+    pub draft_name: str = ""
+    pub draft_color: i32 = 1i32
+    pub ashore: bool = false
+    pub picked: str = "z0-0"
+    pub tray: str = ""
+    pub trying: str = ""
+    pub journal_tab: str = ""
+    pub core_open: bool = false
+    pub busy: bool = false
+    pub toast: str = ""
+    pub toast_err: bool = false
+    pub toast_age: f32 = 9.0f32
+    pub cam: OrbitCam = OrbitCam {}
+    pub atmo: game3d.Atmosphere = game3d.Atmosphere {}
+    pub feel: game3d.FeelState = game3d.FeelState {}
+    pub counts: KonaCounts = KonaCounts {}
+    pub gpu_ready: bool = false
+    pub mesh_dirty: bool = true
+    pub booted: bool = false
+    pub audio_ready: bool = false
+    pub muted: bool = false
+    pub dragging: bool = false
+    pub moved_drag: f32 = 0.0f32
+    pub down_x: f32 = 0.0f32
+    pub down_y: f32 = 0.0f32
+    pub last_px: f32 = 0.0f32
+    pub last_py: f32 = 0.0f32
+    pub view_w: f32 = 1280.0f32
+    pub view_h: f32 = 720.0f32
+    pub elapsed: f32 = 0.0f32
+    pub poll_acc: f32 = 0.0f32
+    pub energy_tick: f32 = 0.0f32
+    pub weather_override: i32 = -1i32
+    pub frame_seq: u64 = 1u64
+}
+
+impl Default for State {
+    fn default() -> State { init(Props {}) }
+}
+
+@derive(Eq, Show)
+pub enum Msg {
+    Boot
+    GotSaved(Option<str>)
+    GotIsland(Result<web.Reply, web.FetchErr>)
+    GotZones(Result<web.Reply, web.FetchErr>)
+    GotExplorers(Result<web.Reply, web.FetchErr>)
+    GotLandmarks(Result<web.Reply, web.FetchErr>)
+    GotMove(str, Result<web.Reply, web.FetchErr>)
+    GotJoin(Result<web.Reply, web.FetchErr>)
+    SseEvent(web.net.EventEv)
+    NameInput(str)
+    PickColor(i32)
+    EnterKona
+    SelectZone(str)
+    CloseCard
+    DoSurveyOrProbe
+    DoProbe(str)
+    OpenTray(str)
+    TryItem(str)
+    DoPlant(str)
+    DoBuild(str)
+    DoHarvestOrClear
+    Overview
+    Zoom(f32)
+    ToggleJournal(str)
+    ToggleCore
+    ToggleMute
+    SetWeatherOverride(i32)
+    DragStart(f32, f32)
+    DragMove(f32, f32)
+    DragEnd(f32, f32)
+}
+
+priv fn api_base(h: unikon.Host) -> str {
+    match h {
+        .Metal { app } | .Node { app } => "/automatons/${web.percent_encode(app)}",
+        .Kit => "port:unikon",
+    }
+}
+
+pub fn init(move p: Props) -> State {
+    let zs = fallback_zones()
+    sync_zone_heights(mut zs)
+    State {
+        host: move p.host,
+        zones: move zs,
+        atmo: game3d.Atmosphere.for_preset(game3d.WEATHER_TRADES),
+        cam: OrbitCam {
+            target: game3d.vec3(0.0f32, 2.6f32, 0.0f32),
+            goal_target: game3d.vec3(0.0f32, 2.6f32, 0.0f32),
+            yaw: 0.56f32,
+            pitch: 0.48f32,
+            dist: 35.0f32,
+            goal_dist: 35.0f32,
+        },
+    }
+}
+
+// ── Procedural WebAudio Soundscape (0 External Files) ────────────────────────
+
+priv fn synth_kona_tone(f0: f32, f1: f32, dur_s: f32, gain: f32) -> Vec<f32> {
+    let n = (22050.0f32 * dur_s).to_i64()
+    let out = Vec.with_capacity<f32>(n.to_u64())
+    for i in 0i64..n {
+        let t = i.to_f32() / 22050.0f32
+        let p = t / dur_s
+        let env = (1.0f32 - p) * (1.0f32 - p) * game3d.minf(1.0f32, t * 80.0f32)
+        let f = game3d.lerpf(f0, f1, p)
+        let s = std.f32.sin(game3d.TAU * f * t) + 0.30f32 * std.f32.sin(game3d.TAU * f * 2.0f32 * t)
+        out.push(s * env * gain)
+    }
+    out
+}
+
+priv fn ensure_audio(mut s: State, mut c: web.Cmds<Msg>) {
+    if s.audio_ready { return }
+    s.audio_ready = true
+    let ab = web.AudioBuf.new()
+    ab.unlock()
+    ab.load_pcm_f32(1u32, 22050u32, 1u16, synth_kona_tone(420.0f32, 620.0f32, 0.09f32, 0.20f32))
+    ab.load_pcm_f32(2u32, 22050u32, 1u16, synth_kona_tone(330.0f32, 660.0f32, 0.28f32, 0.25f32))
+    ab.load_pcm_f32(3u32, 22050u32, 1u16, synth_kona_tone(180.0f32, 92.0f32, 0.32f32, 0.26f32))
+    c.audio(ab.to_vec())
+}
+
+priv fn play_sfx(s: State, id: u32, pitch: f32, mut c: web.Cmds<Msg>) {
+    if s.muted || !s.audio_ready { return }
+    let ab = web.AudioBuf.new()
+    ab.play(id, id, 0.55f32, pitch, 0.0f32, false, 0.0f32)
+    c.audio(ab.to_vec())
+}
+
+// ── Live Temper REST Helpers ─────────────────────────────────────────────────
+
+priv fn fetch_world(s: State, mut c: web.Cmds<Msg>) {
+    let base = api_base(s.host)
+    c.fetch("kona:island", "${base}/Island/${ISLAND_ID}")
+    c.fetch("kona:zones", "${base}/Zone?top=200")
+    c.fetch("kona:explorers", "${base}/Explorer?top=200")
+    c.fetch("kona:landmarks", "${base}/Landmark?top=200")
+}
+
+priv fn post_temper(s: State, mut c: web.Cmds<Msg>, key: str, path: str, body_json: str) {
+    let base = api_base(s.host)
+    c.fetch(key, "${base}${path}", .{
+        method: .Post,
+        body: .Json(body_json.clone()),
+        headers: [("Idempotency-Key", "bw:uuid")],
+    })
+}
+
+priv fn make_hex(seed: u64, n_chars: u64) -> str {
+    let digits: [u8; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
+    let out = std.bytes.Bytes.with_capacity(n_chars)
+    let x = (seed & 0xffffffffu64) ^ 0x51a7c3d9u64
+    for _ in 0u64..n_chars {
+        x = ((x & 0xffffffffu64) * 1664525u64 + 1013904223u64) & 0xffffffffu64
+        out.push_byte(digits[(x >> 24u64) & 15u64])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn find_me(s: State) -> Option<ExplorerState> {
+    if s.saved.id.is_empty() { return .None }
+    for i in 0u64..s.explorers.len() {
+        if s.explorers[i].id == s.saved.id { return .Some(s.explorers[i].clone()) }
+    }
+    .None
+}
+
+pub fn find_zone(zones: [ZoneState], id: str) -> Option<ZoneState> {
+    for i in 0u64..zones.len() {
+        if zones[i].id == id { return .Some(zones[i].clone()) }
+    }
+    .None
+}
+
+priv fn focus_zone(mut s: State, id: str, close: bool) {
+    match find_zone(s.zones, id) {
+        .Some(z) => {
+            s.cam.goal_target = game3d.vec3(z.wx, z.wy + 1.2f32, z.wz)
+            s.cam.goal_dist = if close { 18.0f32 } else { 25.0f32 }
+        },
+        .None => (),
+    }
+}
+
+priv fn set_toast(mut s: State, text: str, err: bool) {
+    s.toast = text.clone()
+    s.toast_err = err
+    s.toast_age = 0.0f32
+}
+
+priv fn log_move(mut s: State, item: MoveLogItem) {
+    s.moves.push(item.clone())
+    if s.moves.len() > 28u64 {
+        let trimmed: Vec<MoveLogItem> = []
+        let start = s.moves.len() - 28u64
+        for i in start..s.moves.len() { trimmed.push(s.moves[i].clone()) }
+        s.moves = trimmed
+    }
+}
+
+// ── State Transitions ────────────────────────────────────────────────────────
+
+pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
+    match move msg {
+        .Boot => {
+            if !s.booted {
+                s.booted = true
+                web.browser.ask_kept(mut c, "kona:saved", "kona_me_v1")
+                fetch_world(s, mut c)
+            }
+        },
+        .GotSaved(opt) => {
+            match opt {
+                .Some(raw) => {
+                    let parts = raw.split("|")
+                    if parts.len() >= 4u64 && !parts[0].is_empty() && !parts[1].is_empty() {
+                        s.saved = SavedMe {
+                            id: parts[0].clone(),
+                            key: parts[1].clone(),
+                            name: parts[2].clone(),
+                            color: 1i32,
+                        }
+                        s.draft_name = parts[2].clone()
+                    }
+                },
+                .None => (),
+            }
+        },
+        .GotIsland(res) => {
+            if res is .Ok(reply) && reply.status >= 200u16 && reply.status < 300u16 {
+                match decode_island(reply.text()) {
+                    .Some(isl) => {
+                        if isl.ring > s.island.ring && s.ashore {
+                            set_toast(mut s, "Ring ${isl.ring} rose from the sea!", false)
+                            s.feel.add_trauma(0.55f32)
+                        }
+                        s.island = isl
+                    },
+                    .None => (),
+                }
+            }
+        },
+        .GotZones(res) => {
+            if res is .Ok(reply) && reply.status >= 200u16 && reply.status < 300u16 {
+                let zs = decode_zones(reply.text())
+                if !zs.is_empty() {
+                    sync_zone_heights(mut zs)
+                    s.zones = move zs
+                    s.mesh_dirty = true
+                }
+            }
+        },
+        .GotExplorers(res) => {
+            if res is .Ok(reply) && reply.status >= 200u16 && reply.status < 300u16 {
+                let had_me = find_me(s) is .Some(_)
+                s.explorers = decode_explorers(reply.text())
+                if !had_me && s.ashore {
+                    match find_me(s) {
+                        .Some(m) => {
+                            s.picked = m.at.clone()
+                            focus_zone(mut s, m.at, true)
+                        },
+                        .None => (),
+                    }
+                }
+            }
+        },
+        .GotLandmarks(res) => {
+            if res is .Ok(reply) && reply.status >= 200u16 && reply.status < 300u16 {
+                s.landmarks = decode_landmarks(reply.text())
+                s.mesh_dirty = true
+            }
+        },
+        .GotJoin(res) => {
+            s.busy = false
+            let me = s.pending_join.clone()
+            match res {
+                .Ok(reply) => {
+                    if reply.status >= 200u16 && reply.status < 300u16 {
+                        s.saved = me.clone()
+                        web.browser.keep(mut c, "kona_me_v1", "${me.id}|${me.key}|${me.name}|${me.color}")
+                        s.ashore = true
+                        s.picked = "z0-0"
+                        focus_zone(mut s, "z0-0", true)
+                        log_move(mut s, MoveLogItem { record: "Explorer", id: me.id, move_name: "join", detail: "Came ashore as ${me.name}" })
+                        set_toast(mut s, "Welcome ashore, ${me.name}!", false)
+                        play_sfx(s, 2u32, 1.0f32, mut c)
+                        fetch_world(s, mut c)
+                    } else {
+                        let reason = decode_refusal(reply.text())
+                        log_move(mut s, MoveLogItem { record: "Explorer", id: me.id, move_name: "join", refused: true, detail: reason.clone() })
+                        set_toast(mut s, reason, true)
+                        play_sfx(s, 3u32, 0.9f32, mut c)
+                    }
+                },
+                .Err(_) => { set_toast(mut s, "Could not reach Kona Temper.", true) },
+            }
+        },
+        .GotMove(label, res) => {
+            s.busy = false
+            match res {
+                .Ok(reply) => {
+                    if reply.status >= 200u16 && reply.status < 300u16 {
+                        s.feel.trigger_hitstop(0.03f32, 0.28f32)
+                        log_move(mut s, MoveLogItem { record: "Zone", id: s.picked.clone(), move_name: label.clone(), detail: "Accepted by Temper" })
+                        play_sfx(s, 2u32, 1.08f32, mut c)
+                        fetch_world(s, mut c)
+                    } else {
+                        let reason = decode_refusal(reply.text())
+                        log_move(mut s, MoveLogItem { record: "Zone", id: s.picked.clone(), move_name: label.clone(), refused: true, detail: reason.clone() })
+                        set_toast(mut s, reason, true)
+                        play_sfx(s, 3u32, 0.85f32, mut c)
+                    }
+                },
+                .Err(_) => { set_toast(mut s, "Island did not answer — try again.", true) },
+            }
+        },
+        .SseEvent(ev) => {
+            match ev {
+                .Event { data, .. } => {
+                    let ms = decode_sse_moves(data)
+                    if !ms.is_empty() {
+                        for m in ms { log_move(mut s, m) }
+                        fetch_world(s, mut c)
+                    }
+                },
+                _ => (),
+            }
+        },
+        .NameInput(v) => { s.draft_name = v },
+        .PickColor(ci) => { s.draft_color = ci },
+        .EnterKona => {
+            ensure_audio(mut s, mut c)
+            if s.busy { return }
+            match find_me(s) {
+                .Some(existing) => {
+                    s.ashore = true
+                    s.picked = existing.at.clone()
+                    focus_zone(mut s, existing.at, true)
+                    play_sfx(s, 2u32, 1.0f32, mut c)
+                },
+                .None => {
+                    let nm = s.draft_name.trim()
+                    let final_name = if nm.is_empty() { "Koa" } else { nm }
+                    let t_mix = (s.elapsed * 1000.0f32).to_i64().to_u64() & 0xffffffu64
+                    let c_mix = (s.draft_color.to_u64() + 1u64) * 7919u64
+                    let seed = ((s.frame_seq & 0xffffffu64) * 2654435u64) ^ t_mix ^ c_mix
+                    let id = "x${make_hex(seed, 8u64)}"
+                    let key = make_hex(seed ^ 0x27d4eb2du64, 16u64)
+                    let me = SavedMe { id: id.clone(), key: key.clone(), name: final_name.clone(), color: s.draft_color }
+                    s.pending_join = me
+                    s.busy = true
+                    let payload = "{\"name\":${std.json.encode(final_name)},\"color\":${s.draft_color},\"key\":${std.json.encode(key)},\"island\":${std.json.encode(ISLAND_ID)}}"
+                    post_temper(s, mut c, "kona:join", "/Explorer/${id}/join", payload)
+                },
+            }
+        },
+        .SelectZone(zid) => {
+            ensure_audio(mut s, mut c)
+            s.picked = zid.clone()
+            s.tray = ""
+            s.trying = ""
+            focus_zone(mut s, zid.clone(), true)
+            play_sfx(s, 1u32, 1.0f32, mut c)
+            // If explorer is ashore and not already at this zone, walk there on Temper!
+            if s.ashore && !s.busy {
+                match find_me(s) {
+                    .Some(me_row) => {
+                        if me_row.at != zid {
+                            // Choose a reachable step <= REACH toward target zone
+                            let target_z = find_zone(s.zones, zid.clone())
+                            let from_z = find_zone(s.zones, me_row.at.clone())
+                            let step_id = zid.clone()
+                            if from_z is .Some(fz) && target_z is .Some(tz) {
+                                if hex_apart(fz.q, fz.r, tz.q, tz.r) > REACH {
+                                    let best_d = 999i32
+                                    for i in 0u64..s.zones.len() {
+                                        let cand = s.zones[i]
+                                        if hex_apart(fz.q, fz.r, cand.q, cand.r) <= REACH {
+                                            let d = hex_apart(cand.q, cand.r, tz.q, tz.r)
+                                            if d < best_d { best_d = d; step_id = cand.id.clone() }
+                                        }
+                                    }
+                                }
+                            }
+                            s.busy = true
+                            let body = "{\"key\":${std.json.encode(s.saved.key)},\"zone\":${std.json.encode(step_id)}}"
+                            post_temper(s, mut c, "kona:move:go", "/Explorer/${s.saved.id}/go", body)
+                        }
+                    },
+                    .None => (),
+                }
+            }
+        },
+        .CloseCard => { s.picked = ""; s.tray = ""; s.trying = "" },
+        .DoSurveyOrProbe => {
+            ensure_audio(mut s, mut c)
+            if s.busy || !s.ashore { return }
+            let .Some(me_row) = find_me(s) else { return }
+            let .Some(z) = find_zone(s.zones, me_row.at.clone()) else { return }
+            s.picked = z.id.clone()
+            s.busy = true
+            if z.status == "Uncharted" {
+                let body = "{\"key\":${std.json.encode(s.saved.key)},\"explorer\":${std.json.encode(s.saved.id)}}"
+                post_temper(s, mut c, "kona:move:survey", "/Zone/${z.id}/survey", body)
+            } else {
+                let next_sense = ""
+                for i in 0u32..6u32 {
+                    if z.known.get(i) < 0i32 { next_sense = sense_name(i); break }
+                }
+                if next_sense.is_empty() {
+                    s.busy = false
+                    set_toast(mut s, "All 6 climate readings are already known here.", false)
+                    return
+                }
+                let body = "{\"key\":${std.json.encode(s.saved.key)},\"explorer\":${std.json.encode(s.saved.id)},\"sense\":${std.json.encode(next_sense)}}"
+                post_temper(s, mut c, "kona:move:probe", "/Zone/${z.id}/probe", body)
+            }
+        },
+        .DoProbe(sense) => {
+            ensure_audio(mut s, mut c)
+            if s.busy || !s.ashore { return }
+            let .Some(me_row) = find_me(s) else { return }
+            s.busy = true
+            let body = "{\"key\":${std.json.encode(s.saved.key)},\"explorer\":${std.json.encode(s.saved.id)},\"sense\":${std.json.encode(sense)}}"
+            post_temper(s, mut c, "kona:move:probe", "/Zone/${me_row.at}/probe", body)
+        },
+        .OpenTray(what) => {
+            ensure_audio(mut s, mut c)
+            if s.tray == what { s.tray = ""; s.trying = "" }
+            else {
+                s.tray = what
+                s.trying = ""
+                if find_me(s) is .Some(m) { s.picked = m.at }
+            }
+            play_sfx(s, 1u32, 1.05f32, mut c)
+        },
+        .TryItem(item) => { s.trying = item; play_sfx(s, 1u32, 1.15f32, mut c) },
+        .DoPlant(crop_id) => {
+            ensure_audio(mut s, mut c)
+            if s.busy || !s.ashore { return }
+            let .Some(me_row) = find_me(s) else { return }
+            s.tray = ""; s.trying = ""; s.busy = true
+            let body = "{\"key\":${std.json.encode(s.saved.key)},\"explorer\":${std.json.encode(s.saved.id)},\"crop\":${std.json.encode(crop_id)},\"island\":${std.json.encode(ISLAND_ID)}}"
+            post_temper(s, mut c, "kona:move:plant", "/Zone/${me_row.at}/plant", body)
+        },
+        .DoBuild(shield_id) => {
+            ensure_audio(mut s, mut c)
+            if s.busy || !s.ashore { return }
+            let .Some(me_row) = find_me(s) else { return }
+            s.tray = ""; s.trying = ""; s.busy = true
+            let body = "{\"key\":${std.json.encode(s.saved.key)},\"explorer\":${std.json.encode(s.saved.id)},\"shield\":${std.json.encode(shield_id)}}"
+            post_temper(s, mut c, "kona:move:build", "/Zone/${me_row.at}/build", body)
+        },
+        .DoHarvestOrClear => {
+            ensure_audio(mut s, mut c)
+            if s.busy || !s.ashore { return }
+            let .Some(me_row) = find_me(s) else { return }
+            let .Some(z) = find_zone(s.zones, me_row.at.clone()) else { return }
+            let act = if z.status == "Wilted" { "clear" } else { "harvest" }
+            s.busy = true
+            let body = "{\"key\":${std.json.encode(s.saved.key)},\"explorer\":${std.json.encode(s.saved.id)}}"
+            post_temper(s, mut c, "kona:move:${act}", "/Zone/${z.id}/${act}", body)
+        },
+        .Overview => {
+            s.picked = ""; s.tray = ""; s.trying = ""; s.core_open = false
+            s.cam.goal_target = game3d.vec3(0.0f32, 2.5f32, 0.0f32)
+            s.cam.goal_dist = island_half_extent(s.zones) * 1.95f32
+        },
+        .Zoom(delta) => { s.cam.goal_dist = game3d.clampf(s.cam.goal_dist + delta, 12.0f32, 62.0f32) },
+        .ToggleJournal(tab) => {
+            s.journal_tab = if s.journal_tab == tab { "" } else { tab }
+            s.core_open = false
+            play_sfx(s, 1u32, 1.0f32, mut c)
+        },
+        .ToggleCore => { s.core_open = !s.core_open; s.journal_tab = ""; s.tray = ""; play_sfx(s, 1u32, 1.0f32, mut c) },
+        .ToggleMute => { s.muted = !s.muted },
+        .SetWeatherOverride(w) => {
+            s.weather_override = w
+            if w == 2i32 { s.atmo.flash_timer = 0.25f32 }
+        },
+        .DragStart(x, y) => {
+            ensure_audio(mut s, mut c)
+            s.dragging = true; s.moved_drag = 0.0f32
+            s.down_x = x; s.down_y = y; s.last_px = x; s.last_py = y
+            c.skip_draw()
+        },
+        .DragMove(x, y) => {
+            if s.dragging {
+                let dx = x - s.last_px
+                let dy = y - s.last_py
+                s.moved_drag += game3d.absf(dx) + game3d.absf(dy)
+                s.cam.yaw -= dx * 0.0068f32
+                s.cam.pitch = game3d.clampf(s.cam.pitch + dy * 0.0052f32, 0.22f32, 1.24f32)
+                s.last_px = x; s.last_py = y
+            }
+            c.skip_draw()
+        },
+        .DragEnd(x, y) => {
+            let was_click = s.dragging && s.moved_drag < 10.0f32
+            s.dragging = false
+            if was_click && s.ashore {
+                let hit = pick_zone_at_screen(x, y, s.view_w, s.view_h, s.cam, s.zones)
+                if !hit.is_empty() { c.send(.SelectZone(hit)) }
+                else { c.skip_draw() }
+            } else {
+                c.skip_draw()
+            }
+        },
+    }
+}
+
+pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
+    if !s.booted { c.send(.Boot) }
+    s.frame_seq += 1u64
+    let raw_dt = game3d.clampf(fi.dt, 0.004f32, 0.05f32)
+    s.elapsed += raw_dt
+    s.view_w = if fi.width > 1.0f32 { fi.width } else { 1280.0f32 }
+    s.view_h = if fi.height > 1.0f32 { fi.height } else { 720.0f32 }
+    let dpr = if fi.dpr > 0.5f32 { fi.dpr } else { 1.0f32 }
+
+    let g = web.GpuBuf.new()
+    if !s.gpu_ready {
+        game3d.init_gpu_pipeline(mut g)
+        let hm = game3d.build_sculpted_hero_mesh()
+        let rm = build_select_ring_mesh()
+        let bm = game3d.build_beam_mesh()
+        let bdm = game3d.build_seabird_mesh()
+        let lm = game3d.build_lightning_bolt_mesh()
+        s.counts.hero = hm.index_count
+        s.counts.ring = rm.index_count
+        s.counts.beam = bm.index_count
+        s.counts.bird = bdm.index_count
+        s.counts.lightning = lm.index_count
+        game3d.upload_mesh(mut g, game3d.MESH_HERO, hm)
+        game3d.upload_mesh(mut g, MESH_KONA_RING, rm)
+        game3d.upload_mesh(mut g, game3d.MESH_BEAM, bm)
+        game3d.upload_mesh(mut g, game3d.MESH_BIRD, bdm)
+        game3d.upload_mesh(mut g, game3d.MESH_LIGHTNING, lm)
+        s.gpu_ready = true
+        s.mesh_dirty = true
+    }
+
+    if s.mesh_dirty && !s.zones.is_empty() {
+        let wm = build_kona_world_mesh(s.zones, s.landmarks)
+        let om = build_kona_ocean_mesh(s.zones)
+        s.counts.world = wm.index_count
+        s.counts.ocean = om.index_count
+        game3d.upload_mesh(mut g, game3d.MESH_WORLD, wm)
+        game3d.upload_mesh(mut g, game3d.MESH_OCEAN, om)
+        s.mesh_dirty = false
+    }
+
+    let w_preset = if s.weather_override >= 0i32 { s.weather_override.to_u32() } else { target_weather_for_island(s.island) }
+    let struck = s.atmo.step(w_preset, raw_dt)
+    if struck { s.feel.add_trauma(0.45f32) }
+    let _ = s.feel.step(raw_dt, false)
+    s.cam.step(!s.ashore && !s.dragging, raw_dt)
+
+    render_kona_frame(mut g, s.cam, s.atmo, s.feel, s.counts, s.zones, s.explorers, s.island, if s.ashore { s.picked } else { "" }, s.elapsed, s.view_w, s.view_h, dpr)
+    c.gpu("#stage", g.to_vec())
+
+    // Gentle periodic sync fallback (SSE also pushes real-time moves immediately!).
+    s.poll_acc += raw_dt
+    if s.poll_acc >= 6.0f32 {
+        s.poll_acc = 0.0f32
+        fetch_world(s, mut c)
+    }
+
+    let need_dom = false
+    if s.toast_age < 4.0f32 {
+        let prev_vis = s.toast_age < 3.2f32
+        s.toast_age += raw_dt
+        if prev_vis && s.toast_age >= 3.2f32 { need_dom = true }
+    }
+    if !need_dom { c.skip_draw() }
+    true
+}
+
+// ── Pure-Blood Declarative View (0% App JS) ──────────────────────────────────
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    // Declarative live Temper fetch & SSE event listeners
+    web.browser.on_kept(mut v, "kona:saved") { move opt => .GotSaved(move opt) }
+    v.on_fetch("kona:island") { move r => .GotIsland(move r) }
+    v.on_fetch("kona:zones") { move r => .GotZones(move r) }
+    v.on_fetch("kona:explorers") { move r => .GotExplorers(move r) }
+    v.on_fetch("kona:landmarks") { move r => .GotLandmarks(move r) }
+    v.on_fetch("kona:move:go") { move r => .GotMove("go", move r) }
+    v.on_fetch("kona:move:survey") { move r => .GotMove("survey", move r) }
+    v.on_fetch("kona:move:probe") { move r => .GotMove("probe", move r) }
+    v.on_fetch("kona:move:plant") { move r => .GotMove("plant", move r) }
+    v.on_fetch("kona:move:build") { move r => .GotMove("build", move r) }
+    v.on_fetch("kona:move:harvest") { move r => .GotMove("harvest", move r) }
+    v.on_fetch("kona:move:clear") { move r => .GotMove("clear", move r) }
+    v.on_fetch("kona:join") { move r => .GotJoin(move r) }
+    // Subscribe to live bare-metal Temper SSE move stream!
+    let base = api_base(s.host)
+    if s.booted && !(s.host is .Kit) {
+        web.net.events(mut v, "kona:sse", "${base}/stream", .{ events: ["moves"] }) { move ev => .SseEvent(move ev) }
+    }
+
+    // Keyboard shortcuts (0=Live, 1=Trades, 2=Golden, 3=Kona Storm, 4=Volcanic Surge, +/- zoom)
+    v.on_shortcut("w0", "0", .{ keyup: false, shift: false, prevent: false }) { move _ => .SetWeatherOverride(-1i32) }
+    v.on_shortcut("w1", "1", .{ keyup: false, shift: false, prevent: false }) { move _ => .SetWeatherOverride(0i32) }
+    v.on_shortcut("w2", "2", .{ keyup: false, shift: false, prevent: false }) { move _ => .SetWeatherOverride(1i32) }
+    v.on_shortcut("w3", "3", .{ keyup: false, shift: false, prevent: false }) { move _ => .SetWeatherOverride(2i32) }
+    v.on_shortcut("w4", "4", .{ keyup: false, shift: false, prevent: false }) { move _ => .SetWeatherOverride(3i32) }
+    v.on_shortcut("zi", "=", .{ keyup: false, shift: false, prevent: false }) { move _ => .Zoom(-4.0f32) }
+    v.on_shortcut("zo", "-", .{ keyup: false, shift: false, prevent: false }) { move _ => .Zoom(4.0f32) }
+
+    v.el("div", .{ class: "kona-shell" }) { v =>
+        v.el("canvas", .{ id: "stage", class: "stage" }) { v =>
+            v.on(web.POINTER_DOWN) { e => .Some(.DragStart(e.x, e.y)) }
+            v.on(web.POINTER_MOVE) { e => .Some(.DragMove(e.x, e.y)) }
+            v.on(web.POINTER_UP) { e => .Some(.DragEnd(e.x, e.y)) }
+            v.on(web.POINTER_CANCEL) { e => .Some(.DragEnd(e.x, e.y)) }
+        }
+
+        if !s.ashore {
+            draw_splash(s, mut v)
+        } else {
+            // Top Bar: Brand + Ring Progress + Weather Pill + 4 Icon Nav Buttons
+            v.el("header", .{ class: "kona-top" }) { v =>
+                v.el("div", .{ class: "brand-box" }) { v =>
+                    v.el("h1", .{ class: "brand-title" }) { v => v.text("Lost in Kona") }
+                    let pct = if s.island.ring_zones > 0i32 { (s.island.ring_charted * 100i32) / s.island.ring_zones } else { 0i32 }
+                    v.el("div", .{ class: "ring-prog" }) { v =>
+                        v.el("span", .{}) { v => v.text("Ring ${s.island.ring} · ${s.island.ring_charted}/${s.island.ring_zones} charted") }
+                        v.el("div", .{ class: "prog-bar" }) { v =>
+                            v.el("i", .{}) { v => v.attr("style", "width:${pct}%") }
+                        }
+                    }
+                }
+
+                let wx_cls = if s.island.status == "Storming" { "glass wx-pill storm" } else if s.island.status == "Brewing" { "glass wx-pill brew" } else { "glass wx-pill" }
+                let wx_title = if s.island.status == "Storming" && s.island.has_storm { "${hazard_label(s.island.storm.hazard)}!" }
+                    else if s.island.status == "Brewing" && s.island.has_storm { "${hazard_label(s.island.storm.hazard)} coming" }
+                    else { tier_label(s.island.tier) }
+                let wx_sub = if !s.island.dispatch.is_empty() { s.island.dispatch } else { "${s.island.charted}/${s.island.zones} mapped" }
+                v.el("div", .{ class: wx_cls }) { v =>
+                    v.el("strong", .{}) { v => v.text(wx_title) }
+                    v.el("span", .{}) { v => v.text(wx_sub) }
+                }
+
+                v.el("nav", .{ class: "glass top-nav" }) { v =>
+                    v.el("button", .{ class: "nav-btn", label: "Whole Island" }) { v => v.on(web.CLICK) { _ => .Some(.Overview) }; v.text("◎") }
+                    v.el("button", .{ class: "nav-btn", label: "Field Journal" }) { v => v.on(web.CLICK) { _ => .Some(.ToggleJournal("board")) }; v.text("📖") }
+                    v.el("button", .{ class: "nav-btn", label: "Sound" }) { v => v.on(web.CLICK) { _ => .Some(.ToggleMute) }; v.text(if s.muted { "🔇" } else { "🔊" }) }
+                    v.el("button", .{ class: if s.core_open { "nav-btn on" } else { "nav-btn" }, label: "Living Core" }) { v => v.on(web.CLICK) { _ => .Some(.ToggleCore) }; v.text("◈") }
+                }
+            }
+
+            draw_zone_card(s, mut v)
+            draw_core_drawer(s, mut v)
+            draw_journal(s, mut v)
+
+            // Bottom Action Deck: Tray + Energy + 4 Core Temper Moves
+            v.el("footer", .{ class: "kona-deck" }) { v =>
+                draw_tray(s, mut v)
+                let me_opt = find_me(s)
+                let en = match me_opt { .Some(m) => clamp_i32(m.energy, 0i32, 100i32), .None => 100i32 }
+                let cur_z: Option<ZoneState> = match me_opt { .Some(m) => find_zone(s.zones, m.at), .None => .None }
+                let (z_st, unk) = match cur_z {
+                    .Some(z) => (z.status.clone(), z.known.unknown_count()),
+                    .None => ("Uncharted", 6u32),
+                }
+
+                v.el("div", .{ class: "glass dock" }) { v =>
+                    v.el("div", .{ class: "energy-box" }) { v =>
+                        v.el("span", .{}) { v => v.text("Energy") }
+                        v.el("strong", .{}) { v => v.text("${en}") }
+                        v.el("div", .{ class: "prog-bar" }) { v => v.el("i", .{}) { v => v.attr("style", "width:${en}%") } }
+                    }
+                    let s_lbl = if z_st == "Uncharted" { "Survey (${COST_SURVEY})" } else { "Measure (${COST_PROBE})" }
+                    v.el("button", .{ class: "act-btn", disabled: s.busy || (z_st != "Uncharted" && unk == 0u32) }) { v =>
+                        v.on(web.CLICK) { _ => .Some(.DoSurveyOrProbe) }
+                        v.text(s_lbl)
+                    }
+                    v.el("button", .{ class: if s.tray == "plant" { "act-btn on" } else { "act-btn" }, disabled: s.busy || z_st != "Open" }) { v =>
+                        v.on(web.CLICK) { _ => .Some(.OpenTray("plant")) }
+                        v.text("Plant (${COST_PLANT})")
+                    }
+                    v.el("button", .{ class: if s.tray == "build" { "act-btn on" } else { "act-btn" }, disabled: s.busy || z_st == "Uncharted" }) { v =>
+                        v.on(web.CLICK) { _ => .Some(.OpenTray("build")) }
+                        v.text("Build (${COST_BUILD})")
+                    }
+                    let h_lbl = if z_st == "Wilted" { "Clear (${COST_CLEAR})" } else { "Harvest (${COST_HARVEST})" }
+                    v.el("button", .{ class: "act-btn", disabled: s.busy || (z_st != "Ripe" && z_st != "Wilted") }) { v =>
+                        v.on(web.CLICK) { _ => .Some(.DoHarvestOrClear) }
+                        v.text(h_lbl)
+                    }
+                }
+            }
+        }
+
+        if s.toast_age < 3.2f32 && !s.toast.is_empty() {
+            v.el("div", .{ class: if s.toast_err { "glass toast err" } else { "glass toast" } }) { v => v.text(s.toast) }
+        }
+    }
+}
+
+pub fn app() -> web.Part<State, Msg, Props> {
+    web.Part.from<State, Msg, Props>("kona3d", init, draw, on)
+        .on_frame(on_frame)
+}

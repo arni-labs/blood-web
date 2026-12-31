@@ -1,0 +1,15 @@
+/// Lost in Kona — 100% Pure-Blood WASM 3D frontend on `pkg/game3d v0.3.0` + `anomalyco/blood-web`.
+/// Zero Three.js, zero app JS, zero React, zero Quint, zero Blender.
+Package {
+    name: "kona3d"
+    src: "."
+    entry: "kona3d.bw_call"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_call"] }
+    deps: [
+        Dep { name: "web" }
+        Dep { name: "game3d" }
+        Dep { name: "unikon" }
+    ]
+}

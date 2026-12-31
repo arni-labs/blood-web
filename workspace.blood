@@ -20,6 +20,8 @@ Workspace {
         "examples/landing",
         "examples/sunspire-3d",
         "examples/sunspire-3d/build",
+        "examples/lost-in-kona",
+        "examples/lost-in-kona/build",
         "examples/fullstack-todo/contract",
         "examples/fullstack-todo/ui",
         "examples/fullstack-todo/wasm",

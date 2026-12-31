@@ -1,0 +1,223 @@
+* { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+html, body {
+  margin: 0; padding: 0; width: 100%; height: 100dvh; overflow: hidden;
+  background: #0b1418; color: #f6efe4;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+.kona-shell { position: relative; width: 100%; height: 100dvh; overflow: hidden; }
+.stage { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.stage:active { cursor: grabbing; }
+
+/* ── Signature Lost in Kona Dark Frosted Glass ── */
+.glass {
+  background: rgba(14, 24, 30, 0.78);
+  border: 1px solid rgba(255, 244, 224, 0.16);
+  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 18px 42px rgba(4, 10, 14, 0.48);
+  color: #f6efe4;
+}
+
+/* ── Live Panoramic Splash ── */
+.kona-splash {
+  position: absolute; inset: 0; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+  padding: max(30px, env(safe-area-inset-top)) 18px max(28px, env(safe-area-inset-bottom));
+  background: linear-gradient(180deg, rgba(10, 20, 28, 0.42) 0%, rgba(10, 20, 28, 0.0) 34%, rgba(10, 20, 28, 0.48) 100%);
+}
+.splash-head { text-align: center; }
+.splash-title {
+  margin: 0 0 8px;
+  font-family: "Georgia", "Palatino Linotype", serif;
+  font-size: clamp(40px, 7vw, 72px); font-weight: 800; letter-spacing: -0.02em;
+  color: #fff6e8; text-shadow: 0 6px 26px rgba(6, 14, 20, 0.65);
+}
+.splash-sub {
+  display: inline-block; margin: 0; padding: 6px 16px; border-radius: 999px;
+  background: rgba(14, 24, 30, 0.72); border: 1px solid rgba(255, 244, 224, 0.18);
+  font-size: 13px; color: #e8dcc8;
+}
+.splash-card {
+  pointer-events: auto; border-radius: 22px; padding: 16px 18px;
+  width: min(440px, calc(100vw - 28px));
+  display: flex; flex-direction: column; gap: 14px;
+}
+.color-row { display: flex; justify-content: center; gap: 9px; }
+.swatch {
+  width: 30px; height: 30px; border-radius: 50%; cursor: pointer;
+  border: 2px solid rgba(255, 255, 255, 0.25); transition: transform 0.15s;
+}
+.swatch.on { border-color: #fff6e8; transform: scale(1.18); box-shadow: 0 0 14px rgba(255, 240, 200, 0.5); }
+.join-row { display: flex; gap: 10px; align-items: center; }
+.name-input {
+  flex: 1; min-width: 0; padding: 11px 14px; border-radius: 12px;
+  border: 1px solid rgba(255, 244, 224, 0.22);
+  background: rgba(255, 255, 255, 0.08); color: #fff6e8;
+  font-size: 14px; outline: none; user-select: text; -webkit-user-select: text;
+}
+.name-input::placeholder { color: rgba(246, 239, 228, 0.55); }
+.go-btn {
+  padding: 11px 22px; border: 0; border-radius: 12px; cursor: pointer;
+  background: linear-gradient(180deg, #ff7048 0%, #dc4a24 100%);
+  color: #fffaf2; font-size: 14px; font-weight: 700; white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(220, 74, 36, 0.42);
+}
+.go-btn.sm { padding: 8px 16px; font-size: 13px; }
+.go-btn:disabled { opacity: 0.5; cursor: default; }
+
+/* ── Top HUD Bar ── */
+.kona-top {
+  position: absolute; top: max(12px, env(safe-area-inset-top)); left: 14px; right: 14px;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  pointer-events: none; flex-wrap: wrap;
+}
+.brand-box { display: flex; flex-direction: column; gap: 4px; }
+.brand-title {
+  margin: 0; font-family: "Georgia", serif; font-size: 22px; font-weight: 800;
+  color: #fff6e8; text-shadow: 0 2px 12px rgba(4, 10, 14, 0.65);
+}
+.ring-prog { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #e2d6c3; }
+.prog-bar {
+  width: 150px; height: 5px; border-radius: 999px; overflow: hidden;
+  background: rgba(255, 255, 255, 0.16);
+}
+.prog-bar i { display: block; height: 100%; background: linear-gradient(90deg, #38d9c8, #ffb648); border-radius: 999px; }
+
+.wx-pill {
+  padding: 8px 16px; border-radius: 999px;
+  display: flex; flex-direction: column; align-items: center; gap: 1px;
+}
+.wx-pill strong { font-size: 13px; color: #fff6e8; }
+.wx-pill span { font-size: 11px; color: rgba(246, 239, 228, 0.72); }
+.wx-pill.brew { border-color: rgba(255, 182, 72, 0.55); }
+.wx-pill.storm { border-color: rgba(255, 107, 87, 0.75); background: rgba(48, 16, 18, 0.84); }
+
+.top-nav {
+  pointer-events: auto; display: flex; gap: 4px; padding: 4px; border-radius: 999px;
+}
+.nav-btn {
+  width: 36px; height: 36px; border: 0; border-radius: 50%; cursor: pointer;
+  background: transparent; color: #f6efe4; font-size: 16px;
+  display: flex; align-items: center; justify-content: center;
+}
+.nav-btn:hover, .nav-btn.on { background: rgba(255, 244, 224, 0.18); }
+
+/* ── Zone Inspector & Living Core Drawer ── */
+.zone-card, .core-drawer {
+  position: absolute; top: 82px; right: 14px;
+  width: min(320px, calc(100vw - 28px)); max-height: calc(100dvh - 196px); overflow-y: auto;
+  border-radius: 20px; padding: 14px 16px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.card-title { margin: 0; font-size: 16px; font-weight: 700; color: #fff6e8; }
+.card-where { margin: 2px 0 0; font-size: 12px; color: rgba(246, 239, 228, 0.68); }
+.card-note { margin: 0; font-size: 13px; color: #e2d6c3; line-height: 1.45; }
+.shut-btn {
+  width: 28px; height: 28px; border: 0; border-radius: 50%; cursor: pointer;
+  background: rgba(255, 255, 255, 0.10); color: #f6efe4; font-size: 13px;
+}
+.gauges { display: flex; flex-direction: column; gap: 7px; }
+.gauge { display: grid; grid-template-columns: 46px 1fr auto; align-items: center; gap: 8px; font-size: 12px; }
+.g-lbl { color: rgba(246, 239, 228, 0.8); }
+.g-bar { height: 7px; border-radius: 999px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
+.g-fill { display: block; height: 100%; border-radius: 999px; }
+.g-val { min-width: 22px; text-align: right; color: #fff6e8; }
+.ask-btn {
+  padding: 3px 9px; border-radius: 999px; border: 1px solid rgba(255, 244, 224, 0.25);
+  background: rgba(255, 255, 255, 0.10); color: #fff6e8; font-size: 11px; cursor: pointer;
+}
+.ask-btn:disabled { opacity: 0.4; cursor: default; }
+.stand {
+  padding: 9px 11px; border-radius: 12px; background: rgba(255, 255, 255, 0.08);
+  display: flex; flex-direction: column; gap: 3px; font-size: 12px;
+}
+.stand.bad { background: rgba(220, 74, 36, 0.22); border: 1px solid rgba(255, 122, 92, 0.4); }
+
+/* ── Bottom Action Dock & Trays ── */
+.kona-deck {
+  position: absolute; left: 12px; right: 12px; bottom: max(14px, env(safe-area-inset-bottom));
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  pointer-events: none;
+}
+.tray {
+  pointer-events: auto; width: min(640px, 100%); border-radius: 18px; padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.tray-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.pick-btn {
+  padding: 7px 12px; border-radius: 999px; border: 1px solid rgba(255, 244, 224, 0.18);
+  background: rgba(255, 255, 255, 0.08); color: #f6efe4; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.pick-btn.on { background: #ff7048; border-color: #ffb648; color: #fffaf2; }
+.pick-btn:disabled { opacity: 0.4; cursor: default; }
+.tray-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12px; color: #e8dcc8; }
+
+.dock {
+  pointer-events: auto; border-radius: 999px; padding: 8px 12px;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center;
+}
+.energy-box {
+  display: flex; align-items: center; gap: 6px; padding: 0 8px 0 4px;
+  border-right: 1px solid rgba(255, 244, 224, 0.16); font-size: 12px;
+}
+.energy-box .prog-bar { width: 54px; }
+.act-btn {
+  padding: 9px 14px; border-radius: 999px; border: 1px solid rgba(255, 244, 224, 0.18);
+  background: rgba(255, 255, 255, 0.10); color: #fff6e8; font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.act-btn.on { background: #ff7048; border-color: #ffb648; }
+.act-btn:disabled { opacity: 0.38; cursor: default; }
+
+/* ── Living Core & Journal Modal ── */
+.core-box {
+  padding: 10px 12px; border-radius: 12px; background: rgba(255, 255, 255, 0.06);
+  display: flex; flex-direction: column; gap: 6px; font-size: 12px;
+}
+.wx-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.core-moves { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.mv-row {
+  padding: 7px 9px; border-radius: 10px; background: rgba(56, 217, 200, 0.10);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.mv-row.refused { background: rgba(255, 107, 87, 0.18); }
+
+.modal-backdrop {
+  position: absolute; inset: 0; background: rgba(4, 10, 14, 0.55);
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.modal-card {
+  width: min(520px, 100%); max-height: 78dvh; border-radius: 22px; padding: 16px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.modal-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tab-btn {
+  padding: 7px 13px; border-radius: 999px; border: 0; cursor: pointer;
+  background: rgba(255, 255, 255, 0.08); color: #e2d6c3; font-size: 12px; font-weight: 700;
+}
+.tab-btn.on { background: #fff6e8; color: #122026; }
+.modal-body { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.rank-row {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06); font-size: 13px;
+}
+.rank-dot { width: 12px; height: 12px; border-radius: 50%; }
+.rank-pts { margin-left: auto; color: #ffb648; font-weight: 700; }
+.log-row {
+  display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06); font-size: 12px;
+}
+.muted { margin: 0; font-size: 12px; color: rgba(246, 239, 228, 0.65); }
+
+.toast {
+  position: absolute; top: 76px; left: 50%; transform: translateX(-50%);
+  padding: 9px 18px; border-radius: 999px; font-size: 13px; font-weight: 700;
+  pointer-events: none; white-space: nowrap;
+}
+.toast.err { border-color: rgba(255, 107, 87, 0.75); color: #ffb4a8; }
+
+@media (max-width: 640px) {
+  .zone-card, .core-drawer { top: auto; bottom: 104px; right: 10px; left: 10px; width: auto; max-height: 44dvh; }
+  .dock { border-radius: 20px; padding: 8px; gap: 6px; }
+  .act-btn { padding: 8px 10px; font-size: 11px; }
+  .wx-pill { order: 3; width: 100%; }
+}
