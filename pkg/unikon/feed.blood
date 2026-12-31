@@ -79,7 +79,7 @@ pub fn Feed.take<T: std.Json + std.Storable, M>(mut f: Feed<T>, h: Host, mut c: 
             let rows: Result<Vec<Row<T>>, std.json.Bad> = try { [typed<T>(move r)? for r in move raw] }
             match move rows {
                 .Ok(all) => { f.rows = move all; f.stage = .Ready },
-                .Err(_) => f.stage = .Failed(UNREADABLE.clone()),
+                .Err(bad) => f.stage = .Failed(unreadable(bad)),
             }
         },
     }
@@ -87,6 +87,12 @@ pub fn Feed.take<T: std.Json + std.Storable, M>(mut f: Feed<T>, h: Host, mut c: 
 }
 
 priv const UNREADABLE: str = "The answer could not be read."
+
+/// Which field of the page's struct has another type than the record's.
+priv fn unreadable(bad: std.json.Bad) -> str {
+    let .Some(field) = bad.field else { return UNREADABLE.clone() }
+    "The list could not be read: ${field.replace("_", " ")} is not of the type the page expects."
+}
 
 priv enum Got { Next(str), Failed(str), All(Vec<Raw>) }
 

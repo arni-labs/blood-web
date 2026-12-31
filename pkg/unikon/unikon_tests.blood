@@ -156,6 +156,9 @@ test "a refusal is told in the host's words, and a broken answer never empties t
     p.answer(key, 502, "<html>")
     assert p.state.slots.stage == Stage.Failed("That didn't go through.")
     assert p.text().contains("A at 200")
+    p.event("unikon:live", .Open)
+    p.answer(key, 200, "{\"rows\":[{\"id\":\"a\",\"status\":\"Open\",\"row\":{\"starts\":200,\"label\":[\"A\"]}}],\"next\":null}")
+    assert p.state.slots.stage == Stage.Failed("The list could not be read: label is not of the type the page expects.")
 }
 
 test "making a record: the browser names it on a machine, and the host elsewhere" {
