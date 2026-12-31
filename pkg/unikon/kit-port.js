@@ -36,8 +36,10 @@
 
   const at = (iso) => Date.parse(iso) || 0;
   const who = (p) => (p ? { id: p.id ?? "", name: kit.who(p) } : undefined);
+  // A field without a value is left out, so that the page's struct has its own default there.
+  const set = (fields) => Object.fromEntries(Object.entries(fields ?? {}).filter(([, value]) => value != null));
   const row = (r) => ({
-    id: r.id, place: r.place, fields: r.fields, can: r.can, moved: at(r.moved_at),
+    id: r.id, place: r.place, fields: set(r.fields), can: r.can, moved: at(r.moved_at),
     title: r.title ?? "", created: at(r.created_at), by: who(r.made_by), moved_by: who(r.moved_by), via: r.moved_via ?? "", fresh: !!r.fresh,
   });
   const asked = (params) => JSON.parse(params.get("q") || "{}");

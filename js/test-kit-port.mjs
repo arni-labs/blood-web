@@ -6,7 +6,7 @@ const HASH = "0123456789abcdef".repeat(4);
 const heard = new Map(), did = [];
 const emit = (name, ...args) => { for (const fn of heard.get(name) ?? []) fn(...args); };
 let come = false, tally = null;
-const rec = { id: "s1", place: "open", title: "Call", fields: { starts: 1 }, can: ["book"], moved_at: "2026-12-31T00:00:00Z", created_at: "2026-12-30T00:00:00Z", made_by: { id: "p", name: "Ana" }, moved_by: { id: "p", name: "Ana" }, moved_via: "page" };
+const rec = { id: "s1", place: "open", title: "Call", fields: { starts: 1, ends: null }, can: ["book"], moved_at: "2026-12-31T00:00:00Z", created_at: "2026-12-30T00:00:00Z", made_by: { id: "p", name: "Ana" }, moved_by: { id: "p", name: "Ana" }, moved_via: "page" };
 const kit = {
   app: { id: "a1", name: "Trips", summary: "" }, me: { id: "p", name: "Ana", role: "owner", holds: ["guide"] }, people: [{ id: "p", name: "Ana", role: "owner", here: true }], path: "/trips/5",
   on(name, fn) { heard.set(name, [...(heard.get(name) ?? []), fn]); return () => heard.set(name, heard.get(name).filter((x) => x !== fn)); },

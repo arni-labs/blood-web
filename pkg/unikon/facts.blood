@@ -216,10 +216,38 @@ pub fn Host.busy<M>(h: Host, mut c: web.Cmds<M>, on: bool) { if h is .Kit { c.fe
 /// Shows how the app works, over the screen it is on.
 pub fn Host.how_it_works<M>(h: Host, mut c: web.Cmds<M>) { if h is .Kit { c.fetch("unikon:how", "$PORT/how", .{ method: .Post }) } }
 
-/// `"just now"`, `"5 minutes ago"`, `"3 days ago"`: how long before `now` it was, both in milliseconds.
-pub fn ago(now: i64, at: i64) -> str {
-    let s = std.num.max(now - at, 0) / 1000
+/// `"just now"`, `"5 minutes ago"`, `"2 hours ago"`, `"yesterday"`, `"on 22 December"`: when it was, as UniKon says it.
+/// `k` is what `web.browser.ask_clock` gave; before that it is `""`.
+pub fn ago(k: web.browser.Clock, at: i64) -> str {
+    if k.now == 0 || at == 0 { return "" }
+    let s = std.num.max(k.now - at, 0) / 1000
     if s < 60 { return "just now" }
-    let (n, one) = if s < 3600 { (s / 60, "minute") } else if s < 86_400 { (s / 3600, "hour") } else if s < 2_592_000 { (s / 86_400, "day") } else if s < 31_536_000 { (s / 2_592_000, "month") } else { (s / 31_536_000, "year") }
-    if n == 1 { "1 $one ago" } else { "$n ${one}s ago" }
+    if s < 86_400 {
+        let (n, one) = if s < 3600 { (s / 60, "minute") } else { (s / 3600, "hour") }
+        return if n == 1 { "1 $one ago" } else { "$n ${one}s ago" }
+    }
+    let day = day(k, at)
+    if day == "yesterday" { day } else { "on $day" }
+}
+
+/// `"today"`, `"tomorrow"`, `"yesterday"`, `"Friday"` within the week to come, `"22 December"`, and with its year in another.
+pub fn day(k: web.browser.Clock, at: i64) -> str {
+    let n = day_number(k, at) - day_number(k, k.now)
+    if n == 0 { return "today" }
+    if n == 1 { return "tomorrow" }
+    if n == -1 { return "yesterday" }
+    let t = k.civil(at)
+    if n > 1 && n < 7 { return t.weekday_name() }
+    "${t.day} ${t.month_name()}${if t.year == k.civil(k.now).year { "" } else { " ${t.year}" }}"
+}
+
+priv fn day_number(k: web.browser.Clock, at: i64) -> i64 { (at + k.offset(at) * 60_000).div_floor(86_400_000) }
+
+/// When the day of a date field starts for the person looking: `"2026-12-29"`. `None` if it is no date.
+pub fn day_start(k: web.browser.Clock, date: str) -> Option<i64> {
+    let parts = [p.parse_i64() ?? 0 for p in date.split("-")]
+    if parts.len() != 3 { return .None }
+    let (y, m, d) = (parts[0], parts[1], parts[2])
+    if m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    .Some(k.moment(y, m, d, 0, 0))
 }

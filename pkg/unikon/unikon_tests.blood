@@ -223,9 +223,25 @@ test "a history, a run and the app are read as the kit says them, and anything e
     assert app.token("here") == "#ff0" && app.token("none") == ""
 }
 
-test "how long ago, in words" {
-    let day: i64 = 86_400_000
-    let now = 100 * day
-    assert ago(now, now - 5_000) == "just now" && ago(now, now - 60_000) == "1 minute ago" && ago(now, now - 7_200_000) == "2 hours ago"
-    assert ago(now, now - day) == "1 day ago" && ago(now, now - 45 * day) == "1 month ago"
+test "when it was, in words, by the days of the person looking" {
+    // 22:00 on 29 December 2026 in New York, and already the 30th in UTC.
+    let day_ms: i64 = 86_400_000
+    let k = web.browser.Clock { now: 1_798_599_600_000, shifts: [web.browser.Shift { from: 0, minutes: -300 }] }
+    assert ago(k, k.now - 5_000) == "just now" && ago(k, k.now - 60_000) == "1 minute ago" && ago(k, k.now - 7_200_000) == "2 hours ago"
+    assert ago(k, k.now - day_ms) == "yesterday" && ago(k, k.now - 7 * day_ms) == "on 22 December" && ago(k, k.now - 365 * day_ms) == "on 29 December 2025"
+    assert day(k, k.now) == "today" && day(k, k.now + 3 * 3_600_000) == "tomorrow" && day(k, k.now + 6 * day_ms) == "Monday" && day(k, k.now + 7 * day_ms) == "5 January 2027"
+    assert ago(web.browser.Clock {}, 5) == "" && ago(k, 0) == ""
+    assert day(k, day_start(k, "2026-12-30") ?? 0) == "tomorrow" && day_start(k, "soon") is .None && day_start(k, "2026-13-01") is .None
+}
+
+@derive(Eq, Show, std.Json, web.Wire)
+priv struct Cooked { last: At = At {}, name: str = "" }
+
+test "a time field is read whichever way the app keeps it" {
+    let kept: Vec<(str, i64)> = [("1798599600000", 1_798_599_600_000), ("\"1798599600000\"", 1_798_599_600_000), ("\"2026-12-30T03:00:00Z\"", 1_798_599_600_000), ("\"\"", 0), ("null", 0)]
+    for (json, ms) in kept {
+        let text = "{\"last\":$json,\"name\":\"x\"}"
+        assert match try { std.json.decode<Cooked>(text)? } { .Ok(got) => got == Cooked { last: At { ms }, name: "x" }, .Err(_) => false }
+    }
+    assert std.json.encode(Cooked { last: At { ms: 5 } }) == "{\"last\":5,\"name\":\"\"}"
 }
