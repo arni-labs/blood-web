@@ -1,0 +1,68 @@
+/// One frame: move, fetch what the view lacks, draw.
+namespace kona3d
+
+pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
+    if !s.booted { c.send(.Boot) }
+    s.frame_seq += 1u64
+    let dt = game3d.clampf(fi.dt, 0.002f32, 0.05f32)
+    s.elapsed += dt
+    s.view_w = if fi.width > 1.0f32 { fi.width } else { 1280.0f32 }
+    s.view_h = if fi.height > 1.0f32 { fi.height } else { 720.0f32 }
+    let dpr = std.f32.clamp(fi.dpr, 0.75f32, 2.0f32)
+    s.travel.eye.aspect = s.view_w / s.view_h
+    // A tall phone sees less to the sides, so it gets a wider lens.
+    s.travel.eye.fov = if s.view_w < s.view_h { 1.22f32 } else { 1.02f32 }
+
+    let g = web.GpuBuf.new()
+    if !s.gpu_ready {
+        s.land.upload_basics(mut g)
+        s.gpu_ready = true
+    }
+    s.land.unpack_one(ISLAND, mut g)
+    let _ = s.travel.step(s.land, dt)
+    draw_world(mut s, mut g, dpr)
+    c.gpu("#stage", g.to_vec())
+
+    for n in 0..LOADERS {
+        if s.loads[n] != 0u64 || s.land.parcels.len() > 3u64 { continue }
+        if s.land.next_file() is .Some(f) {
+            s.loads[n] = f.0
+            c.fetch("kona:tile$n", asset(s.host, f.1))
+        }
+    }
+
+    s.note_age += dt
+    if s.note_age > 4.0f32 && !s.travel.trip.on {
+        s.note_age = 0.0f32
+        web.browser.keep(mut c, "kona_where_v1", s.travel.note())
+    }
+    // Moves of other people arrive by the event stream; this is the slow fallback.
+    s.poll_acc += dt
+    if s.poll_acc >= 12.0f32 {
+        s.poll_acc = 0.0f32
+        fetch_world(s, mut c)
+    }
+    let need_dom = false
+    if s.toast_age < 4.0f32 {
+        let shown = s.toast_age < 3.2f32
+        s.toast_age += dt
+        need_dom = shown && s.toast_age >= 3.2f32
+    }
+    if !need_dom { c.skip_draw() }
+    true
+}
+
+priv fn draw_world(mut s: State, mut g: web.GpuBuf, dpr: f32) {
+    let shot = world3d.Shot.new(s.travel.eye, s.weather, s.elapsed)
+    let patches = s.land.pick(ISLAND, shot, 1.0f32)
+    g.bind_fbo(0u32)
+    g.resize(s.view_w, s.view_h, dpr)
+    g.set_depth(true, true, false)
+    g.clear_color(0.35f32, 0.55f32, 0.80f32, 1.0f32)
+    shot.sky(mut g)
+    for distant in [true, false] {
+        g.set_depth(true, true, !distant)
+        s.land.ground(mut g, shot, patches, distant)
+        s.land.sea(mut g, shot, patches, distant)
+    }
+}

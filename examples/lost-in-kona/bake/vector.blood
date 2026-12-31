@@ -1,0 +1,204 @@
+/// OpenStreetMap ways as line pieces and shapes in world metres, with the distance fields made of them.
+namespace kona_bake
+
+@derive(Copy)
+pub struct Seg { pub ax: f32, pub ay: f32, pub bx: f32, pub by: f32, pub half: f32 }
+
+@derive(Copy, Eq)
+pub enum Ground { Beach, Pond, Lawn, Orchard, Paved, Roof }
+
+pub struct Shape { pub kind: Ground, pub pts: Vec<(f32, f32)>, pub lo: (f32, f32), pub hi: (f32, f32) }
+
+/// A house: middle, facing, size and height.
+@derive(Copy)
+pub struct House { pub x: f32, pub y: f32, pub yaw: f32, pub w: f32, pub d: f32, pub h: f32, pub kind: u8 }
+
+pub struct Atlas {
+    pub coast: Vec<Seg>
+    pub roads: Vec<Seg>
+    pub paths: Vec<Seg>
+    pub shapes: Vec<Shape>
+    pub houses: Vec<House>
+}
+
+pub fn Atlas.empty() -> Atlas {
+    Atlas { coast: Vec.new(), roads: Vec.new(), paths: Vec.new(), shapes: Vec.new(), houses: Vec.new() }
+}
+
+priv fn points(el: std.json.Cursor, grid: world3d.Grid) -> Vec<(f32, f32)> fails { std.json.Bad } {
+    let out: Vec<(f32, f32)> = Vec.new()
+    let g = el.field("geometry")?
+    while g.next_elem()? is .Some(p) {
+        let (x, y) = grid.from_degrees(p.field("lat")?.as_f64()?, p.field("lon")?.as_f64()?)
+        out.push((x.to_f32(), y.to_f32()))
+    }
+    out
+}
+
+/// Reads one Overpass answer and files each way by its tags.
+pub fn Atlas.read(mut a: Atlas, text: [u8], grid: world3d.Grid) fails { std.json.Bad } {
+    let list = std.json.Cursor.new(text).field("elements")?
+    while list.next_elem()? is .Some(el) {
+        let pts = points(el, grid)?
+        if pts.len() < 2u64 { continue }
+        let .Some(tags) = el.get_field("tags")? else { continue }
+        let natural = tag(tags, "natural")?
+        let road = tag(tags, "highway")?
+        if natural == "coastline" {
+            lines(mut a.coast, pts, 0.0f32)
+        } else if road != "" {
+            let half = road_half(road)
+            if half >= 2.6f32 { lines(mut a.roads, pts, half) } else { lines(mut a.paths, pts, half) }
+        } else if tag(tags, "building")? != "" {
+            if pts.len() >= 4u64 {
+                a.houses.push(fit_house(pts, tag(tags, "building")?, tag(tags, "building:levels")?))
+                a.shapes.push(shape(.Roof, move pts))
+            }
+        } else if natural == "beach" || natural == "sand" { a.shapes.push(shape(.Beach, move pts)) }
+        else if natural == "water" { a.shapes.push(shape(.Pond, move pts)) }
+        else if tag(tags, "landuse")? == "orchard" || tag(tags, "landuse")? == "farmland" { a.shapes.push(shape(.Orchard, move pts)) }
+        else if tag(tags, "landuse")? != "" || tag(tags, "leisure")? == "pitch" || tag(tags, "leisure")? == "park" || tag(tags, "leisure")? == "golf_course" {
+            a.shapes.push(shape(.Lawn, move pts))
+        } else if tag(tags, "amenity")? == "parking" { a.shapes.push(shape(.Paved, move pts)) }
+    }
+}
+
+priv fn tag(tags: std.json.Cursor, key: str) -> str fails { std.json.Bad } { tags.opt_str(key)? ?? "" }
+
+priv fn road_half(kind: str) -> f32 {
+    if kind.starts_with("motorway") || kind.starts_with("trunk") || kind.starts_with("primary") { 5.5f32 }
+    else if kind.starts_with("secondary") { 4.5f32 }
+    else if kind.starts_with("tertiary") { 3.9f32 }
+    else if kind == "unclassified" || kind == "residential" || kind == "living_street" { 3.2f32 }
+    else if kind == "service" || kind == "pedestrian" { 2.2f32 }
+    else if kind == "track" { 1.5f32 }
+    else { 0.9f32 }
+}
+
+priv fn lines(mut into: Vec<Seg>, pts: [(f32, f32)], half: f32) {
+    for i in 1..pts.len() {
+        into.push(Seg { ax: pts[i - 1u64].0, ay: pts[i - 1u64].1, bx: pts[i].0, by: pts[i].1, half: half })
+    }
+}
+
+priv fn shape(kind: Ground, move pts: Vec<(f32, f32)>) -> Shape {
+    let lo = pts[0]
+    let hi = pts[0]
+    for p in pts {
+        lo = (std.f32.min(lo.0, p.0), std.f32.min(lo.1, p.1))
+        hi = (std.f32.max(hi.0, p.0), std.f32.max(hi.1, p.1))
+    }
+    Shape { kind: kind, pts: move pts, lo: lo, hi: hi }
+}
+
+/// The smallest box around a footprint that lies along one of its walls.
+priv fn fit_house(pts: [(f32, f32)], kind: str, levels: str) -> House {
+    let best = House { x: 0.0f32, y: 0.0f32, yaw: 0.0f32, w: 1.0f32, d: 1.0f32, h: 3.0f32, kind: 0u8 }
+    let least = 1.0e12f32
+    for i in 1..pts.len() {
+        let ex = pts[i].0 - pts[i - 1u64].0
+        let ey = pts[i].1 - pts[i - 1u64].1
+        let n = std.f32.sqrt(ex * ex + ey * ey)
+        if n < 1.0f32 { continue }
+        let cx = ex / n
+        let cy = ey / n
+        let lo = (1.0e9f32, 1.0e9f32)
+        let hi = (-1.0e9f32, -1.0e9f32)
+        for p in pts {
+            let dx = p.0 - pts[0].0
+            let dy = p.1 - pts[0].1
+            let a = dx * cx + dy * cy
+            let b = dy * cx - dx * cy
+            lo = (std.f32.min(lo.0, a), std.f32.min(lo.1, b))
+            hi = (std.f32.max(hi.0, a), std.f32.max(hi.1, b))
+        }
+        let w = hi.0 - lo.0
+        let d = hi.1 - lo.1
+        if w * d < least {
+            least = w * d
+            let ma = (lo.0 + hi.0) * 0.5f32
+            let mb = (lo.1 + hi.1) * 0.5f32
+            best = House {
+                x: pts[0].0 + ma * cx - mb * cy, y: pts[0].1 + ma * cy + mb * cx,
+                yaw: std.f32.atan2(cy, cx), w: w, d: d, h: 3.0f32, kind: 0u8,
+            }
+        }
+    }
+    let floors: f32 = if levels == "" { 0.0f32 } else { (std.text.parse_u64(levels) ?? 1u64).to_f32() }
+    let area = best.w * best.d
+    best.h = if floors > 0.0f32 { floors * 3.1f32 } else if area > 900.0f32 { 6.0f32 } else if area > 260.0f32 { 4.4f32 } else { 3.1f32 }
+    best.kind = if kind == "roof" || kind == "carport" { 3u8 } else if area > 900.0f32 { 2u8 } else if floors >= 2.0f32 || area > 420.0f32 { 1u8 } else { 0u8 }
+    best
+}
+
+/// A 257 x 257 window of the world in which distances are gathered.
+pub struct Window { pub x: f32, pub y: f32, pub gap: f32 }
+
+pub fn Window.side(w: Window) -> f32 { w.gap * 256.0f32 }
+
+pub fn Window.near(w: Window, lo: (f32, f32), hi: (f32, f32), pad: f32) -> bool {
+    hi.0 >= w.x - pad && lo.0 <= w.x + w.side() + pad && hi.1 >= w.y - pad && lo.1 <= w.y + w.side() + pad
+}
+
+priv fn Window.first(w: Window, v: f32) -> u64 { std.f32.clamp(std.f32.ceil(v / w.gap), 0.0f32, 257.0f32).to_u64() }
+
+/// Lowers `field` to each piece's distance (minus its half width) wherever that is below `reach`.
+pub fn Window.stamp(w: Window, mut field: [f32], s: Seg, reach: f32) {
+    let r = reach + s.half
+    let c0 = w.first(std.f32.min(s.ax, s.bx) - r - w.x)
+    let c1 = w.first(std.f32.max(s.ax, s.bx) + r - w.x + w.gap)
+    let r0 = w.first(std.f32.min(s.ay, s.by) - r - w.y)
+    let r1 = w.first(std.f32.max(s.ay, s.by) + r - w.y + w.gap)
+    let dx = s.bx - s.ax
+    let dy = s.by - s.ay
+    let len2 = std.f32.max(dx * dx + dy * dy, 0.0001f32)
+    for row in r0..r1 {
+        let py = w.y + row.to_f32() * w.gap - s.ay
+        for col in c0..c1 {
+            let px = w.x + col.to_f32() * w.gap - s.ax
+            let t = std.f32.clamp((px * dx + py * dy) / len2, 0.0f32, 1.0f32)
+            let ex = px - dx * t
+            let ey = py - dy * t
+            let d = std.f32.sqrt(ex * ex + ey * ey) - s.half
+            let at = row * 257u64 + col
+            if d < field[at] { field[at] = d }
+        }
+    }
+}
+
+/// Flips `inside` for every sample that lies inside the closed outline.
+pub fn Window.flood(w: Window, mut inside: [bool], outline: [Seg]) {
+    let cuts: Vec<f32> = Vec.new()
+    for row in 0..257u64 {
+        // A hair off the sample line, so that a corner is never counted twice.
+        let y = w.y + row.to_f32() * w.gap + 0.013f32
+        cuts.clear()
+        for s in outline {
+            if (s.ay <= y) != (s.by <= y) { cuts.push(s.ax + (s.bx - s.ax) * (y - s.ay) / (s.by - s.ay)) }
+        }
+        if cuts.is_empty() { continue }
+        cuts.sort_by { (a: f32, b: f32) -> std.Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+        let k = 0u64
+        for col in 0..257u64 {
+            let x = w.x + col.to_f32() * w.gap
+            while k < cuts.len() && cuts[k] <= x { k += 1u64 }
+            if k % 2u64 == 1u64 { inside[row * 257u64 + col] = !inside[row * 257u64 + col] }
+        }
+    }
+}
+
+/// Signed distance to a shape's outline, below zero inside, lowered into `field`.
+pub fn Window.shape_field(w: Window, mut field: [f32], s: Shape, reach: f32) {
+    let edge: Vec<Seg> = Vec.new()
+    lines(mut edge, s.pts, 0.0f32)
+    let n = s.pts.len()
+    edge.push(Seg { ax: s.pts[n - 1u64].0, ay: s.pts[n - 1u64].1, bx: s.pts[0].0, by: s.pts[0].1, half: 0.0f32 })
+    let near: Vec<f32> = Vec.filled(66049u64, reach)
+    let inside: Vec<bool> = Vec.filled(66049u64, false)
+    for e in edge { w.stamp(mut near, e, reach) }
+    w.flood(mut inside, edge)
+    for i in 0..66049u64 {
+        let d = if inside[i] { -near[i] } else { near[i] }
+        if d < field[i] { field[i] = d }
+    }
+}

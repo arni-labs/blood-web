@@ -1,0 +1,175 @@
+/// One terrain tile: 257 x 257 samples of height and of what the ground is made of.
+///
+/// File (little-endian): "BWT1", lowest height f32, height step f32, payload bytes u32, then the
+/// payload: eight byte planes, each stored as differences from the sample to the west and deflated
+/// together. Planes: height high, height low, road, shore, bare, sand, canopy, tone.
+namespace world3d
+
+pub const TILE_MAGIC: u32 = 0x31545742u32
+pub const TILE_AREA: u64 = 66049u64
+const PLANES: u64 = 8u64
+
+/// Road and shore hold signed distances in samples: 128 is the edge, lower is on the road or at sea.
+pub const ROAD_STEPS: f32 = 32.0f32
+pub const SHORE_STEPS: f32 = 8.0f32
+
+@derive(web.Wire)
+pub struct Tile {
+    pub low: f32
+    pub step: f32
+    /// RGBA per sample: height high byte, height low byte, road distance, shore distance.
+    pub relief: Vec<u8>
+    /// RGBA per sample: bare rock, sand, tree canopy, tone (rock: black to rust; plants: dry to lush).
+    pub ground: Vec<u8>
+}
+
+pub enum TileError { NotATile, Damaged }
+
+pub fn Tile.blank() -> Tile {
+    Tile { low: 0.0f32, step: 0.01f32, relief: Vec.filled(TILE_AREA * 4u64, 0u8), ground: Vec.filled(TILE_AREA * 4u64, 0u8) }
+}
+
+/// Writes heights in metres, choosing the smallest step that spans them.
+pub fn Tile.set_heights(mut t: Tile, h: [f32]) {
+    let lo = h[0]
+    let hi = h[0]
+    for i in 0..TILE_AREA {
+        lo = std.f32.min(lo, h[i])
+        hi = std.f32.max(hi, h[i])
+    }
+    t.low = lo
+    t.step = std.f32.max((hi - lo) / 65535.0f32, 0.0005f32)
+    for i in 0..TILE_AREA {
+        let v = std.f32.clamp((h[i] - lo) / t.step + 0.5f32, 0.0f32, 65535.0f32).to_u32()
+        t.relief[i * 4u64] = (v >> 8u32).to_u8()
+        t.relief[i * 4u64 + 1u64] = (v & 255u32).to_u8()
+    }
+}
+
+@inline
+pub fn Tile.node_height(t: Tile, col: u64, row: u64) -> f32 {
+    let at = (row * TILE_NODES + col) * 4u64
+    t.low + t.step * (t.relief[at].to_f32() * 256.0f32 + t.relief[at + 1u64].to_f32())
+}
+
+/// Splits a tile position (0..1 east, 0..1 north) into a cell and the place inside it.
+priv fn cell_of(u: f32) -> (u64, f32) {
+    let x = std.f32.clamp(u, 0.0f32, 1.0f32) * 256.0f32
+    let c = std.num.min(x.to_u64(), TILE_CELLS - 1u64)
+    (c, x - c.to_f32())
+}
+
+/// Ground height at a tile position. The mesh splits each cell from south-west to north-east, and
+/// so does this, so feet touch exactly what is drawn.
+pub fn Tile.height_at(t: Tile, u: f32, v: f32) -> f32 {
+    let (c, fx) = cell_of(u)
+    let (r, fy) = cell_of(v)
+    let a = t.node_height(c, r)
+    let d = t.node_height(c + 1u64, r + 1u64)
+    if fx >= fy {
+        let b = t.node_height(c + 1u64, r)
+        a + (b - a) * fx + (d - b) * fy
+    } else {
+        let b = t.node_height(c, r + 1u64)
+        a + (b - a) * fy + (d - b) * fx
+    }
+}
+
+/// A ground channel (0 bare, 1 sand, 2 canopy, 3 tone) at a tile position, 0..1.
+pub fn Tile.ground_at(t: Tile, channel: u64, u: f32, v: f32) -> f32 { smooth_at(t.ground, channel, u, v) / 255.0f32 }
+
+/// Signed distance in samples to the nearest road edge (below zero on the road).
+pub fn Tile.road_at(t: Tile, u: f32, v: f32) -> f32 { (smooth_at(t.relief, 2u64, u, v) - 128.0f32) / ROAD_STEPS }
+
+/// Signed distance in samples to the shore (below zero at sea).
+pub fn Tile.shore_at(t: Tile, u: f32, v: f32) -> f32 { (smooth_at(t.relief, 3u64, u, v) - 128.0f32) / SHORE_STEPS }
+
+priv fn smooth_at(px: [u8], channel: u64, u: f32, v: f32) -> f32 {
+    let (c, fx) = cell_of(u)
+    let (r, fy) = cell_of(v)
+    let at = (r * TILE_NODES + c) * 4u64 + channel
+    let up = at + TILE_NODES * 4u64
+    let south = std.f32.lerp(px[at].to_f32(), px[at + 4u64].to_f32(), fx)
+    let north = std.f32.lerp(px[up].to_f32(), px[up + 4u64].to_f32(), fx)
+    std.f32.lerp(south, north, fy)
+}
+
+pub fn Tile.encode(t: Tile) -> Vec<u8> {
+    let raw: Vec<u8> = Vec.filled(TILE_AREA * PLANES, 0u8)
+    for p in 0..PLANES {
+        for r in 0..TILE_NODES {
+            let west = if r == 0u64 { 0u8 } else { plane(t, p, (r - 1u64) * TILE_NODES) }
+            for c in 0..TILE_NODES {
+                let at = r * TILE_NODES + c
+                let v = plane(t, p, at)
+                raw[p * TILE_AREA + at] = v.wrapping_sub(west)
+                west = v
+            }
+        }
+    }
+    let packed = std.compress.deflate.deflate_level(raw, 9u8)
+    let out = std.bytes.Bytes.with_capacity(packed.len() + 16u64)
+    out.push_u32_le(TILE_MAGIC)
+    out.push_u32_le(std.f32.to_bits(t.low))
+    out.push_u32_le(std.f32.to_bits(t.step))
+    out.push_u32_le(packed.len().to_u32())
+    out.push_bytes(packed)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn plane(t: Tile, p: u64, at: u64) -> u8 {
+    if p < 4u64 { t.relief[at * 4u64 + p] } else { t.ground[at * 4u64 + p - 4u64] }
+}
+
+pub fn Tile.decode(bytes: [u8]) -> Tile fails { TileError } {
+    if bytes.len() < 16u64 || read_u32(bytes, 0u64) != TILE_MAGIC { fail .NotATile }
+    let size = read_u32(bytes, 12u64).to_u64()
+    if bytes.len() < 16u64 + size { fail .Damaged }
+    let raw = std.compress.deflate.inflate_raw(bytes[16u64..16u64 + size], TILE_AREA * PLANES) catch { _ => fail .Damaged }
+    if raw.len() != TILE_AREA * PLANES { fail .Damaged }
+    let t = Tile.blank()
+    t.low = std.f32.from_bits(read_u32(bytes, 4u64))
+    t.step = std.f32.from_bits(read_u32(bytes, 8u64))
+    for p in 0..4u64 {
+        unfold(raw[p * TILE_AREA..(p + 1u64) * TILE_AREA], mut t.relief, p)
+        unfold(raw[(p + 4u64) * TILE_AREA..(p + 5u64) * TILE_AREA], mut t.ground, p)
+    }
+    t
+}
+
+priv fn unfold(diffs: [u8], mut into: [u8], channel: u64) {
+    for r in 0..TILE_NODES {
+        let west = if r == 0u64 { 0u8 } else { into[(r - 1u64) * TILE_NODES * 4u64 + channel] }
+        for c in 0..TILE_NODES {
+            let at = r * TILE_NODES + c
+            west = west.wrapping_add(diffs[at])
+            into[at * 4u64 + channel] = west
+        }
+    }
+}
+
+pub fn read_u32(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1u64].to_u32() << 8u32) | (b[at + 2u64].to_u32() << 16u32) | (b[at + 3u64].to_u32() << 24u32)
+}
+
+/// Four sibling tiles in one file: "BWG1", four byte counts (0 for open sea), then the tiles in the
+/// order south-west, south-east, north-west, north-east.
+pub const GROUP_MAGIC: u32 = 0x31475742u32
+
+pub fn pack_group(four: [Vec<u8>]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(GROUP_MAGIC)
+    for t in four { out.push_u32_le(t.len().to_u32()) }
+    for t in four { out.push_bytes(t) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Bytes of the `n`th tile of a group; empty where there is only sea.
+pub fn group_tile(b: [u8], n: u64) -> [u8] fails { TileError } {
+    if b.len() < 20u64 || read_u32(b, 0u64) != GROUP_MAGIC { fail .NotATile }
+    let at = 20u64
+    for k in 0..n { at += read_u32(b, 4u64 + k * 4u64).to_u64() }
+    let size = read_u32(b, 4u64 + n * 4u64).to_u64()
+    if at + size > b.len() { fail .Damaged }
+    b[at..at + size]
+}

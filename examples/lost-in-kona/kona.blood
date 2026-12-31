@@ -1,5 +1,5 @@
-/// Lost in Kona — 100% Pure-Blood WASM 3D Game & Live Temper Client on `pkg/game3d v0.3.0`.
-/// Zero Three.js, zero app JS, zero React, zero Quint, zero Blender.
+/// Lost in Kona: the real Big Island of Hawaiʻi, explored together. Temper holds the rules and the
+/// shared island; this page shows them on the true ground. All of it is Blood: no app JavaScript.
 namespace kona3d
 
 @derive(Eq, Show, Default, web.Wire)
@@ -7,7 +7,7 @@ pub struct Props {
     pub host: unikon.Host = .Kit
 }
 
-@derive(Eq, Show, web.Wire)
+@derive(web.Wire)
 pub struct State {
     pub host: unikon.Host = .Kit
     pub island: IslandState = IslandState {}
@@ -29,12 +29,12 @@ pub struct State {
     pub toast: str = ""
     pub toast_err: bool = false
     pub toast_age: f32 = 9.0f32
-    pub cam: OrbitCam = OrbitCam {}
-    pub atmo: game3d.Atmosphere = game3d.Atmosphere {}
-    pub feel: game3d.FeelState = game3d.FeelState {}
-    pub counts: KonaCounts = KonaCounts {}
+    pub travel: Travel
+    pub land: world3d.Terrain
+    pub weather: world3d.Weather
+    /// Tile group each loader is fetching; 0 when it is idle.
+    pub loads: Vec<u64>
     pub gpu_ready: bool = false
-    pub mesh_dirty: bool = true
     pub booted: bool = false
     pub audio_ready: bool = false
     pub muted: bool = false
@@ -49,7 +49,7 @@ pub struct State {
     pub elapsed: f32 = 0.0f32
     pub poll_acc: f32 = 0.0f32
     pub energy_tick: f32 = 0.0f32
-    pub weather_override: i32 = -1i32
+    pub note_age: f32 = 0.0f32
     pub frame_seq: u64 = 1u64
 }
 
@@ -57,7 +57,6 @@ impl Default for State {
     fn default() -> State { init(Props {}) }
 }
 
-@derive(Eq, Show)
 pub enum Msg {
     Boot
     GotSaved(Option<str>)
@@ -67,6 +66,12 @@ pub enum Msg {
     GotLandmarks(Result<web.Reply, web.FetchErr>)
     GotMove(str, Result<web.Reply, web.FetchErr>)
     GotJoin(Result<web.Reply, web.FetchErr>)
+    GotWhere(Option<str>)
+    GotList(Result<web.Reply, web.FetchErr>)
+    GotRoot(Result<web.Reply, web.FetchErr>)
+    GotTile(u64, Result<web.Reply, web.FetchErr>)
+    Key(u32, bool)
+    ToggleFlight
     SseEvent(web.net.EventEv)
     NameInput(str)
     PickColor(i32)
@@ -81,15 +86,19 @@ pub enum Msg {
     DoBuild(str)
     DoHarvestOrClear
     Overview
-    Zoom(f32)
     ToggleJournal(str)
     ToggleCore
     ToggleMute
-    SetWeatherOverride(i32)
     DragStart(f32, f32)
     DragMove(f32, f32)
     DragEnd(f32, f32)
 }
+
+const KEYS: [(str, u32); 12] = [
+    ("w", KEY_AHEAD), ("s", KEY_BACK), ("a", KEY_LEFT), ("d", KEY_RIGHT),
+    ("ArrowUp", KEY_AHEAD), ("ArrowDown", KEY_BACK), ("ArrowLeft", KEY_LEFT), ("ArrowRight", KEY_RIGHT),
+    ("Shift", KEY_FAST), (" ", KEY_UP), ("c", KEY_DOWN), ("e", KEY_UP),
+]
 
 priv fn api_base(h: unikon.Host) -> str {
     match h {
@@ -100,19 +109,18 @@ priv fn api_base(h: unikon.Host) -> str {
 
 pub fn init(move p: Props) -> State {
     let zs = fallback_zones()
-    sync_zone_heights(mut zs)
+    place_zones(mut zs)
     State {
-        host: move p.host,
-        zones: move zs,
-        atmo: game3d.Atmosphere.for_preset(game3d.WEATHER_TRADES),
-        cam: OrbitCam {
-            target: game3d.vec3(0.0f32, 2.6f32, 0.0f32),
-            goal_target: game3d.vec3(0.0f32, 2.6f32, 0.0f32),
-            yaw: 0.56f32,
-            pitch: 0.48f32,
-            dist: 35.0f32,
-            goal_dist: 35.0f32,
-        },
+        host: move p.host, zones: move zs, travel: Travel.new(), land: world3d.Terrain.new(220u64),
+        weather: world3d.Weather.morning(), loads: Vec.filled(LOADERS, 0u64),
+    }
+}
+
+/// Where the baked island lies: next to the app on the box, or beside the page.
+priv fn asset(h: unikon.Host, name: str) -> str {
+    match h {
+        .Metal { app } | .Node { app } => "/automatons/${web.percent_encode(app)}/assets/$name",
+        .Kit => "assets/$name",
     }
 }
 
@@ -195,14 +203,13 @@ pub fn find_zone(zones: [ZoneState], id: str) -> Option<ZoneState> {
     .None
 }
 
-priv fn focus_zone(mut s: State, id: str, close: bool) {
-    match find_zone(s.zones, id) {
-        .Some(z) => {
-            s.cam.goal_target = game3d.vec3(z.wx, z.wy + 1.2f32, z.wz)
-            s.cam.goal_dist = if close { 18.0f32 } else { 25.0f32 }
-        },
-        .None => (),
-    }
+/// Flies to a zone and stops at its viewpoint.
+priv fn focus_zone(mut s: State, id: str, _close: bool) {
+    let .Some(z) = find_zone(s.zones, id) else { return }
+    let spot = spot_for(z)
+    let (x, y) = ISLAND.from_degrees(spot.lat, spot.lon)
+    let ground = std.f32.max(s.land.height(ISLAND, x, y), 0.0f32)
+    s.travel.go(x, y, ground + spot.above, spot.face * 0.017453292f32, -0.10f32, false)
 }
 
 priv fn set_toast(mut s: State, text: str, err: bool) {
@@ -229,6 +236,9 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             if !s.booted {
                 s.booted = true
                 web.browser.ask_kept(mut c, "kona:saved", "kona_me_v1")
+                web.browser.ask_kept(mut c, "kona:where", "kona_where_v1")
+                c.fetch("kona:list", asset(s.host, "tiles.bin"))
+                c.fetch("kona:root", asset(s.host, "t_root.bin"))
                 fetch_world(s, mut c)
             }
         },
@@ -249,13 +259,31 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                 .None => (),
             }
         },
+        .GotWhere(opt) => { if opt is .Some(note) { s.travel.recall(note) } },
+        .GotList(res) => { if move res is .Ok(r) && r.status == 200u16 { s.land.set_list(r.body) }; c.skip_draw() },
+        .GotRoot(res) => { if move res is .Ok(r) && r.status == 200u16 { s.land.receive_root(move r.body) }; c.skip_draw() },
+        .GotTile(n, res) => {
+            let key = s.loads[n]
+            s.loads[n] = 0u64
+            match move res {
+                .Ok(r) if r.status == 200u16 => s.land.receive(key, move r.body),
+                _ => s.land.forget(key),
+            }
+            c.skip_draw()
+        },
+        .Key(k, down) => {
+            s.travel.keys = if down { s.travel.keys | k } else { s.travel.keys & ~k }
+            c.skip_draw()
+        },
+        .ToggleFlight => {
+            if s.travel.flying { s.travel.flying = false } else { s.travel.flying = true; s.travel.eye.h += 14.0f32 }
+        },
         .GotIsland(res) => {
             if res is .Ok(reply) && reply.status >= 200u16 && reply.status < 300u16 {
                 match decode_island(reply.text()) {
                     .Some(isl) => {
                         if isl.ring > s.island.ring && s.ashore {
                             set_toast(mut s, "Ring ${isl.ring} rose from the sea!", false)
-                            s.feel.add_trauma(0.55f32)
                         }
                         s.island = isl
                     },
@@ -267,9 +295,8 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             if res is .Ok(reply) && reply.status >= 200u16 && reply.status < 300u16 {
                 let zs = decode_zones(reply.text())
                 if !zs.is_empty() {
-                    sync_zone_heights(mut zs)
+                    place_zones(mut zs)
                     s.zones = move zs
-                    s.mesh_dirty = true
                 }
             }
         },
@@ -291,7 +318,6 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         .GotLandmarks(res) => {
             if res is .Ok(reply) && reply.status >= 200u16 && reply.status < 300u16 {
                 s.landmarks = decode_landmarks(reply.text())
-                s.mesh_dirty = true
             }
         },
         .GotJoin(res) => {
@@ -324,7 +350,6 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             match res {
                 .Ok(reply) => {
                     if reply.status >= 200u16 && reply.status < 300u16 {
-                        s.feel.trigger_hitstop(0.03f32, 0.28f32)
                         log_move(mut s, MoveLogItem { record: "Zone", id: s.picked.clone(), move_name: label.clone(), detail: "Accepted by Temper" })
                         play_sfx(s, 2u32, 1.08f32, mut c)
                         fetch_world(s, mut c)
@@ -487,10 +512,9 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         },
         .Overview => {
             s.picked = ""; s.tray = ""; s.trying = ""; s.core_open = false
-            s.cam.goal_target = game3d.vec3(0.0f32, 2.5f32, 0.0f32)
-            s.cam.goal_dist = island_half_extent(s.zones) * 1.95f32
+            let (x, y) = ISLAND.from_degrees(19.58, -156.42)
+            s.travel.go(x, y, 21000.0f32, 1.60f32, -0.36f32, false)
         },
-        .Zoom(delta) => { s.cam.goal_dist = game3d.clampf(s.cam.goal_dist + delta, 12.0f32, 62.0f32) },
         .ToggleJournal(tab) => {
             s.journal_tab = if s.journal_tab == tab { "" } else { tab }
             s.core_open = false
@@ -498,10 +522,6 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         },
         .ToggleCore => { s.core_open = !s.core_open; s.journal_tab = ""; s.tray = ""; play_sfx(s, 1u32, 1.0f32, mut c) },
         .ToggleMute => { s.muted = !s.muted },
-        .SetWeatherOverride(w) => {
-            s.weather_override = w
-            if w == 2i32 { s.atmo.flash_timer = 0.25f32 }
-        },
         .DragStart(x, y) => {
             ensure_audio(mut s, mut c)
             s.dragging = true; s.moved_drag = 0.0f32
@@ -513,91 +533,16 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                 let dx = x - s.last_px
                 let dy = y - s.last_py
                 s.moved_drag += game3d.absf(dx) + game3d.absf(dy)
-                s.cam.yaw -= dx * 0.0068f32
-                s.cam.pitch = game3d.clampf(s.cam.pitch + dy * 0.0052f32, 0.22f32, 1.24f32)
+                s.travel.look(dx, dy)
                 s.last_px = x; s.last_py = y
             }
             c.skip_draw()
         },
         .DragEnd(x, y) => {
-            let was_click = s.dragging && s.moved_drag < 10.0f32
             s.dragging = false
-            if was_click && s.ashore {
-                let hit = pick_zone_at_screen(x, y, s.view_w, s.view_h, s.cam, s.zones)
-                if !hit.is_empty() { c.send(.SelectZone(hit)) }
-                else { c.skip_draw() }
-            } else {
-                c.skip_draw()
-            }
+            c.skip_draw()
         },
     }
-}
-
-pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
-    if !s.booted { c.send(.Boot) }
-    s.frame_seq += 1u64
-    let raw_dt = game3d.clampf(fi.dt, 0.004f32, 0.05f32)
-    s.elapsed += raw_dt
-    s.view_w = if fi.width > 1.0f32 { fi.width } else { 1280.0f32 }
-    s.view_h = if fi.height > 1.0f32 { fi.height } else { 720.0f32 }
-    let dpr = if fi.dpr > 0.5f32 { fi.dpr } else { 1.0f32 }
-
-    let g = web.GpuBuf.new()
-    if !s.gpu_ready {
-        game3d.init_gpu_pipeline(mut g)
-        let hm = game3d.build_sdf_explorer_mesh()
-        let rm = build_select_ring_mesh()
-        let bm = game3d.build_beam_mesh()
-        let bdm = game3d.build_seabird_mesh()
-        let lm = game3d.build_lightning_bolt_mesh()
-        s.counts.hero = hm.index_count
-        s.counts.ring = rm.index_count
-        s.counts.beam = bm.index_count
-        s.counts.bird = bdm.index_count
-        s.counts.lightning = lm.index_count
-        game3d.upload_mesh(mut g, game3d.MESH_HERO, hm)
-        game3d.upload_mesh(mut g, MESH_KONA_RING, rm)
-        game3d.upload_mesh(mut g, game3d.MESH_BEAM, bm)
-        game3d.upload_mesh(mut g, game3d.MESH_BIRD, bdm)
-        game3d.upload_mesh(mut g, game3d.MESH_LIGHTNING, lm)
-        s.gpu_ready = true
-        s.mesh_dirty = true
-    }
-
-    if s.mesh_dirty && !s.zones.is_empty() {
-        let wm = build_kona_world_mesh(s.zones, s.landmarks)
-        let om = build_kona_ocean_mesh(s.zones)
-        s.counts.world = wm.index_count
-        s.counts.ocean = om.index_count
-        game3d.upload_mesh(mut g, game3d.MESH_WORLD, wm)
-        game3d.upload_mesh(mut g, game3d.MESH_OCEAN, om)
-        s.mesh_dirty = false
-    }
-
-    let w_preset = if s.weather_override >= 0i32 { s.weather_override.to_u32() } else { target_weather_for_island(s.island) }
-    let struck = s.atmo.step(w_preset, raw_dt)
-    if struck { s.feel.add_trauma(0.45f32) }
-    let _ = s.feel.step(raw_dt, false)
-    s.cam.step(!s.ashore && !s.dragging, raw_dt)
-
-    render_kona_frame(mut g, s.cam, s.atmo, s.feel, s.counts, s.zones, s.explorers, s.island, if s.ashore { s.picked } else { "" }, s.elapsed, s.view_w, s.view_h, dpr)
-    c.gpu("#stage", g.to_vec())
-
-    // Gentle periodic sync fallback (SSE also pushes real-time moves immediately!).
-    s.poll_acc += raw_dt
-    if s.poll_acc >= 6.0f32 {
-        s.poll_acc = 0.0f32
-        fetch_world(s, mut c)
-    }
-
-    let need_dom = false
-    if s.toast_age < 4.0f32 {
-        let prev_vis = s.toast_age < 3.2f32
-        s.toast_age += raw_dt
-        if prev_vis && s.toast_age >= 3.2f32 { need_dom = true }
-    }
-    if !need_dom { c.skip_draw() }
-    true
 }
 
 // ── Pure-Blood Declarative View (0% App JS) ──────────────────────────────────
@@ -617,20 +562,24 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
     v.on_fetch("kona:move:harvest") { move r => .GotMove("harvest", move r) }
     v.on_fetch("kona:move:clear") { move r => .GotMove("clear", move r) }
     v.on_fetch("kona:join") { move r => .GotJoin(move r) }
+    web.browser.on_kept(mut v, "kona:where") { move opt => .GotWhere(move opt) }
+    v.on_fetch("kona:list") { move r => .GotList(move r) }
+    v.on_fetch("kona:root") { move r => .GotRoot(move r) }
+    for n in 0..LOADERS { v.on_fetch("kona:tile$n") { move r => .GotTile(n, move r) } }
     // Subscribe to live bare-metal Temper SSE move stream!
     let base = api_base(s.host)
     if s.booted && !(s.host is .Kit) {
         web.net.events(mut v, "kona:sse", "${base}/stream", .{ events: ["moves"] }) { move ev => .SseEvent(move ev) }
     }
 
-    // Keyboard shortcuts (0=Live, 1=Trades, 2=Golden, 3=Kona Storm, 4=Volcanic Surge, +/- zoom)
-    v.on_shortcut("w0", "0", .{ keyup: false, shift: false, prevent: false }) { move _ => .SetWeatherOverride(-1i32) }
-    v.on_shortcut("w1", "1", .{ keyup: false, shift: false, prevent: false }) { move _ => .SetWeatherOverride(0i32) }
-    v.on_shortcut("w2", "2", .{ keyup: false, shift: false, prevent: false }) { move _ => .SetWeatherOverride(1i32) }
-    v.on_shortcut("w3", "3", .{ keyup: false, shift: false, prevent: false }) { move _ => .SetWeatherOverride(2i32) }
-    v.on_shortcut("w4", "4", .{ keyup: false, shift: false, prevent: false }) { move _ => .SetWeatherOverride(3i32) }
-    v.on_shortcut("zi", "=", .{ keyup: false, shift: false, prevent: false }) { move _ => .Zoom(-4.0f32) }
-    v.on_shortcut("zo", "-", .{ keyup: false, shift: false, prevent: false }) { move _ => .Zoom(4.0f32) }
+    // Walk and fly: letters or arrows, Shift for faster, Space and C for up and down, F to take off.
+    for k in KEYS {
+        v.on_shortcut("${k.0}+", k.0, .{ keyup: false, prevent: false, repeat: false }) { move _ => .Key(k.1, true) }
+        v.on_shortcut("${k.0}S+", k.0, .{ keyup: false, shift: true, prevent: false, repeat: false }) { move _ => .Key(k.1, true) }
+        v.on_shortcut("${k.0}-", k.0, .{ keyup: true, prevent: false }) { move _ => .Key(k.1, false) }
+        v.on_shortcut("${k.0}S-", k.0, .{ keyup: true, shift: true, prevent: false }) { move _ => .Key(k.1, false) }
+    }
+    v.on_shortcut("fly", "f", .{ prevent: false, repeat: false }) { move _ => .ToggleFlight }
 
     v.el("div", .{ class: "kona-shell" }) { v =>
         v.el("canvas", .{ id: "stage", class: "stage" }) { v =>

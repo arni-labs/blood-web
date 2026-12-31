@@ -64,6 +64,14 @@ pub const GPU_OP_UNIFORM_MAT4V: u8 = 38u8
 pub const GPU_OP_CREATE_DEPTH_FBO: u8 = 39u8
 pub const GPU_OP_POLYGON_OFFSET: u8 = 40u8
 pub const GPU_OP_CREATE_SCENE_FBO: u8 = 41u8
+pub const GPU_OP_BIND_ATTRIB_TYPED: u8 = 42u8
+pub const GPU_OP_TEXTURE_MIPS: u8 = 43u8
+
+pub const GPU_F32: u8 = 0u8
+pub const GPU_U8: u8 = 1u8
+pub const GPU_I8: u8 = 2u8
+pub const GPU_U16: u8 = 3u8
+pub const GPU_I16: u8 = 4u8
 
 pub const GPU_CULL_NONE: u8 = 0u8
 pub const GPU_CULL_BACK: u8 = 1u8
@@ -506,5 +514,30 @@ pub fn GpuBuf.create_scene_fbo(
     b.push_var(w)
     b.push_var(h)
     b.ops.push_byte(if hdr { 1u8 } else { 0u8 })
+    b.count += 1u32
+}
+
+/// Binds an attribute stored as small integers (`GPU_U8`, `GPU_I8`, `GPU_U16`, `GPU_I16`) or
+/// `GPU_F32`. `normalized` maps integers to 0..1 or -1..1. `divisor` 0 is per vertex.
+pub fn GpuBuf.bind_attrib_typed(
+    mut b: GpuBuf, buf_id: u32, loc: u32, size: u32, kind: u8, normalized: bool, stride_bytes: u32, offset_bytes: u32, divisor: u32
+) {
+    b.ops.push_byte(GPU_OP_BIND_ATTRIB_TYPED)
+    b.push_var(buf_id)
+    b.push_var(loc)
+    b.push_var(size)
+    b.ops.push_byte(kind)
+    b.ops.push_byte(if normalized { 1u8 } else { 0u8 })
+    b.push_var(stride_bytes)
+    b.push_var(offset_bytes)
+    b.push_var(divisor)
+    b.count += 1u32
+}
+
+/// Builds the smaller copies of an RGBA texture and samples through them, so that it neither
+/// shimmers nor blurs at a slant. Call it again after `update_texture_rgba`.
+pub fn GpuBuf.texture_mips(mut b: GpuBuf, id: u32) {
+    b.ops.push_byte(GPU_OP_TEXTURE_MIPS)
+    b.push_var(id)
     b.count += 1u32
 }

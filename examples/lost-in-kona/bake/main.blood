@@ -1,0 +1,138 @@
+/// `kona-bake <data folder> <output folder> [finest level]`
+///
+/// Writes `t_<level>_<i>_<j>.bin`: the four children of a tile together, because the game only ever
+/// swaps a tile for all four. `t_root.bin` holds level 0. `tiles.bin` lists the groups that exist.
+namespace kona_bake
+
+pub const ISLAND: world3d.Grid = world3d.Grid { x0: 171000.0, y0: 2080000.0, size: 163840.0, meridian: -153.0 }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() < 2u64 {
+            std.sys.Stdio.eprintln("usage: kona-bake <data folder> <output folder> [finest level]")
+            return 2u8
+        }
+        let finest = if args.len() > 2u64 { (std.text.parse_u64(args[2]) ?? 8u64).to_u32() } else { FINE_LEVEL }
+        run(args[0], args[1], finest) catch {
+            LoadError.Io { path } => { std.sys.Stdio.eprintln("cannot read or write $path"); return 1u8 }
+            LoadError.Raster { path } => { std.sys.Stdio.eprintln("cannot understand $path"); return 1u8 }
+            LoadError.Json { path } => { std.sys.Stdio.eprintln("bad map data in $path"); return 1u8 }
+        }
+        0u8
+    }
+}
+
+priv fn run(data: str, out: str, finest: u32) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { LoadError } {
+    let w = Island.load(data, ISLAND)?
+    std.sys.Fs.make_dir_all(out) catch { _ => fail .Io { path: out.clone() } }
+    let made: Vec<world3d.TileKey> = Vec.new()
+    let root = world3d.TileKey { level: 0u32, i: 0u32, j: 0u32 }
+    if w.bake(root, .None) is .Some(t) { save("$out/t_root.bin", world3d.Tile.encode(t))? }
+    let total = 0u64
+
+    for level in 0..std.num.min(finest, WIDE_LEVEL) {
+        let parents: Vec<world3d.TileKey> = Vec.new()
+        let n = 1u32 << level
+        for i in 0..n { for j in 0..n { parents.push(world3d.TileKey { level: level, i: i, j: j }) } }
+        let packs = std.tasks.par_map_dynamic(parents, 1u64) { p => w.bake_group(p, .None) }
+        for k in 0..parents.len() { total += keep(out, parents[k], packs[k], mut made)? }
+        std.sys.Stdio.eprintln("level ${level + 1u32}: ${made.len()} groups so far, $total bytes")
+    }
+
+    if finest > WIDE_LEVEL {
+        for sq in w.squares {
+            let s: Option<Square> = .Some(w.load_square(sq.0, sq.1)?)
+            let parents: Vec<world3d.TileKey> = Vec.new()
+            for level in SQUARE_LEVEL..finest {
+                let n = 1u32 << (level - SQUARE_LEVEL)
+                for i in 0..n {
+                    for j in 0..n {
+                        let k = world3d.TileKey { level: level, i: sq.0 * n + i, j: sq.1 * n + j }
+                        if w.wanted(k) { parents.push(k) }
+                    }
+                }
+            }
+            let packs = std.tasks.par_map_dynamic(parents, 1u64) { p => w.bake_group(p, s) }
+            for k in 0..parents.len() { total += keep(out, parents[k], packs[k], mut made)? }
+        }
+        // A level 6 group spans four fine squares, so it is gathered last.
+        let heads: Vec<world3d.TileKey> = Vec.new()
+        for sq in w.squares {
+            let p = world3d.TileKey { level: WIDE_LEVEL, i: sq.0 / 2u32, j: sq.1 / 2u32 }
+            if !heads.contains(p) { heads.push(p) }
+        }
+        for p in heads {
+            let four: Vec<Vec<u8>> = Vec.new()
+            for c in 0..4u32 {
+                let k = child(p, c)
+                let has = w.squares.contains((k.i, k.j))
+                let s: Option<Square> = if has { .Some(w.load_square(k.i, k.j)?) } else { .None }
+                four.push(if w.bake(k, s) is .Some(t) { if has { world3d.Tile.encode(t) } else { world3d.Tile.encode(w.enlarged(k, move t)) } } else { Vec.new() })
+            }
+            total += keep(out, p, world3d.pack_group(four), mut made)?
+        }
+        std.sys.Stdio.eprintln("close levels: ${made.len()} groups, $total bytes")
+    }
+
+    let list = std.bytes.Bytes.new()
+    list.push_u32_le(made.len().to_u32())
+    for k in made {
+        list.push_byte(k.level.to_u8())
+        list.push_u16_le(k.i.to_u16())
+        list.push_u16_le(k.j.to_u16())
+    }
+    save("$out/tiles.bin", std.bytes.Bytes.into_vec(move list))?
+}
+
+/// Whether the four children of a close tile are worth having: only where people walk.
+priv fn Island.wanted(w: Island, k: world3d.TileKey) -> bool {
+    let side = w.grid.side(k.level)
+    let (x, y) = w.grid.corner(k)
+    for p in w.places {
+        let q = Place { id: "", x: p.x, y: p.y, fine: p.fine * (if k.level == SQUARE_LEVEL { 1.0 } else { 0.62 }) }
+        if square_gap(q, x, y, side) == 0.0 { return true }
+    }
+    false
+}
+
+/// A level 6 tile without a fine square of its own takes its heights from the 20 m survey.
+priv fn Island.enlarged(w: Island, k: world3d.TileKey, move t: world3d.Tile) -> world3d.Tile {
+    let h: view Heights = w.heights[WIDE_LEVEL.to_u64()]
+    let out: Vec<f32> = Vec.filled(AREA, 0.0f32)
+    for r in 0..257u64 {
+        for c in 0..257u64 {
+            let col = k.i.to_u64() * 128u64 + c / 2u64
+            let row = k.j.to_u64() * 128u64 + r / 2u64
+            let a = h.px[row * h.w + col]
+            let b = h.px[row * h.w + col + c % 2u64]
+            let d = h.px[(row + r % 2u64) * h.w + col]
+            let e = h.px[(row + r % 2u64) * h.w + col + c % 2u64]
+            let shore = (t.relief[(r * 257u64 + c) * 4u64 + 3u64].to_f32() - 128.0f32) / world3d.SHORE_STEPS * 10.0f32
+            out[r * 257u64 + c] = shaped_height((a + b + d + e) * 0.25f32, shore, -40.0f32, 100.0f32)
+        }
+    }
+    t.set_heights(out)
+    t
+}
+
+pub fn child(p: world3d.TileKey, c: u32) -> world3d.TileKey {
+    world3d.TileKey { level: p.level + 1u32, i: p.i * 2u32 + (c & 1u32), j: p.j * 2u32 + (c >> 1u32) }
+}
+
+priv fn Island.bake_group(w: Island, p: world3d.TileKey, square: Option<Square>) -> Vec<u8> {
+    let four: Vec<Vec<u8>> = Vec.new()
+    for c in 0..4u32 { four.push(if w.bake(child(p, c), square) is .Some(t) { world3d.Tile.encode(t) } else { Vec.new() }) }
+    world3d.pack_group(four)
+}
+
+priv fn keep(out: str, p: world3d.TileKey, pack: Vec<u8>, mut made: Vec<world3d.TileKey>) -> u64 needs { std.sys.Fs } fails { LoadError } {
+    if pack.len() <= 20u64 { return 0u64 }
+    save("$out/t_${p.level}_${p.i}_${p.j}.bin", pack)?
+    made.push(p)
+    pack.len()
+}
+
+priv fn save(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { LoadError } {
+    std.sys.Fs.write(path, bytes) catch { _ => fail .Io { path: path.clone() } }
+}

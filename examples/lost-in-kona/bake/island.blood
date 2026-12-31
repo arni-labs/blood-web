@@ -1,0 +1,276 @@
+/// Everything known about the island before it is cut into tiles.
+namespace kona_bake
+
+/// Finest level that covers the whole island (20 m between samples), and the finest near places.
+pub const WIDE_LEVEL: u32 = 5u32
+pub const FINE_LEVEL: u32 = 8u32
+/// Fine squares are level 6 tiles.
+pub const SQUARE_LEVEL: u32 = 6u32
+
+pub struct Place { pub id: str, pub x: f64, pub y: f64, pub fine: f64 }
+
+pub struct Island {
+    pub grid: world3d.Grid
+    pub dir: str
+    /// Heights per level 0..5, rows from south to north, samples shared between tiles.
+    pub heights: Vec<Heights>
+    pub cover: Cover
+    /// 40 m map of the photo's brightness and greenness, rows from south to north.
+    pub bright: Vec<u8>
+    pub lush: Vec<u8>
+    pub floor: Heights
+    pub floor_at: (f64, f64, f64, f64)
+    pub atlas: Atlas
+    pub places: Vec<Place>
+    pub squares: Vec<(u32, u32)>
+}
+
+pub enum LoadError { Io { path: str }, Raster { path: str }, Json { path: str } }
+
+const TONE_N: u64 = 4096u64
+
+pub fn load_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { LoadError } {
+    std.sys.Fs.read(path) catch { _ => fail .Io { path: path.clone() } }
+}
+
+pub fn load_heights(path: str) -> Heights needs { std.sys.Fs } fails { LoadError } {
+    read_heights(load_file(path)?) catch { _ => fail .Raster { path: path.clone() } }
+}
+
+pub fn Island.load(dir: str, grid: world3d.Grid) -> Island needs { std.sys.Fs, std.sys.Stdio } fails { LoadError } {
+    let wide = 8193u64
+    let base = Heights { w: wide, h: wide, px: Vec.filled(wide * wide, 0.0f32) }
+    for i in 0..8u64 {
+        for j in 0..8u64 {
+            let h = load_heights("$dir/raw/dem20_${i}_${j}.tif")?
+            for y in 0..1025u64 {
+                let row = j * 1024u64 + 1024u64 - y
+                for x in 0..1025u64 { base.px[row * wide + i * 1024u64 + x] = h.px[y * 1025u64 + x] }
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("heights read")
+    let levels: Vec<Heights> = Vec.new()
+    levels.push(move base)
+    for _ in 0..5u64 { levels.push(halved(levels[levels.len() - 1u64])) }
+    levels.reverse()
+
+    let cover = Cover { west: -156.12, north: 20.33, per_degree: 12000.0, w: 16560u64, h: 17880u64, px: Vec.filled(16560u64 * 17880u64, 0u8) }
+    for name in ["wc_N18W159", "wc_N18W156"] {
+        let path = "$dir/raw/$name.tif"
+        let b = load_file(path)?
+        let (west, north, _, _) = read_place(b) catch { _ => fail .Raster { path: path.clone() } }
+        paste_cover(b, west, north, mut cover) catch { _ => fail .Raster { path: path.clone() } }
+    }
+    std.sys.Stdio.eprintln("land cover read")
+
+    let bright: Vec<u8> = Vec.filled(TONE_N * TONE_N, 0u8)
+    let lush: Vec<u8> = Vec.filled(TONE_N * TONE_N, 128u8)
+    for i in 0..8u64 {
+        for j in 0..8u64 {
+            let path = "$dir/raw/img10_${i}_${j}.png"
+            let p = read_png(load_file(path)?) catch { _ => fail .Raster { path: path.clone() } }
+            photo_tone(p, i, j, mut bright, mut lush)
+        }
+    }
+    std.sys.Stdio.eprintln("photo tone measured")
+
+    let floor_path = "$dir/raw/gmrt.tif"
+    let floor_bytes = load_file(floor_path)?
+    let floor = read_heights(floor_bytes) catch { _ => fail .Raster { path: floor_path.clone() } }
+    let floor_at = read_place(floor_bytes) catch { _ => fail .Raster { path: floor_path.clone() } }
+
+    let atlas = Atlas.empty()
+    for name in ["coast", "roads", "paths", "buildings", "buildings_e", "land"] {
+        let path = "$dir/osm/$name.json"
+        atlas.read(load_file(path)?, grid) catch { _ => fail .Json { path: path.clone() } }
+    }
+    std.sys.Stdio.eprintln("map read: ${atlas.coast.len()} shore pieces, ${atlas.roads.len()} road pieces, ${atlas.houses.len()} houses, ${atlas.shapes.len()} shapes")
+
+    let places_path = "$dir/places.json"
+    let places: Vec<Place> = Vec.new()
+    let squares: Vec<(u32, u32)> = Vec.new()
+    let side = grid.side(SQUARE_LEVEL)
+    read_places(load_file(places_path)?, grid, mut places) catch { _ => fail .Json { path: places_path.clone() } }
+    for i in 0..64u32 {
+        for j in 0..64u32 {
+            let hit = false
+            for p in places {
+                if square_gap(p, i.to_f64() * side, j.to_f64() * side, side) == 0.0 { hit = true }
+            }
+            if hit { squares.push((i, j)) }
+        }
+    }
+    Island {
+        grid: grid, dir: dir.clone(), heights: move levels, cover: move cover, bright: move bright, lush: move lush,
+        floor: move floor, floor_at: floor_at, atlas: move atlas, places: move places, squares: move squares,
+    }
+}
+
+priv fn read_places(text: [u8], grid: world3d.Grid, mut into: Vec<Place>) fails { std.json.Bad } {
+    let list = std.json.Cursor.new(text)
+    while list.next_elem()? is .Some(p) {
+        let (x, y) = grid.from_degrees(p.field("lat")?.as_f64()?, p.field("lon")?.as_f64()?)
+        into.push(Place { id: p.field("id")?.as_str()?, x: x, y: y, fine: p.field("fine")?.as_f64()? })
+    }
+}
+
+/// Gap in metres between a tile and the square drawn around a place (0 when they touch).
+pub fn square_gap(p: Place, x: f64, y: f64, side: f64) -> f64 {
+    let gx = std.f64.max(std.f64.max(x - (p.x + p.fine), (p.x - p.fine) - (x + side)), 0.0)
+    let gy = std.f64.max(std.f64.max(y - (p.y + p.fine), (p.y - p.fine) - (y + side)), 0.0)
+    std.f64.max(gx, gy)
+}
+
+/// Half the samples, each a soft average of its neighbours, so far slopes stay smooth.
+priv fn halved(a: Heights) -> Heights {
+    let n = (a.w - 1u64) / 2u64 + 1u64
+    let out = Heights { w: n, h: n, px: Vec.filled(n * n, 0.0f32) }
+    for r in 0..n {
+        for c in 0..n {
+            let sum = 0.0f32
+            let weight = 0.0f32
+            for dy in 0..3u64 {
+                for dx in 0..3u64 {
+                    let y = r * 2u64 + dy
+                    let x = c * 2u64 + dx
+                    if y == 0u64 || x == 0u64 || y > a.h || x > a.w { continue }
+                    let k = (if dx == 1u64 { 2.0f32 } else { 1.0f32 }) * (if dy == 1u64 { 2.0f32 } else { 1.0f32 })
+                    sum += a.px[(y - 1u64) * a.w + x - 1u64] * k
+                    weight += k
+                }
+            }
+            out.px[r * n + c] = sum / weight
+        }
+    }
+    out
+}
+
+/// Averages the photo to 40 m: brightness, and how green it is against grey (128).
+priv fn photo_tone(p: Rgb, i: u64, j: u64, mut bright: [u8], mut lush: [u8]) {
+    let n = 512u64
+    let k = p.w / n
+    for r in 0..n {
+        for c in 0..n {
+            let s = (0.0f32, 0.0f32, 0.0f32)
+            for y in 0..k {
+                for x in 0..k {
+                    let at = ((r * k + y) * p.w + c * k + x) * 3u64
+                    s = (s.0 + p.px[at].to_f32(), s.1 + p.px[at + 1u64].to_f32(), s.2 + p.px[at + 2u64].to_f32())
+                }
+            }
+            let area = (k * k).to_f32()
+            let all = std.f32.max(s.0 + s.1 + s.2, 1.0f32)
+            let at = (j * n + n - 1u64 - r) * TONE_N + i * n + c
+            bright[at] = std.f32.clamp(all / area / 3.0f32, 0.0f32, 255.0f32).to_u8()
+            lush[at] = std.f32.clamp(128.0f32 + (2.0f32 * s.1 - s.0 - s.2) / all * 700.0f32, 0.0f32, 255.0f32).to_u8()
+        }
+    }
+}
+
+/// Brightness and greenness (0..1) of the photo around a point, softened over about `blur` metres.
+pub fn Island.tone(w: Island, x: f32, y: f32, blur: f32) -> (f32, f32) {
+    let b = 0.0f32
+    let g = 0.0f32
+    for k in 0..5u64 {
+        let ox = if k == 1u64 { blur } else if k == 2u64 { -blur } else { 0.0f32 }
+        let oy = if k == 3u64 { blur } else if k == 4u64 { -blur } else { 0.0f32 }
+        b += grid_at(w.bright, TONE_N, (x + ox) / 40.0f32 - 0.5f32, (y + oy) / 40.0f32 - 0.5f32)
+        g += grid_at(w.lush, TONE_N, (x + ox) / 40.0f32 - 0.5f32, (y + oy) / 40.0f32 - 0.5f32)
+    }
+    (b / 1275.0f32, g / 1275.0f32)
+}
+
+priv fn grid_at(px: [u8], n: u64, u: f32, v: f32) -> f32 {
+    let top = (n - 2u64).to_f32()
+    let cu = std.f32.clamp(u, 0.0f32, top)
+    let cv = std.f32.clamp(v, 0.0f32, top)
+    let c = cu.to_u64()
+    let r = cv.to_u64()
+    let fx = cu - c.to_f32()
+    let fy = cv - r.to_f32()
+    let at = r * n + c
+    std.f32.lerp(std.f32.lerp(px[at].to_f32(), px[at + 1u64].to_f32(), fx),
+        std.f32.lerp(px[at + n].to_f32(), px[at + n + 1u64].to_f32(), fx), fy)
+}
+
+/// Sea floor height in metres.
+pub fn Island.floor_height(w: Island, lat: f64, lon: f64) -> f32 {
+    let (west, north, sx, sy) = w.floor_at
+    let u = std.f64.clamp((lon - west) / sx - 0.5, 0.0, (w.floor.w - 2u64).to_f64())
+    let v = std.f64.clamp((north - lat) / sy - 0.5, 0.0, (w.floor.h - 2u64).to_f64())
+    let c = u.to_u64()
+    let r = v.to_u64()
+    let fx = (u - c.to_f64()).to_f32()
+    let fy = (v - r.to_f64()).to_f32()
+    let at = r * w.floor.w + c
+    let px: [f32] = w.floor.px
+    std.f32.lerp(std.f32.lerp(px[at], px[at + 1u64], fx), std.f32.lerp(px[at + w.floor.w], px[at + w.floor.w + 1u64], fx), fy)
+}
+
+/// Shares of tree, shrub, grass, built and bare ground, 0..1.
+@derive(Copy)
+pub struct Mix { pub tree: f32 = 0.0f32, pub shrub: f32 = 0.0f32, pub grass: f32 = 0.0f32, pub built: f32 = 0.0f32, pub bare: f32 = 0.0f32 }
+
+priv fn Mix.add(mut m: Mix, class: u8, k: f32) {
+    if class == 10u8 || class == 95u8 { m.tree += k }
+    else if class == 20u8 { m.shrub += k }
+    else if class == 30u8 || class == 40u8 || class == 90u8 || class == 100u8 { m.grass += k }
+    else if class == 50u8 { m.built += k }
+    else if class == 60u8 || class == 70u8 { m.bare += k }
+}
+
+priv fn Island.class_at(w: Island, u: f64, v: f64) -> u8 {
+    if u < 0.0 || v < 0.0 { return 80u8 }
+    let c = u.to_u64()
+    let r = v.to_u64()
+    if c >= w.cover.w || r >= w.cover.h { 80u8 } else { w.cover.px[r * w.cover.w + c] }
+}
+
+/// Land cover around a point, averaged over `gap` metres; close up, blended between its 10 m cells.
+pub fn Island.mix(w: Island, lat: f64, lon: f64, gap: f64) -> Mix {
+    let u = (lon - w.cover.west) * w.cover.per_degree
+    let v = (w.cover.north - lat) * w.cover.per_degree
+    let m = Mix {}
+    if gap <= 10.0 {
+        let fu = u - 0.5
+        let fv = v - 0.5
+        let cu = std.f64.floor(fu)
+        let cv = std.f64.floor(fv)
+        let tx = (fu - cu).to_f32()
+        let ty = (fv - cv).to_f32()
+        m.add(w.class_at(cu, cv), (1.0f32 - tx) * (1.0f32 - ty))
+        m.add(w.class_at(cu + 1.0, cv), tx * (1.0f32 - ty))
+        m.add(w.class_at(cu, cv + 1.0), (1.0f32 - tx) * ty)
+        m.add(w.class_at(cu + 1.0, cv + 1.0), tx * ty)
+    } else {
+        let n = std.num.min((gap / 10.0).to_u64() + 1u64, 7u64)
+        let step = gap / 9.3 / n.to_f64()
+        let half = (n - 1u64).to_f64() * 0.5
+        for a in 0..n {
+            for b in 0..n {
+                m.add(w.class_at(u + (a.to_f64() - half) * step, v + (b.to_f64() - half) * step), 1.0f32 / (n * n).to_f32())
+            }
+        }
+    }
+    m
+}
+
+/// Smooth value noise, 0..1.
+pub fn noise(x: f32, y: f32, seed: u32) -> f32 {
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let ix = fx.to_i32()
+    let iy = fy.to_i32()
+    let u = std.f32.smoothstep(0.0f32, 1.0f32, x - fx)
+    let v = std.f32.smoothstep(0.0f32, 1.0f32, y - fy)
+    std.f32.lerp(std.f32.lerp(dice(ix, iy, seed), dice(ix + 1i32, iy, seed), u),
+        std.f32.lerp(dice(ix, iy + 1i32, seed), dice(ix + 1i32, iy + 1i32, seed), u), v)
+}
+
+pub fn dice(x: i32, y: i32, seed: u32) -> f32 {
+    let h = (x.to_i64() + 1000000i64).to_u32().wrapping_mul(374761393u32)
+    h = h.wrapping_add((y.to_i64() + 1000000i64).to_u32().wrapping_mul(668265263u32)).wrapping_add(seed.wrapping_mul(2246822519u32))
+    h = (h ^ (h >> 13u32)).wrapping_mul(1274126177u32)
+    ((h ^ (h >> 16u32)) & 65535u32).to_f32() / 65535.0f32
+}

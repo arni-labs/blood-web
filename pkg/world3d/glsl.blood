@@ -1,0 +1,311 @@
+/// Shaders of the stylised world. Everything is drawn around the camera at the origin: x east, y up,
+/// z south. Colours are linear until `finish`.
+namespace world3d
+
+/// Light, air and colour shared by every material.
+pub const LIGHT_GLSL: str = r#"
+uniform vec3 u_sun;
+uniform vec3 u_sun_col;
+uniform vec3 u_sky_col;
+uniform vec4 u_air;      // x: haze per metre at sea level, y: camera height, z: seconds, w: cloud shade 0..1
+uniform vec3 u_haze;
+
+vec3 finish(vec3 c) {
+  c = max(c, 0.0);
+  // A soft shoulder only: middle tones stay as bright and clean as they were painted.
+  c = c * (1.0 + c * 0.22) / (1.0 + c * 0.42);
+  c = pow(c, vec3(0.4545));
+  float l = dot(c, vec3(0.3, 0.6, 0.1));
+  return mix(vec3(l), c, 1.10);
+}
+vec3 haze_colour(vec3 dir) {
+  float s = max(dot(normalize(dir), u_sun), 0.0);
+  return u_haze + u_sun_col * vec3(0.10, 0.075, 0.05) * pow(s, 6.0);
+}
+vec3 through_air(vec3 c, vec3 rel) {
+  float d = length(rel);
+  float mid = max(u_air.y + rel.y * 0.5, 0.0);
+  float a = 1.0 - exp(-d * u_air.x * exp(-mid / 2600.0));
+  a = max(clamp(a, 0.0, 0.92), smoothstep(90000.0, 330000.0, d));
+  return mix(c, haze_colour(rel), a);
+}
+// Soft wrapped sun, blue sky from above, warm bounce from below.
+vec3 lit(vec3 albedo, vec3 n, float shade, float ao) {
+  float d = dot(n, u_sun);
+  float w = clamp(d * 0.86 + 0.14, 0.0, 1.0);
+  vec3 sky = mix(u_sky_col * vec3(0.62, 0.58, 0.52), u_sky_col, n.y * 0.5 + 0.5);
+  return albedo * (u_sun_col * w * shade + sky * ao);
+}
+"#
+
+pub const TERRAIN_VERT: str = r#"#version 300 es
+precision highp float;
+precision highp int;
+layout(location=0) in vec3 a_g;
+uniform highp sampler2D u_relief;
+uniform mat4 u_vp;
+uniform vec3 u_corner;   // tile corner from the camera; y is minus the camera height
+uniform vec4 u_tile;     // x: metres per sample, y: lowest, z: step, w: 1 for the sea surface
+out vec3 v_rel;
+out vec2 v_g;
+out float v_h;
+void main() {
+  ivec2 p = ivec2(a_g.xy);
+  vec4 t = texelFetch(u_relief, p, 0);
+  float h = u_tile.y + u_tile.z * (floor(t.r * 255.0 + 0.5) * 256.0 + floor(t.g * 255.0 + 0.5));
+  if (u_tile.w > 0.5) h = 0.0;
+  v_h = h;
+  h -= a_g.z * u_tile.x * 3.0;
+  vec3 r = vec3(u_corner.x + a_g.x * u_tile.x, u_corner.y + h, u_corner.z - a_g.y * u_tile.x);
+  r.y -= dot(r.xz, r.xz) / 14600000.0;
+  v_rel = r;
+  v_g = a_g.xy;
+  gl_Position = u_vp * vec4(r, 1.0);
+}
+"#
+
+pub const TERRAIN_FRAG: str = r#"#version 300 es
+precision highp float;
+precision highp int;
+in vec3 v_rel;
+in vec2 v_g;
+in float v_h;
+uniform sampler2D u_ground;
+uniform sampler2D u_lay;
+uniform sampler2D u_lava;
+uniform sampler2D u_turf;
+uniform sampler2D u_crown;
+uniform vec4 u_tile;
+uniform vec2 u_trees;    // x: how far real trees are planted, y: 1 when this tile has them
+out vec4 o_col;
+//LIGHT
+//SHADOW
+vec2 tilt(vec4 t) { return t.xy * 2.0 - 1.0; }
+void main() {
+  if (v_h < -60.0) discard;
+  float dist = length(v_rel);
+  vec2 uv = (v_g + 0.5) / 257.0;
+  vec2 m = v_g * u_tile.x;                       // metres inside the tile
+  vec4 g = texture(u_ground, uv);
+  vec4 lay = texture(u_lay, uv);
+  vec2 slope = lay.xy * 2.0 - 1.0;
+  float road = (lay.z * 255.0 - 128.0) / 32.0 * u_tile.x;
+  float shore = (lay.w * 255.0 - 128.0) / 8.0 * u_tile.x;
+  float near = 1.0 - smoothstep(60.0, 420.0, dist);
+  float mid = 1.0 - smoothstep(700.0, 5000.0, dist);
+
+  vec4 lavaA = texture(u_lava, m / 10.0);
+  vec4 lavaB = texture(u_lava, m.yx / 64.0);
+  vec4 lavaC = texture(u_lava, m / 640.0);
+  vec4 turf = texture(u_turf, m / 8.0);
+  vec4 wide = texture(u_turf, m / 320.0);
+  vec4 huge = texture(u_turf, m / 5120.0);
+
+  // Rock against plants: the rock's own height decides the last bit, so edges are lobes, not blurs.
+  float bare = g.r + (lavaB.b - 0.5) * 0.34 * mid + (lavaA.b - 0.55) * 0.22 * near + (wide.a - 0.5) * 0.18;
+  float soft = mix(0.30, 0.10, near);
+  bare = smoothstep(0.46 - soft, 0.46 + soft, bare);
+  float sand = smoothstep(0.36, 0.60, g.g + (turf.a - 0.5) * 0.10 + (wide.b - 0.4) * 0.12);
+  float tone = clamp(g.a + (wide.a - 0.5) * 0.34 + (huge.a - 0.5) * 0.16, 0.0, 1.0);
+
+  // Plants: gold bunch grass on the dry side, lime and deep green where it rains.
+  vec3 dry = mix(vec3(0.40, 0.29, 0.095), vec3(0.31, 0.285, 0.075), wide.a);
+  vec3 lush = mix(vec3(0.115, 0.235, 0.026), vec3(0.185, 0.315, 0.036), wide.a);
+  vec3 plant = mix(dry, lush, smoothstep(0.16, 0.62, tone));
+  plant *= 0.86 + 0.26 * mix(0.5, turf.b, near);
+  // Lava: warm charcoal when young, rust brown with age.
+  vec3 young = mix(vec3(0.050, 0.042, 0.043), vec3(0.082, 0.068, 0.066), lavaB.a);
+  vec3 old = mix(vec3(0.165, 0.098, 0.066), vec3(0.235, 0.150, 0.098), lavaB.a);
+  vec3 rock = mix(young, old, smoothstep(0.12, 0.80, g.a + (lavaC.b - 0.5) * 0.4));
+  rock *= mix(1.0, 0.50 + 0.72 * lavaA.b, near) * mix(1.0, 0.72 + 0.42 * lavaB.b, mid);
+  vec3 grain = mix(vec3(0.075, 0.066, 0.068), vec3(0.56, 0.45, 0.31), smoothstep(0.2, 0.7, g.a));
+  grain *= 0.94 + 0.10 * turf.a;
+
+  vec2 bend = slope;
+  bend += tilt(lavaA) * bare * (1.0 - sand) * near * 0.85;
+  bend += tilt(lavaB) * bare * (1.0 - sand) * mid * 0.60;
+  bend += tilt(turf) * (1.0 - bare) * (1.0 - sand) * near * 0.30;
+
+  vec3 col = mix(plant, rock, bare);
+  float ao = mix(1.0, mix(1.0, 0.45 + 0.55 * lavaA.b, near), bare * (1.0 - sand));
+  col = mix(col, grain, sand);
+
+  // Woods far off: round crowns pressed together. Close by, real trees stand here instead.
+  float woods = smoothstep(0.30, 0.62, g.b + (wide.a - 0.5) * 0.22);
+  float faraway = mix(1.0, smoothstep(u_trees.x * 0.72, u_trees.x, dist), u_trees.y);
+  vec4 crown = texture(u_crown, m / 80.0);
+  float round_ = 1.0 - smoothstep(2500.0, 14000.0, dist);
+  vec3 leaf = mix(vec3(0.030, 0.092, 0.012), vec3(0.130, 0.245, 0.024), mix(0.5, crown.b, round_) * 0.8 + 0.3 * (crown.a - 0.5) * round_ + 0.1);
+  leaf = mix(leaf * vec3(1.45, 1.10, 1.0), leaf, smoothstep(0.1, 0.6, tone));
+  float w = woods * faraway;
+  col = mix(col, leaf, w);
+  col = mix(col, col * vec3(0.52, 0.58, 0.50), woods * (1.0 - faraway) * 0.75);
+  bend = mix(bend, slope + tilt(crown) * 0.75 * round_, w);
+  ao = mix(ao, mix(0.85, 0.55 + 0.5 * crown.b, round_), w);
+
+  // Roads and parking lots keep a clean edge at any distance.
+  float edge = max(fwidth(road), 0.10);
+  float paved = 1.0 - smoothstep(-edge, edge, road);
+  float kerb = (1.0 - smoothstep(-edge, edge, abs(road - 0.35) - 0.35)) * step(u_tile.x, 6.0);
+  vec3 tar = vec3(0.118, 0.112, 0.138) * (0.95 + 0.12 * turf.a);
+  if (u_tile.x < 45.0) {
+    col = mix(col, vec3(0.40, 0.35, 0.30), kerb * 0.8);
+    col = mix(col, tar, paved);
+    bend = mix(bend, slope * 0.6, paved);
+    ao = mix(ao, 1.0, paved);
+  }
+
+  // The last metres before the water are wet and darker.
+  float wet = 1.0 - smoothstep(0.3, 4.5, shore + (turf.a - 0.5) * 2.0);
+  col *= mix(1.0, mix(0.62, 0.72, sand), wet * step(u_tile.x, 12.0));
+  if (shore < 0.0) {
+    float reef = smoothstep(0.35, 0.65, g.r + (lavaB.b - 0.5) * 0.9 + (wide.a - 0.5) * 0.9);
+    col = mix(vec3(0.62, 0.60, 0.46), vec3(0.085, 0.10, 0.075), reef * 0.9);
+  }
+
+  vec3 n = normalize(vec3(bend.x, 1.0 - 0.35 * dot(bend, bend), -bend.y));
+  float cloud = mix(1.0, 0.62 + 0.38 * smoothstep(0.36, 0.60, texture(u_turf, (m + vec2(u_air.z * 9.0, u_air.z * 4.0)) / 10240.0).a), u_air.w);
+  float shade = cloud * shadow_at(v_rel, n);
+  vec3 c = lit(col, n, shade, ao * mix(0.82, 1.0, cloud));
+  o_col = vec4(finish(through_air(c, v_rel)), 1.0);
+}
+"#
+
+pub const SEA_FRAG: str = r#"#version 300 es
+precision highp float;
+precision highp int;
+in vec3 v_rel;
+in vec2 v_g;
+in float v_h;
+uniform highp sampler2D u_relief;
+uniform sampler2D u_lay;
+uniform sampler2D u_turf;
+uniform sampler2D u_lava;
+uniform vec4 u_tile;
+uniform vec4 u_sea;      // x: 1 for open sea with no tile under it
+out vec4 o_col;
+//LIGHT
+//SHADOW
+float deep_at(ivec2 p) { return texelFetch(u_relief, clamp(p, ivec2(0), ivec2(256)), 0).b; }
+void main() {
+  float dist = length(v_rel);
+  vec3 eye = normalize(v_rel);
+  vec2 m = v_g * u_tile.x;
+  float depth = 60.0;
+  float shore = -1000.0;
+  if (u_sea.x < 0.5) {
+    vec2 f = fract(v_g);
+    ivec2 p = ivec2(floor(v_g));
+    float s = mix(mix(deep_at(p), deep_at(p + ivec2(1, 0)), f.x), mix(deep_at(p + ivec2(0, 1)), deep_at(p + ivec2(1, 1)), f.x), f.y);
+    depth = s * s * 60.0;
+    shore = (texture(u_lay, (v_g + 0.5) / 257.0).w * 255.0 - 128.0) / 8.0 * u_tile.x;
+    if (shore > u_tile.x * 0.6) discard;
+  }
+  float t = u_air.z;
+  float near = 1.0 - smoothstep(80.0, 700.0, dist);
+  float mid = 1.0 - smoothstep(900.0, 9000.0, dist);
+  vec2 w1 = texture(u_turf, m / 32.0 + vec2(t * 0.012, t * 0.007)).xy * 2.0 - 1.0;
+  vec2 w2 = texture(u_turf, m.yx / 80.0 - vec2(t * 0.006, -t * 0.009)).xy * 2.0 - 1.0;
+  vec2 w3 = texture(u_turf, m / 640.0 + vec2(t * 0.0012, 0.0)).xy * 2.0 - 1.0;
+  vec4 slow = texture(u_turf, m / 320.0 + vec2(t * 0.001, -t * 0.0006));
+  vec4 big = texture(u_turf, m / 2560.0);
+  vec2 bend = w1 * 0.16 * near + w2 * 0.20 * mid + w3 * 0.10;
+  vec3 n = normalize(vec3(bend.x, 1.0, -bend.y));
+
+  // Turquoise over sand and reef, cobalt over the drop.
+  float d = depth * (0.85 + 0.3 * slow.a);
+  vec3 body = mix(vec3(0.105, 0.545, 0.510), vec3(0.016, 0.330, 0.420), smoothstep(1.0, 9.0, d));
+  body = mix(body, vec3(0.010, 0.120, 0.310), smoothstep(6.0, 34.0, d));
+  body = mix(body, vec3(0.010, 0.080, 0.235), smoothstep(30.0, 58.0, d) * (0.65 + 0.35 * big.a));
+  float veil = 1.0 - exp(-d * 0.42);
+
+  float up = clamp(dot(-eye, n), 0.0, 1.0);
+  float mirror = 0.03 + 0.97 * pow(1.0 - up, 5.0);
+  vec3 r = reflect(eye, n);
+  vec3 sky = mix(u_haze, u_sky_col * vec3(0.55, 0.85, 1.35), clamp(r.y * 1.6, 0.0, 1.0));
+  float shade = shadow_at(v_rel, vec3(0.0, 1.0, 0.0));
+  vec3 c = body * (u_sun_col * (0.30 + 0.34 * max(dot(n, u_sun), 0.0)) * mix(0.72, 1.0, shade) + u_sky_col * 0.42);
+  c = mix(c, sky, clamp(mirror * 0.62, 0.0, 0.62));
+  float glint = pow(max(dot(r, u_sun), 0.0), mix(60.0, 420.0, near));
+  c += u_sun_col * glint * mix(0.25, 0.9, near) * shade;
+
+  // Foam: a soft line at the edge, and two rings that roll in and fade.
+  float s = -shore;
+  float lace = texture(u_lava, m / 10.0 + vec2(t * 0.01, 0.0)).b;
+  float swell = texture(u_turf, m / 160.0).a;
+  float edge = 1.0 - smoothstep(0.15, 1.5 + 1.2 * swell, s + (lace - 0.5) * 1.3);
+  float phase = fract(t * 0.085 + swell * 1.4);
+  float ring = mix(13.0, 0.6, phase);
+  float roll = (1.0 - smoothstep(0.0, 0.7 + 0.9 * phase, abs(s - ring + (lace - 0.5) * 2.2))) * smoothstep(0.0, 0.25, phase) * (1.0 - phase * 0.35);
+  float foam = clamp(edge + roll * 0.8, 0.0, 1.0) * (1.0 - smoothstep(1500.0, 9000.0, dist));
+  float far_line = (1.0 - smoothstep(0.0, max(8.0, u_tile.x * 0.8), s)) * smoothstep(800.0, 3000.0, dist) * 0.7;
+  foam = u_sea.x > 0.5 ? 0.0 : max(foam, far_line);
+  c = mix(c, vec3(0.86, 0.93, 0.95) * (u_sun_col * 0.72 * mix(0.6, 1.0, shade) + u_sky_col * 0.5), foam);
+  float a = max(max(veil, mirror * 0.6), foam);
+  a = max(a, smoothstep(1500.0, 5000.0, dist));
+  o_col = vec4(finish(through_air(c, v_rel)), a);
+}
+"#
+
+/// Used where nothing casts shadows into a map.
+pub const NO_SHADOW_GLSL: str = "float shadow_at(vec3 rel, vec3 n) { return 1.0; }\n"
+
+pub const SHADOW_GLSL: str = r#"
+uniform highp sampler2D u_shadow;
+uniform mat4 u_shadow_vp;
+uniform vec2 u_shadow_far;   // x: reach in metres, y: 1 when the map holds something
+float shadow_tap(vec2 uv, float z) {
+  vec2 s = uv * 2048.0 - 0.5; vec2 f = fract(s); ivec2 p = ivec2(floor(s));
+  float a = step(z, texelFetch(u_shadow, p, 0).r), b = step(z, texelFetch(u_shadow, p + ivec2(1,0), 0).r);
+  float c = step(z, texelFetch(u_shadow, p + ivec2(0,1), 0).r), d = step(z, texelFetch(u_shadow, p + ivec2(1,1), 0).r);
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float shadow_at(vec3 rel, vec3 n) {
+  float d = length(rel);
+  if (u_shadow_far.y < 0.5 || d > u_shadow_far.x) return 1.0;
+  vec4 q = u_shadow_vp * vec4(rel + n * 0.12, 1.0);
+  vec3 c = q.xyz / q.w * 0.5 + 0.5;
+  if (c.x < 0.002 || c.y < 0.002 || c.x > 0.998 || c.y > 0.998 || c.z > 1.0) return 1.0;
+  float z = c.z - 0.0006;
+  float k = 1.1 / 2048.0;
+  float s = shadow_tap(c.xy + vec2(-k, -k), z) + shadow_tap(c.xy + vec2(k, -k), z) + shadow_tap(c.xy + vec2(-k, k), z) + shadow_tap(c.xy + vec2(k, k), z);
+  return mix(s * 0.25, 1.0, smoothstep(u_shadow_far.x * 0.8, u_shadow_far.x, d));
+}
+"#
+
+pub const SKY_FRAG: str = r#"#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform mat4 u_ray;
+uniform sampler2D u_turf;
+out vec4 o_col;
+//LIGHT
+float puff(vec2 p) {
+  float a = texture(u_turf, p * 0.11).a;
+  float b = texture(u_turf, p * 0.31 + 0.37).a;
+  float c = texture(u_turf, p * 0.83 + 0.11).b;
+  return a * 0.62 + b * 0.28 + c * 0.13;
+}
+void main() {
+  vec4 q = u_ray * vec4(v_uv * 2.0 - 1.0, 1.0, 1.0);
+  vec3 d = normalize(q.xyz / q.w);
+  float up = max(d.y, 0.0);
+  vec3 zenith = vec3(0.075, 0.245, 0.72);
+  vec3 blue = vec3(0.20, 0.47, 0.93);
+  vec3 c = mix(blue, zenith, smoothstep(0.05, 0.75, up));
+  c = mix(haze_colour(d), c, smoothstep(-0.01, 0.30, d.y + 0.02));
+  float s = max(dot(d, u_sun), 0.0);
+  c += u_sun_col * (pow(s, 900.0) * 6.0 + pow(s, 60.0) * 0.10 + pow(s, 6.0) * 0.05);
+  // Fair-weather cumulus: flat grey bases, bright round tops, thinning toward the horizon.
+  if (d.y > 0.012) {
+    vec2 p = d.xz / (d.y + 0.14) * 1.35 + vec2(u_air.z * 0.0011, u_air.z * 0.0005);
+    float h = puff(p);
+    float lift = puff(p - u_sun.xz * 0.16 - vec2(0.0, 0.03));
+    float cover = smoothstep(0.545, 0.66, h) * smoothstep(0.012, 0.09, d.y);
+    float bright = clamp(0.62 + (h - lift) * 3.2, 0.0, 1.0);
+    vec3 cloud = mix(vec3(0.60, 0.68, 0.84), vec3(1.30, 1.26, 1.20), bright);
+    c = mix(c, mix(haze_colour(d), cloud, smoothstep(0.0, 0.22, d.y) * 0.75 + 0.25), cover * 0.94);
+  }
+  o_col = vec4(finish(c), 1.0);
+}
+"#

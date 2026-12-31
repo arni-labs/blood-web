@@ -1,0 +1,139 @@
+/// Repeating ground textures, worked out once when the page opens: pillowy lava, turf, tree crowns.
+namespace world3d
+
+@derive(Copy)
+priv struct Cells { f1: f32, f2: f32, id: f32, dx: f32, dy: f32 }
+
+priv fn chance(x: i32, y: i32, n: i32, seed: u32) -> f32 {
+    let wx = ((x % n + n) % n).to_u32()
+    let wy = ((y % n + n) % n).to_u32()
+    let h = wx.wrapping_mul(374761393u32).wrapping_add(wy.wrapping_mul(668265263u32)).wrapping_add(seed.wrapping_mul(2246822519u32))
+    h = (h ^ (h >> 13u32)).wrapping_mul(1274126177u32)
+    ((h ^ (h >> 16u32)) & 65535u32).to_f32() / 65535.0f32
+}
+
+/// Smooth noise that repeats every `n` cells; `u`, `v` run 0..1 across the texture.
+priv fn soft_noise(u: f32, v: f32, n: i32, seed: u32) -> f32 {
+    let x = u * n.to_f32()
+    let y = v * n.to_f32()
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let ix = fx.to_i32()
+    let iy = fy.to_i32()
+    let a = x - fx
+    let b = y - fy
+    let s = a * a * (3.0f32 - 2.0f32 * a)
+    let t = b * b * (3.0f32 - 2.0f32 * b)
+    std.f32.lerp(std.f32.lerp(chance(ix, iy, n, seed), chance(ix + 1i32, iy, n, seed), s),
+        std.f32.lerp(chance(ix, iy + 1i32, n, seed), chance(ix + 1i32, iy + 1i32, n, seed), s), t)
+}
+
+priv fn layered(u: f32, v: f32, n: i32, seed: u32) -> f32 {
+    soft_noise(u, v, n, seed) * 0.53f32 + soft_noise(u, v, n * 2i32, seed + 1u32) * 0.27f32
+        + soft_noise(u, v, n * 4i32, seed + 2u32) * 0.13f32 + soft_noise(u, v, n * 8i32, seed + 3u32) * 0.07f32
+}
+
+/// Nearest and second nearest of one jittered point per cell, repeating every `n` cells.
+priv fn cells(u: f32, v: f32, n: i32, seed: u32) -> Cells {
+    let x = u * n.to_f32()
+    let y = v * n.to_f32()
+    let ix = std.f32.floor(x).to_i32()
+    let iy = std.f32.floor(y).to_i32()
+    let r = Cells { f1: 9.0f32, f2: 9.0f32, id: 0.0f32, dx: 0.0f32, dy: 0.0f32 }
+    for oy in -1i32..=1i32 {
+        for ox in -1i32..=1i32 {
+            let cx = ix + ox
+            let cy = iy + oy
+            let dx = cx.to_f32() + 0.12f32 + 0.76f32 * chance(cx, cy, n, seed) - x
+            let dy = cy.to_f32() + 0.12f32 + 0.76f32 * chance(cx, cy, n, seed + 7u32) - y
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            if d < r.f1 {
+                r = Cells { f1: d, f2: r.f1, id: chance(cx, cy, n, seed + 13u32), dx: dx, dy: dy }
+            } else if d < r.f2 { r.f2 = d }
+        }
+    }
+    r
+}
+
+/// Packs a height field as RGBA: normal east, normal north, height, extra.
+priv fn relief_texture(n: u64, h: [f32], extra: [f32], steep: f32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(n * n * 4u64, 0u8)
+    for y in 0..n {
+        for x in 0..n {
+            let at = y * n + x
+            let e = h[y * n + (x + 1u64) % n] - h[y * n + (x + n - 1u64) % n]
+            let u = h[(y + 1u64) % n * n + x] - h[(y + n - 1u64) % n * n + x]
+            let nx = -e * steep
+            let ny = -u * steep
+            let k = 1.0f32 / std.f32.sqrt(nx * nx + ny * ny + 1.0f32)
+            out[at * 4u64] = unit_byte(nx * k * 0.5f32 + 0.5f32)
+            out[at * 4u64 + 1u64] = unit_byte(ny * k * 0.5f32 + 0.5f32)
+            out[at * 4u64 + 2u64] = unit_byte(h[at])
+            out[at * 4u64 + 3u64] = unit_byte(extra[at])
+        }
+    }
+    out
+}
+
+pub fn unit_byte(v: f32) -> u8 { (std.f32.clamp(v, 0.0f32, 1.0f32) * 255.0f32 + 0.5f32).to_u8() }
+
+/// Smooth ropy lava: soft lobes with deep seams, some of them wrinkled into arcs.
+pub fn lava_texture(n: u64) -> Vec<u8> {
+    let h: Vec<f32> = Vec.filled(n * n, 0.0f32)
+    let extra: Vec<f32> = Vec.filled(n * n, 0.0f32)
+    for y in 0..n {
+        for x in 0..n {
+            let u = x.to_f32() / n.to_f32()
+            let v = y.to_f32() / n.to_f32()
+            let wu = u + (layered(u, v, 5i32, 21u32) - 0.5f32) * 0.16f32
+            let wv = v + (layered(u, v, 5i32, 31u32) - 0.5f32) * 0.16f32
+            let big = cells(wu, wv, 5i32, 3u32)
+            let small = cells(wu, wv, 13i32, 5u32)
+            let lobe = 1.0f32 - std.f32.exp(-(big.f2 - big.f1) * 5.0f32)
+            let toe = 1.0f32 - std.f32.exp(-(small.f2 - small.f1) * 6.0f32)
+            // Wrinkles run in arcs around a point outside the lobe.
+            let turn = big.id * 6.2831853f32
+            let ax = big.dx + std.f32.cos(turn) * 0.9f32
+            let ay = big.dy + std.f32.sin(turn) * 0.9f32
+            let arc = std.f32.sin(std.f32.sqrt(ax * ax + ay * ay) * 34.0f32 + layered(u, v, 9i32, 41u32) * 4.0f32)
+            let ropes = if big.id > 0.45f32 { 0.075f32 } else { 0.012f32 }
+            h[y * n + x] = lobe * 0.68f32 + toe * 0.2f32 * lobe + arc * ropes * lobe + layered(u, v, 24i32, 51u32) * 0.06f32
+            extra[y * n + x] = big.id * 0.5f32 + layered(u, v, 8i32, 61u32) * 0.5f32
+        }
+    }
+    relief_texture(n, h, extra, n.to_f32() * 0.022f32)
+}
+
+/// Turf: small soft clumps. The fourth channel is a wide, slow noise used for colour and cloud shade.
+pub fn turf_texture(n: u64) -> Vec<u8> {
+    let h: Vec<f32> = Vec.filled(n * n, 0.0f32)
+    let extra: Vec<f32> = Vec.filled(n * n, 0.0f32)
+    for y in 0..n {
+        for x in 0..n {
+            let u = x.to_f32() / n.to_f32()
+            let v = y.to_f32() / n.to_f32()
+            let c = cells(u + (soft_noise(u, v, 12i32, 71u32) - 0.5f32) * 0.05f32, v + (soft_noise(u, v, 12i32, 72u32) - 0.5f32) * 0.05f32, 26i32, 9u32)
+            h[y * n + x] = std.f32.clamp(1.0f32 - c.f1 * 1.05f32, 0.0f32, 1.0f32) * (0.55f32 + 0.45f32 * c.id) * 0.75f32 + layered(u, v, 16i32, 81u32) * 0.25f32
+            extra[y * n + x] = std.f32.clamp((layered(u, v, 4i32, 91u32) - 0.5f32) * 1.9f32 + 0.5f32, 0.0f32, 1.0f32)
+        }
+    }
+    relief_texture(n, h, extra, n.to_f32() * 0.012f32)
+}
+
+/// Tree crowns seen from the air: round domes of different sizes pressed together.
+pub fn crown_texture(n: u64) -> Vec<u8> {
+    let h: Vec<f32> = Vec.filled(n * n, 0.0f32)
+    let extra: Vec<f32> = Vec.filled(n * n, 0.0f32)
+    for y in 0..n {
+        for x in 0..n {
+            let u = x.to_f32() / n.to_f32()
+            let v = y.to_f32() / n.to_f32()
+            let c = cells(u + (soft_noise(u, v, 18i32, 101u32) - 0.5f32) * 0.03f32, v + (soft_noise(u, v, 18i32, 102u32) - 0.5f32) * 0.03f32, 9i32, 17u32)
+            let puff = cells(u, v, 31i32, 19u32)
+            let dome = std.f32.sqrt(std.f32.max(1.0f32 - c.f1 * c.f1 * 1.25f32, 0.0f32)) * (1.0f32 - std.f32.exp(-(c.f2 - c.f1) * 9.0f32))
+            h[y * n + x] = dome * (0.6f32 + 0.4f32 * c.id) * 0.86f32 + std.f32.max(1.0f32 - puff.f1, 0.0f32) * 0.14f32 * dome
+            extra[y * n + x] = c.id
+        }
+    }
+    relief_texture(n, h, extra, n.to_f32() * 0.03f32)
+}

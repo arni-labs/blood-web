@@ -245,8 +245,8 @@ pub fn draw_core_drawer(s: State, mut v: web.View<Msg>) {
     v.el("aside", .{ class: "glass core-drawer" }) { v =>
         v.el("div", .{ class: "card-top" }) { v =>
             v.el("div", .{}) { v =>
-                v.el("h3", .{ class: "card-title" }) { v => v.text("Living Core") }
-                v.el("p", .{ class: "card-where" }) { v => v.text("100% Pure Blood · game3d v0.3.0 · 0% Three.js") }
+                v.el("h3", .{ class: "card-title" }) { v => v.text("About this island") }
+                v.el("p", .{ class: "card-where" }) { v => v.text("Hawaiʻi Island at true size") }
             }
             v.el("button", .{ class: "shut-btn", label: "Close" }) { v =>
                 v.on(web.CLICK) { _ => .Some(.ToggleCore) }
@@ -254,22 +254,12 @@ pub fn draw_core_drawer(s: State, mut v: web.View<Msg>) {
             }
         }
         v.el("div", .{ class: "core-box" }) { v =>
-            v.el("strong", .{}) { v => v.text("Temper Automaton · v${s.island.app_version}") }
-            v.el("span", .{}) { v => v.text("23/23 rules held · 14,886 states verified · seq #${s.island.event_seq}") }
+            v.el("strong", .{}) { v => v.text("Shared island, version ${s.island.app_version}") }
+            v.el("span", .{}) { v => v.text("${s.island.event_seq} moves so far, all kept by Temper") }
         }
         v.el("div", .{ class: "core-box" }) { v =>
-            v.el("strong", .{}) { v => v.text("Atmosphere Preview") }
-            v.el("div", .{ class: "wx-row" }) { v =>
-                let wx: [(i32, str); 5] = [(-1i32, "Live"), (0i32, "Trades"), (1i32, "Golden"), (2i32, "Storm"), (3i32, "Volcanic")]
-                for i in 0u64..5u64 {
-                    let (wi, wl) = wx[i]
-                    let cls = if s.weather_override == wi { "pick-btn on" } else { "pick-btn" }
-                    v.el("button", .{ class: cls }) { v =>
-                        v.on(web.CLICK) { _ => .Some(.SetWeatherOverride(wi)) }
-                        v.text(wl)
-                    }
-                }
-            }
+            v.el("strong", .{}) { v => v.text("The ground is real") }
+            v.el("span", .{}) { v => v.text("Heights: USGS 3D Elevation Program. Sea floor: GMRT. Plants and rock: ESA WorldCover 2021 and USGS imagery. Coast, roads and buildings: © OpenStreetMap contributors.") }
         }
         v.el("div", .{ class: "core-moves" }) { v =>
             v.el("strong", .{}) { v => v.text("Live Temper Moves") }

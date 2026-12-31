@@ -43,6 +43,10 @@ const OP_UNIFORM_MAT4V = 38;
 const OP_CREATE_DEPTH_FBO = 39;
 const OP_POLYGON_OFFSET = 40;
 const OP_CREATE_SCENE_FBO = 41;
+const OP_BIND_ATTRIB_TYPED = 42;
+const OP_TEXTURE_MIPS = 43;
+
+const ATTRIB_TYPES = [0x1406, 0x1401, 0x1400, 0x1403, 0x1402]; // FLOAT, UNSIGNED_BYTE, BYTE, UNSIGNED_SHORT, SHORT
 
 const BLEND_NONE = 0;
 const BLEND_ALPHA = 1;
@@ -416,6 +420,27 @@ export function applyGpu(canvas, bytes, onContextEvent) {
         gl.enableVertexAttribArray(loc);
         gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset);
         gl.vertexAttribDivisor(loc, divisor);
+      }
+    } else if (op === OP_BIND_ATTRIB_TYPED) {
+      const bufId = u(), loc = u(), size = u();
+      const type = ATTRIB_TYPES[bytes[p++]] ?? gl.FLOAT, normalized = bytes[p++] === 1;
+      const stride = u(), offset = u(), divisor = u();
+      const entry = st.buffers.get(bufId);
+      if (entry) {
+        gl.bindVertexArray(null);
+        gl.bindBuffer(gl.ARRAY_BUFFER, entry.buf);
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, size, type, normalized, stride, offset);
+        gl.vertexAttribDivisor(loc, divisor);
+      }
+    } else if (op === OP_TEXTURE_MIPS) {
+      const entry = st.textures.get(u());
+      if (entry) {
+        gl.bindTexture(gl.TEXTURE_2D, entry.tex);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
+        if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
       }
     } else if (op === OP_DRAW_ARRAYS) {
       const mode = MODES[bytes[p++]] ?? gl.TRIANGLES;

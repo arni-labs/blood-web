@@ -1,0 +1,219 @@
+/// Turns the island's facts into one tile: true heights, and masks for lava, sand, trees and tone.
+namespace kona_bake
+
+const AREA: u64 = 66049u64
+const FAR: f32 = 1.0e6f32
+
+/// Elevation and photo of one fine square, 2.5 m between samples, rows from north to south.
+pub struct Square { pub i: u32, pub j: u32, pub heights: Heights, pub photo: Rgb }
+
+pub fn Island.load_square(w: Island, i: u32, j: u32) -> Square needs { std.sys.Fs } fails { LoadError } {
+    let dir: view str = w.dir
+    let path = "$dir/fine/img_${i}_${j}.png"
+    Square {
+        i: i, j: j, heights: load_heights("$dir/fine/dem_${i}_${j}.tif")?,
+        photo: read_png(load_file(path)?) catch { _ => fail .Raster { path: path.clone() } },
+    }
+}
+
+/// Bakes a tile, or nothing where there is only open sea.
+pub fn Island.bake(w: Island, k: world3d.TileKey, square: Option<Square>) -> Option<world3d.Tile> {
+    let gap = w.grid.spacing(k.level)
+    let (x0, y0) = w.grid.corner(k)
+    let win = Window { x: x0.to_f32(), y: y0.to_f32(), gap: gap.to_f32() }
+    let g = win.gap
+    let a: view Atlas = w.atlas
+
+    // The shore: which side is land, and how far away the water's edge is.
+    let reach = std.f32.max(16.0f32 * g, 520.0f32)
+    let shore: Vec<f32> = Vec.filled(AREA, FAR)
+    let ring: Vec<Seg> = Vec.new()
+    let touched = false
+    for s in a.coast {
+        if std.f32.max(s.ay, s.by) >= win.y - 1.0f32 && std.f32.min(s.ay, s.by) <= win.y + win.side() + 1.0f32 { ring.push(s) }
+        let lo = (std.f32.min(s.ax, s.bx), std.f32.min(s.ay, s.by))
+        let hi = (std.f32.max(s.ax, s.bx), std.f32.max(s.ay, s.by))
+        if win.near(lo, hi, 1500.0f32) { touched = true }
+        if win.near(lo, hi, reach) { win.stamp(mut shore, s, reach) }
+    }
+    let land: Vec<bool> = Vec.filled(AREA, false)
+    win.flood(mut land, ring)
+    let any = touched
+    for i in 0..AREA { if land[i] { any = true } else { shore[i] = -shore[i] } }
+    if !any && k.level > 2u32 { return .None }
+
+    let height: Vec<f32> = Vec.filled(AREA, 0.0f32)
+    w.fill_heights(k, square, mut height)
+
+    // Fishponds and lagoons that lie at sea level are part of the water.
+    if k.level >= 4u32 {
+        for s in a.shapes {
+            if s.kind != .Pond || s.hi.0 - s.lo.0 < 25.0f32 || !win.near(s.lo, s.hi, 0.0f32) { continue }
+            let mid = w.wide_height((s.lo.0 + s.hi.0) * 0.5f32, (s.lo.1 + s.hi.1) * 0.5f32)
+            if mid > 4.0f32 { continue }
+            let pond: Vec<f32> = Vec.filled(AREA, FAR)
+            win.shape_field(mut pond, s, 40.0f32)
+            for i in 0..AREA { if pond[i] < 39.0f32 { shore[i] = std.f32.min(shore[i], std.f32.max(pond[i], -14.0f32)) } }
+        }
+    }
+
+    let roads: Vec<f32> = Vec.filled(AREA, FAR)
+    let road_reach = 4.0f32 * g + 1.0f32
+    let least = if g > 25.0f32 { 4.0f32 } else if g > 12.0f32 { 2.8f32 } else { 0.0f32 }
+    if k.level >= 3u32 { stamp_all(win, mut roads, a.roads, road_reach, least) }
+    if k.level >= 7u32 { stamp_all(win, mut roads, a.paths, road_reach, 0.0f32) }
+
+    let beach: Vec<f32> = Vec.filled(AREA, FAR)
+    let lawn: Vec<f32> = Vec.filled(AREA, FAR)
+    let farm: Vec<f32> = Vec.filled(AREA, FAR)
+    let roof: Vec<f32> = Vec.filled(AREA, FAR)
+    let edge = std.f32.max(2.0f32 * g, 6.0f32)
+    if k.level >= 4u32 {
+        for s in a.shapes {
+            if !win.near(s.lo, s.hi, edge) { continue }
+            match s.kind {
+                .Beach => win.shape_field(mut beach, s, edge)
+                .Lawn => win.shape_field(mut lawn, s, edge)
+                .Orchard => win.shape_field(mut farm, s, edge)
+                .Paved => if k.level >= 6u32 { win.shape_field(mut roads, s, road_reach) }
+                .Roof => if k.level >= 6u32 { win.shape_field(mut roof, s, edge) }
+                .Pond => {}
+            }
+        }
+    }
+
+    let t = world3d.Tile.blank()
+    for row in 0..257u64 {
+        for col in 0..257u64 {
+            let i = row * 257u64 + col
+            let x = win.x + col.to_f32() * g
+            let y = win.y + row.to_f32() * g
+            // Close up, the land-cover cells are bent a little so that no square edges show.
+            let bend = if g < 10.0f32 { 9.0f32 } else { 0.0f32 }
+            let bx = x + (noise(x / 14.0f32, y / 14.0f32, 1u32) - 0.5f32) * bend
+            let by = y + (noise(x / 14.0f32, y / 14.0f32, 2u32) - 0.5f32) * bend
+            let (lat, lon) = w.grid.to_degrees(bx.to_f64(), by.to_f64())
+            let sea = shore[i] < 0.0f32
+            height[i] = shaped_height(height[i], shore[i], if shore[i] < -60.0f32 { w.floor_height(lat, lon) } else { -4.0f32 }, beach[i])
+
+            let m = w.mix(lat, lon, gap)
+            let (bright, lush) = w.tone(x, y, std.f32.max(g, 30.0f32))
+            let near_photo = w.close_tone(square, x, y, g)
+            let light = near_photo ?? bright
+            let cloud = std.f32.smoothstep(0.62f32, 0.8f32, bright)
+            // Dark ground that is not green is young lava, whatever the land-cover map calls it.
+            let dark = (1.0f32 - std.f32.smoothstep(0.24f32, 0.36f32, light)) * (1.0f32 - std.f32.smoothstep(0.53f32, 0.58f32, lush))
+            let bare = std.f32.clamp(m.bare + dark * (m.shrub + m.grass) * 0.9f32 + m.shrub * 0.12f32, 0.0f32, 1.0f32)
+            let trees = std.f32.clamp(m.tree + m.shrub * 0.22f32 + m.built * 0.16f32, 0.0f32, 1.0f32)
+            let sand = soft(beach[i], std.f32.max(g, 3.0f32))
+            let mown = soft(lawn[i], std.f32.max(g * 0.7f32, 1.5f32))
+            let crop = soft(farm[i], std.f32.max(g * 0.7f32, 3.0f32))
+            let clear = std.f32.max(soft(roof[i] - 2.5f32, 2.0f32), soft(roads[i] - 2.0f32, 2.0f32))
+            let keep = (1.0f32 - sand) * (1.0f32 - mown)
+            let rock_tone = std.f32.clamp((std.f32.lerp(light, 0.34f32, cloud) - 0.14f32) * 2.6f32, 0.0f32, 1.0f32)
+            let wet = std.f32.clamp((std.f32.lerp(lush, 0.56f32, cloud) - 0.49f32) * 7.0f32 + m.tree * 0.25f32, 0.0f32, 1.0f32)
+            let plant_tone = std.f32.max(wet, std.f32.max(mown * 0.85f32, crop * 0.7f32))
+            let rock = bare * keep * (1.0f32 - crop * 0.8f32) * (1.0f32 - m.built * 0.6f32)
+            let tone = if sand > 0.5f32 { sand_tone(lat, lon) } else { std.f32.lerp(plant_tone, rock_tone, rock) }
+            let at = i * 4u64
+            t.ground[at] = byte(if sea { std.f32.lerp(0.55f32, 0.0f32, sand) } else { rock })
+            t.ground[at + 1u64] = byte(sand)
+            t.ground[at + 2u64] = byte(if sea { 0.0f32 } else { trees * keep * (1.0f32 - crop * 0.85f32) * (1.0f32 - clear) })
+            t.ground[at + 3u64] = byte(tone)
+            t.relief[at + 2u64] = std.f32.clamp(128.0f32 + roads[i] / g * world3d.ROAD_STEPS, 0.0f32, 255.0f32).to_u8()
+            t.relief[at + 3u64] = std.f32.clamp(128.0f32 + shore[i] / g * world3d.SHORE_STEPS, 0.0f32, 255.0f32).to_u8()
+        }
+    }
+    t.set_heights(height)
+    .Some(t)
+}
+
+priv fn stamp_all(win: Window, mut field: [f32], list: [Seg], reach: f32, least: f32) {
+    for s in list {
+        if s.half < least { continue }
+        let lo = (std.f32.min(s.ax, s.bx), std.f32.min(s.ay, s.by))
+        let hi = (std.f32.max(s.ax, s.bx), std.f32.max(s.ay, s.by))
+        if win.near(lo, hi, reach + s.half) { win.stamp(mut field, s, reach) }
+    }
+}
+
+priv fn byte(v: f32) -> u8 { (std.f32.clamp(v, 0.0f32, 1.0f32) * 255.0f32 + 0.5f32).to_u8() }
+
+/// 1 inside, 0 outside, over a soft edge.
+priv fn soft(d: f32, width: f32) -> f32 { std.f32.clamp(0.5f32 - d / width, 0.0f32, 1.0f32) }
+
+/// Coral sand is pale; the beaches of Kaʻū and Puna are black lava sand.
+priv fn sand_tone(lat: f64, lon: f64) -> f32 { if lat < 19.38 && lon > -155.7 { 0.06f32 } else { 0.92f32 } }
+
+/// The survey has no water line, so the last metres are shaped: lava steps off, beaches slide in.
+priv fn shaped_height(h: f32, shore: f32, floor: f32, beach: f32) -> f32 {
+    let sandy = std.f32.clamp(1.0f32 - beach / 6.0f32, 0.0f32, 1.0f32)
+    if shore >= 0.0f32 {
+        let top = std.f32.max(h, std.f32.lerp(1.1f32, 0.9f32, sandy))
+        let ramp = std.f32.lerp(3.5f32, 16.0f32, sandy)
+        std.f32.lerp(0.02f32, top, std.f32.smoothstep(0.0f32, ramp, shore))
+    } else {
+        let away = -shore
+        let slope = std.f32.lerp(0.5f32, 0.14f32, sandy) * std.f32.min(away, 5.0f32) + 0.055f32 * std.f32.max(away - 5.0f32, 0.0f32)
+        let near = -slope
+        let deep = std.f32.min(floor, -4.0f32)
+        std.f32.max(std.f32.lerp(near, deep, std.f32.smoothstep(80.0f32, 480.0f32, away)), -900.0f32)
+    }
+}
+
+pub fn Island.wide_height(w: Island, x: f32, y: f32) -> f32 {
+    let h: view Heights = w.heights[WIDE_LEVEL.to_u64()]
+    let c = std.f32.clamp(x / 20.0f32 + 0.5f32, 0.0f32, 8192.0f32).to_u64()
+    let r = std.f32.clamp(y / 20.0f32 + 0.5f32, 0.0f32, 8192.0f32).to_u64()
+    h.px[r * h.w + c]
+}
+
+priv fn Island.fill_heights(w: Island, k: world3d.TileKey, square: Option<Square>, mut out: [f32]) {
+    if k.level <= WIDE_LEVEL {
+        let h: view Heights = w.heights[k.level.to_u64()]
+        let c0 = k.i.to_u64() * 256u64
+        let r0 = k.j.to_u64() * 256u64
+        for r in 0..257u64 { for c in 0..257u64 { out[r * 257u64 + c] = h.px[(r0 + r) * h.w + c0 + c] } }
+        return
+    }
+    let .Some(s) = square else { return }
+    let fold = 1u64 << (FINE_LEVEL - k.level).to_u64()
+    let tiles = 1u32 << (k.level - SQUARE_LEVEL)
+    let c0 = (k.i % tiles).to_u64() * 256u64 * fold
+    let r0 = (k.j % tiles).to_u64() * 256u64 * fold
+    let half = (fold / 2u64).to_i64()
+    for r in 0..257u64 {
+        for c in 0..257u64 {
+            let sum = 0.0f32
+            let n = 0.0f32
+            for dy in -half..=half {
+                for dx in -half..=half {
+                    let col = (c0 + c * fold).to_i64() + dx
+                    let row = 1024i64 - ((r0 + r * fold).to_i64() + dy)
+                    if col < 0i64 || row < 0i64 || col > 1024i64 || row > 1024i64 { continue }
+                    sum += s.heights.px[row.to_u64() * 1025u64 + col.to_u64()]
+                    n += 1.0f32
+                }
+            }
+            out[r * 257u64 + c] = sum / n
+        }
+    }
+}
+
+/// Brightness of the close photo over about 7 m, where there is one.
+priv fn Island.close_tone(w: Island, square: Option<Square>, x: f32, y: f32, gap: f32) -> Option<f32> {
+    let .Some(s) = square else { return .None }
+    let side = w.grid.side(SQUARE_LEVEL).to_f32()
+    let u = (x - s.i.to_f32() * side) / 2.5f32
+    let v = 1024.0f32 - (y - s.j.to_f32() * side) / 2.5f32
+    let sum = 0.0f32
+    for dy in 0..3u64 {
+        for dx in 0..3u64 {
+            let c = std.f32.clamp(u + (dx.to_f32() - 1.0f32) * std.f32.max(gap / 2.5f32, 1.4f32), 0.0f32, 1023.0f32).to_u64()
+            let r = std.f32.clamp(v + (dy.to_f32() - 1.0f32) * std.f32.max(gap / 2.5f32, 1.4f32), 0.0f32, 1023.0f32).to_u64()
+            let at = (r * 1024u64 + c) * 3u64
+            sum += s.photo.px[at].to_f32() + s.photo.px[at + 1u64].to_f32() + s.photo.px[at + 2u64].to_f32()
+        }
+    }
+    .Some(sum / 6885.0f32)
+}
