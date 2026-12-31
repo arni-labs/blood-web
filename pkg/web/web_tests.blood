@@ -208,6 +208,14 @@ test "ssr html escapes text, drops unsafe urls, emits zero comment markers" {
     assert !html.contains("<!--")
 }
 
+test "a picture held in its own address is safe, a page or a drawing held there is not" {
+    assert is_safe_url("data:image/webp;base64,UklGRg==")
+    assert is_safe_url("DATA:image/PNG;base64,iVBORw0KGgo=")
+    for bad in ["data:text/html,<script>alert(1)</script>", "data:image/svg+xml;base64,PHN2Zz4=", "da\nta:text/html;,image/png;", "data:image/png,x"] {
+        assert !is_safe_url(bad)
+    }
+}
+
 test "raw html in an island has the element around it that it is adopted as" {
     let empty: [u8; 0] = []
     let html = render_html { v => v.div { v => v.html(Html.trusted("<b>out</b>")); v.island(raw_part(), IslandOptions {}) } }
