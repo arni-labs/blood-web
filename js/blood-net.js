@@ -12,6 +12,21 @@ function portOf(url) {
   return { port, path: m[2] };
 }
 
+// The page's own address, or the host's where the page is a frame inside it: `globalThis.__bwRouter`, of the same shape.
+const own = {
+  path: () => location.pathname,
+  go(url, replace) { if (replace) history.replaceState(null, "", url); else history.pushState(null, "", url); },
+  on(moved) {
+    const heard = () => moved(location.pathname);
+    window.addEventListener("popstate", heard);
+    return () => window.removeEventListener("popstate", heard);
+  },
+};
+const router = () => globalThis.__bwRouter ?? own;
+// A frame's document has no address to read another one against.
+const HERE = "https://here.invalid";
+const read = (url) => new URL(url, HERE);
+
 // `bw:uuid` in a URL or header value becomes one fresh UUID per request (WASM has no randomness of its own).
 const UUID_RE = /bw:uuid/g;
 
@@ -19,7 +34,8 @@ export function createNet(host, emitTrace) {
   const fetches = new Map(); // `${kind}:${key}` -> Set<AbortController>
   const streams = new Map(); // key -> EventSource
   const timers = new Map();  // key -> timeoutId
-  let routeOn = false;
+  let routeOff = null;
+  let clicks = null;
   let shortcuts = [];
   let shortcutGen = 0;
   let keyDownOn = false;
@@ -76,38 +92,35 @@ export function createNet(host, emitTrace) {
     }
   }
 
-  function onPopState() {
-    if (!routeOn) return;
-    host.sendRoute(location.pathname);
-  }
-
   function onDocClick(e) {
-    if (!routeOn || e.defaultPrevented || e.button !== 0) return;
+    if (e.defaultPrevented || e.button !== 0) return;
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     const a = e.target?.closest?.("a[href]");
     if (!a || !host.root.contains(a)) return;
     if (a.hasAttribute("data-native") || a.hasAttribute("download") || a.target) return;
     const href = a.getAttribute("href") || "";
     if (!href.startsWith("/") || href.startsWith("//")) return;
-    const url = new URL(href, location.origin);
-    if (url.origin !== location.origin) return;
+    const url = read(href);
+    if (url.origin !== HERE) return;
     if (url.searchParams.get("nojs") === "1") return;
     e.preventDefault();
-    if (url.pathname !== location.pathname) {
-      history.pushState(null, "", url.pathname + url.search);
+    if (url.pathname !== read(router().path()).pathname) {
+      router().go(url.pathname + url.search, false);
       host.sendRoute(url.pathname);
     }
   }
 
   function setRouteSub(on) {
-    if (on === routeOn) return;
-    routeOn = on;
+    if (on === !!routeOff) return;
     if (on) {
-      window.addEventListener("popstate", onPopState);
-      document.addEventListener("click", onDocClick);
+      routeOff = router().on((path) => host.sendRoute(read(path).pathname));
+      // Before whatever else on the page takes a press on a link, as UniKon's kit does.
+      clicks = host.root.parentNode ?? document;
+      clicks.addEventListener("click", onDocClick);
     } else {
-      window.removeEventListener("popstate", onPopState);
-      document.removeEventListener("click", onDocClick);
+      routeOff();
+      routeOff = null;
+      clicks.removeEventListener("click", onDocClick);
     }
   }
 
@@ -150,6 +163,7 @@ export function createNet(host, emitTrace) {
         init.body = file;
         if (file.type) headers["Content-Type"] = file.type;
       }
+      if (url.startsWith("/_m/") && globalThis.__bwAddress) url = globalThis.__bwAddress(url);
       const to = portOf(url);
       const resp = await (to ? to.port.fetch(to.path, init) : fetch(url, init));
       const buf = new Uint8Array(await resp.arrayBuffer());
@@ -236,9 +250,8 @@ export function createNet(host, emitTrace) {
   }
 
   function navigate(url, replace) {
-    if (replace) history.replaceState(null, "", url);
-    else history.pushState(null, "", url);
-    host.sendRoute(new URL(url, location.origin).pathname);
+    router().go(url, replace);
+    host.sendRoute(read(url).pathname);
   }
 
   function stopAll() {

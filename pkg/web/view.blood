@@ -240,6 +240,28 @@ pub fn View.field<M>(
     v.core.close_el(had_key)
 }
 
+/// A `select` with `options` as value and words. `value` is the one picked.
+pub fn View.select<M>(mut v: View<M>, key: str, label: str, value: str, options: [(str, str)], o: FieldOptions = FieldOptions {}, send: (move str) -> M) {
+    if v.route_done() { return }
+    let had_key = v.core.open_el("select", Attrs { key, class: o.class, label, disabled: o.disabled })
+    if v.core.register_handler(EV_CHANGE, 0u8) {
+        let ev = decode_raw<InputEv>(v.core.payload) ?? InputEv {}
+        v.routed.push(send(move ev.value))
+    }
+    if !v.core.is_route() {
+        v.core.set_attr_known("name", if o.name.is_empty() { key.clone() } else { o.name.to_owned() })
+        for i in 0..options.len() {
+            let _ = v.core.open_el("option", Attrs {})
+            v.core.set_attr("value", options[i].0)
+            // The options come after the element, so each says for itself if it is the one.
+            v.core.set_bool_prop("selected", options[i].0 == value)
+            v.core.push_text(options[i].1)
+            v.core.close_el(false)
+        }
+    }
+    v.core.close_el(had_key)
+}
+
 pub fn View.checkbox<M>(mut v: View<M>, key: str, label: str, on: bool, send: bool -> M) {
     if v.route_done() { return }
     let had_key = v.core.open_el("input", Attrs { key, label })

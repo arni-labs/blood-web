@@ -13,7 +13,7 @@ const ABI = {
 
 const EV_NAMES = {
   1: "click", 2: "pointerdown", 3: "pointermove", 4: "pointerup", 5: "pointercancel",
-  10: "keydown", 11: "keyup", 12: "input", 13: "change",
+  6: "load", 7: "error", 10: "keydown", 11: "keyup", 12: "input", 13: "change",
   14: "focusin", 15: "focusout", 36: "submit", 37: "dblclick",
 };
 
@@ -22,6 +22,9 @@ const TRAP_NAMES = [
   "requires_violation", "ensures_violation", "arena_out_of_memory", "step_budget_exceeded",
   "assertion_failed", "utf8_boundary", "heap_budget_exceeded",
 ];
+
+// An address that the page's host keeps under another one (`globalThis.__bwAddress(text) -> text`).
+const placed = (s) => (globalThis.__bwAddress && s.includes("/_m/") ? globalThis.__bwAddress(s) : s);
 
 let motionMod = null;
 let motionModP = null;
@@ -310,6 +313,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
     if ((evCode >= 1 && evCode <= 5) || evCode === 37) {
       return new Writer(16).u8(e.button || 0).f32(e.clientX || 0).f32(e.clientY || 0).done();
     }
+    if (evCode === 6 || evCode === 7) return new Writer(8).u32(el.naturalWidth || 0).u32(el.naturalHeight || 0).done();
     if (evCode === 10 || evCode === 11) return encodeKeyPayload(e);
     if (evCode === 12 || evCode === 13) {
       const composing = !!(e.isComposing || el._bwComposing);
@@ -360,7 +364,12 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
     if (attached.has(evCode)) return;
     const name = EV_NAMES[evCode];
     if (!name) return;
-    const fn = (e) => {
+    // An image's own events don't rise, so they are caught on the way down.
+    const own = evCode === 6 || evCode === 7;
+    const fn = own ? (e) => {
+      const h = e.target.__bh;
+      if (h !== undefined && nodes[h] === e.target) fireOn(e.target, evCode, name, e);
+    } : (e) => {
       let cur = e.target;
       const stopAt = root.parentNode;
       while (cur && cur !== stopAt) {
@@ -372,8 +381,8 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
         cur = cur.parentNode;
       }
     };
-    root.addEventListener(name, fn);
-    attached.set(evCode, [name, fn]);
+    root.addEventListener(name, fn, own);
+    attached.set(evCode, [name, fn, own]);
     if (evCode === 12 && !compAttached) {
       compAttached = true;
       onCompStart = (e) => { if (e.target) e.target._bwComposing = true; };
@@ -390,7 +399,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
   }
 
   function detachDelegated() {
-    for (const [name, fn] of attached.values()) root.removeEventListener(name, fn);
+    for (const [name, fn, own] of attached.values()) root.removeEventListener(name, fn, own);
     attached.clear();
     if (compAttached) {
       root.removeEventListener("compositionstart", onCompStart);
@@ -487,6 +496,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
     }
   }
 
+  let lent = null; // what `autofocus` took the focus for, and from
   function applyPatch(bytes, reason, quiet = false) {
     const byteLen = bytes.byteLength;
     if (byteLen < 24) return { ok: true, adopted: 0, created: 0, ops: 0 };
@@ -546,7 +556,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
           break;
         }
         case 3: { // CREATE_HTML
-          const h = r.u32(), html = r.str();
+          const h = r.u32(), html = placed(r.str());
           const span = document.createElement("span");
           span.innerHTML = html;
           trackNode(h, span);
@@ -567,6 +577,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
           const h = r.u32();
           const el = nodes[h];
           if (el) {
+            if (lent && el.contains?.(lent.el)) { const { was } = lent; lent = null; pushCmd(() => { if (was?.isConnected && was !== document.body) was.focus?.({ preventScroll: true }); }); }
             el.parentNode?.removeChild(el);
             dropSubtree(el);
           }
@@ -580,8 +591,11 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
         case 8: { // SET_ATTR
           const el = nodes[r.u32()], name = r.str(), val = r.str();
           if (el) {
-            if (name === "class" && typeof el.className === "string") el.className = val;
-            else el.setAttribute(name, val);
+            // A browser minds `autofocus` once, as a page loads. What comes later, such as a dialog, is given the focus
+            // here, and what had it gets it back when that goes.
+            if (name === "autofocus") pushCmd(() => { lent = { el, was: document.activeElement }; el.focus?.({ preventScroll: true }); });
+            else if (name === "class" && typeof el.className === "string") el.className = val;
+            else el.setAttribute(name, placed(val));
           }
           break;
         }
@@ -753,7 +767,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
           break;
         }
         case 33: { // DEF_TEMPLATE
-          const id = r.u32(), html = r.str();
+          const id = r.u32(), html = placed(r.str());
           const t = document.createElement("template");
           // A part of a drawing is parsed as one only inside `<svg>`.
           const part = html.slice(0, 4) !== "<svg" && SVG_RE.test(/^<([\w]+)/.exec(html)?.[1] ?? "");
@@ -939,6 +953,10 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
     bootRes = applyPatch(mountPatch, "mount");
   }
   root.setAttribute("data-bw-hydrated", "1");
+  // An image that the server drew may have come, or not, before anyone listened.
+  if (hasSsr && (attached.has(6) || attached.has(7))) {
+    for (const el of root.querySelectorAll("img")) if (el.complete && el.getAttribute("src")) fireOn(el, el.naturalWidth ? 6 : 7, "image", {});
+  }
   emitTrace("hydrated", () => ({
     part: partName, adopted: bootRes.adopted, created: bootRes.created, wasmBytes: rt.wasmBytes,
   }));

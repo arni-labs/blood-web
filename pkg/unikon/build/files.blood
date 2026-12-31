@@ -51,7 +51,7 @@ priv const PAGE_PACKAGE: str = r#"Package {
 /// The program that writes the page. It opens the interface as a browser would first: one that stops, or shows nothing, is
 /// not published. `title`, `summary` and `css` are Blood literals, put in once and never searched, because this package may
 /// write files and the author's words must not become its code.
-priv fn page_module(name: str, title: str, summary: str, css: str, links: str) -> str {
+priv fn page_module(name: str, title: str, summary: str, css: str, links: str, media: str) -> str {
     let top = r#"namespace NAME_page
 
 pub fn main() -> u8 {
@@ -65,20 +65,26 @@ pub fn main() -> u8 {
         }
         unikon_page.write(.{ title: "#.replace("NAME", name)
     let end = r#"], browser: true, gpu: true, audio: true, links: ["#
+    let files = r#"], media: ["#
     let draw = r#"] }) { host, at, v =>
             v.island(NAME.app().with(NAME.Props { host: host.clone() }), at)
         }
     }
 }
 "#.replace("NAME", name)
-    std.text.join([top, title.clone(), ", description: ", summary.clone(), ", css: [", css.clone(), end, links.clone(), draw], "")
+    std.text.join([top, title.clone(), ", description: ", summary.clone(), ", css: [", css.clone(), end, links.clone(), files, media.clone(), draw], "")
 }
 
 /// `LINKS.menu` in an author's source is the address that `ui/links.json` gives as `menu`.
-priv fn links_module(name: str, links: [(str, str)]) -> str {
-    let fields = ["    pub $k: str" for (k, _) in links]
-    let values = ["$k: ${literal(at)}" for (k, at) in links]
-    std.text.join(["namespace $name", "", "pub struct Links {", std.text.join(fields, "\n"), "}", "", "pub const LINKS: Links = Links { ${std.text.join(values, ", ")} }", ""], "\n")
+priv fn links_module(name: str, links: [(str, str)]) -> str { names_module(name, "Links", "LINKS", links) }
+
+/// `MEDIA.sea_jpg` in an author's source is the address of `ui/sea.jpg`, for `<img src>` or `c.fetch`.
+priv fn media_module(name: str, media: [(str, str)]) -> str { names_module(name, "Media", "MEDIA", media) }
+
+priv fn names_module(name: str, kind: str, all: str, given: [(str, str)]) -> str {
+    let fields = ["    pub $k: str" for (k, _) in given]
+    let values = ["$k: ${literal(at)}" for (k, at) in given]
+    std.text.join(["namespace $name", "", "pub struct $kind {", std.text.join(fields, "\n"), "}", "", "pub const $all: $kind = $kind { ${std.text.join(values, ", ")} }", ""], "\n")
 }
 
 /// What `prepare` builds, so that the first author does not wait for the framework.

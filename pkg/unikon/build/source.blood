@@ -48,6 +48,8 @@ pub struct Source {
     pub tests: Vec<str>
     /// The other sites the interface links to, by name, from `ui/links.json`. Its source has them as `LINKS.<name>`.
     pub links: Vec<(str, str)>
+    /// The address of each file sent in `media`, by name. Its source has them as `MEDIA.<name>`.
+    pub media: Vec<(str, str)>
 }
 
 /// `r` as files to build, or one line for each thing that is wrong.
@@ -59,6 +61,7 @@ pub fn Source.of(r: Request) -> Result<Source, Vec<str>> {
     // A stylesheet names a kept file by its path here, and the page by its address at the host.
     let kept: Vec<(str, str)> = []
     let links: Vec<(str, str)> = []
+    let media: Vec<(str, str)> = []
     let size: u64 = 0
     for path in r.media.keys_view() {
         let Some(value) = r.media.get_view(path) else { continue }
@@ -70,16 +73,19 @@ pub fn Source.of(r: Request) -> Result<Source, Vec<str>> {
             wrong.push("$path: send this file's text in files, not in media.")
             continue
         }
+        let key = word_of(name)
+        for (k, _) in media { if k == key { wrong.push("$path: another file has the same name in Blood, MEDIA.$key. Rename one of them.") } }
         match value {
             .Str { value: text } => {
                 size += text.len()
+                media.push((key, "data:${web_build.mime_of(name)};base64,$text"))
                 match try std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) {
                     .Ok(bytes) => files.push(File { path: name, bytes: move bytes }),
                     .Err(_) => wrong.push("$path: send a media file as base64."),
                 }
             },
             _ => match address(value, name) {
-                .Some(at) => kept.push((name, at)),
+                .Some(at) => { media.push((key, at.clone())); kept.push((name, at)) },
                 .None => wrong.push("$path: send a media file as base64, or as the hash and mime the host gave for it."),
             },
         }
@@ -111,6 +117,7 @@ pub fn Source.of(r: Request) -> Result<Source, Vec<str>> {
             continue
         }
         if path == "ui/links.blood" { wrong.push("$path: the builder writes this file, from $LINKS."); continue }
+        if path == "ui/media.blood" { wrong.push("$path: the builder writes this file, from what is sent in media."); continue }
         if name.ends_with("_tests.blood") { tests.push(name.clone()) }
         files.push(File { path: move name, bytes: std.bytes.of_str(text) })
     }
@@ -130,7 +137,7 @@ pub fn Source.of(r: Request) -> Result<Source, Vec<str>> {
             },
         },
     }
-    if wrong.is_empty() { .Ok(Source { name, files: move files, css: move css, tests: move tests, links: move links }) } else { .Err(move wrong) }
+    if wrong.is_empty() { .Ok(Source { name, files: move files, css: move css, tests: move tests, links: move links, media: move media }) } else { .Err(move wrong) }
 }
 
 priv fn where_files_go() -> str { "a file is ui/<path>, with letters, digits, - and _ in its names." }
@@ -167,6 +174,17 @@ priv fn is_word(w: str) -> bool {
         if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') { return false }
     }
     true
+}
+
+/// A file's name as a name in Blood: `img/Sea 1.jpg` is `img_sea_1_jpg`, and `7.png` is `f_7_png`.
+fn word_of(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len() + 2)
+    if name.byte(0) >= '0' && name.byte(0) <= '9' { out.push_str("f_") }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { c } else { '_' })
+    }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// The host's address of a kept file: `/_m/<sha256>.<ending>`.

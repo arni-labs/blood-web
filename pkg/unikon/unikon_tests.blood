@@ -191,3 +191,35 @@ test "the key form is plain HTML that nothing listens to, and can only be writte
     assert html.contains("type=\"password\" name=\"value\" autocomplete=\"off\"")
     assert !html.contains("data-bw-")
 }
+
+test "a query says words, a time, fields and any of several values, each as its host reads it" {
+    let q = Query { thing: "Slot", tests: [Test { field: "city", op: .Eq, value: .OneOf(["Rome", "Bari"]) }], find: "sea view", within: "2d", only: ["label"], by: CREATED, limit: 5 }
+    assert q.for_kit() == "{\"limit\":5,\"find\":\"sea view\",\"within\":\"2d\",\"fields\":[\"label\"],\"order\":\"created\",\"where\":{\"city\":[\"Rome\",\"Bari\"]}}"
+    assert query_url(q, .Node { app: "a" }, "").contains(web.percent_encode("(city eq 'Rome' or city eq 'Bari')"))
+    let one = Query { thing: "Slot", id: "s 1" }
+    assert query_url(one, .Kit, "").ends_with("&id=s%201") && query_key(one) != query_key(Query { thing: "Slot" })
+    let page = read_page("{\"rows\":[{\"id\":\"s 1\",\"status\":\"Open\",\"row\":{}},{\"id\":\"s2\",\"status\":\"Open\",\"row\":{}}],\"next\":null}", one)?
+    assert page.rows.len() == 1
+}
+
+test "a row says who made it and how it moved last" {
+    let page = read_page("{\"rows\":[{\"id\":\"a\",\"place\":\"open\",\"fields\":{\"starts\":1},\"title\":\"Call\",\"created\":5,\"by\":{\"id\":\"p\",\"name\":\"Ana\"},\"moved_by\":{\"id\":\"p\",\"name\":\"Ana’s agent\"},\"via\":\"agent:x\",\"fresh\":true}]}", Query { thing: "Slot" })?
+    assert page.rows[0].more == More { title: "Call", created: 5, made_by: Who { id: "p", name: "Ana" }, moved_by: Who { id: "p", name: "Ana’s agent" }, via: "agent:x", fresh: true }
+}
+
+test "a history, a run and the app are read as the kit says them, and anything else is none" {
+    let h = read_history("{\"ok\":true,\"moves\":[{\"at\":3,\"move\":\"book\",\"from\":\"open\",\"to\":\"booked\",\"via\":\"page\",\"by\":[{\"id\":\"p\",\"name\":\"you\"}]}],\"whole\":true,\"gap\":\"\"}")?
+    assert h.moves == [Moved { at: 3, name: "book", from: "open", to: "booked", via: "page", by: [Who { id: "p", name: "you" }] }]
+    let r = read_run("{\"id\":\"r\",\"move\":\"draft\",\"state\":\"running\",\"line\":\"Reading\",\"started\":9,\"ended\":0,\"numbers\":{\"pages\":2}}")?
+    assert r == Run { state: .Running, name: "draft", line: "Reading", started: 9, ended: 0, numbers: "{\"pages\":2}" }
+    let none: Option<Run> = try read_run("null")
+    assert none is .None
+    assert read_app("{\"name\":\"Trips\",\"summary\":\"\",\"people\":[{\"id\":\"p\",\"name\":\"Ana\",\"role\":\"owner\",\"here\":true}]}")?.people[0].is("owner")
+}
+
+test "how long ago, in words" {
+    let day: i64 = 86_400_000
+    let now = 100 * day
+    assert ago(now, now - 5_000) == "just now" && ago(now, now - 60_000) == "1 minute ago" && ago(now, now - 7_200_000) == "2 hours ago"
+    assert ago(now, now - day) == "1 day ago" && ago(now, now - 45 * day) == "1 month ago"
+}

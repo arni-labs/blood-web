@@ -9,7 +9,13 @@ priv fn Op.word(o: Op) -> str {
 }
 
 @derive(Eq, Show, web.Wire)
-pub enum Value { Text(str), Num(i64), Flag(bool) }
+pub enum Value {
+    Text(str)
+    Num(i64)
+    Flag(bool)
+    /// Any one of these will do. Its test is `Eq`.
+    OneOf(Vec<str>)
+}
 
 /// A field that has to compare so with a value.
 @derive(Eq, Show, web.Wire)
@@ -23,23 +29,34 @@ pub struct Query {
     /// The statuses that will do, in small letters: `["open", "in_progress"]`. None: every one.
     pub places: Vec<str> = []
     pub tests: Vec<Test> = []
-    /// The field that the list is sorted by. `""`: the record that moved last comes first.
+    /// The one record with this id, whatever its status.
+    pub id: str = ""
+    /// Only those with all of these words. Only UniKon looks for them.
+    pub find: str = ""
+    /// Only those that moved in this time: `"2d"`, `"6h"`, `"30m"`. Only UniKon knows it.
+    pub within: str = ""
+    /// Reads only these fields of each record, for a long list of large ones. None: all.
+    pub only: Vec<str> = []
+    /// The field that the list is sorted by. `""`: the record that moved last comes first. `CREATED`: the oldest first.
     pub by: str = ""
     pub desc: bool = false
     /// At most this many, 1 to 1,000.
     pub limit: u64 = 200
 }
 
+/// `Query.by` for the order in which the records were made. Only UniKon knows it.
+pub const CREATED: str = "@created"
+
 /// The name of this query's request. Two lists that ask the same share it.
 priv fn query_key(q: Query) -> str {
-    let h = web.wire_hash(web.FNV_OFFSET, q.for_kit())
+    let h = web.wire_hash(web.wire_hash(web.FNV_OFFSET, q.for_kit()), q.id)
     "unikon:${snake(q.thing)}:$h"
 }
 
 /// The address that answers this query. `after` is where the page before ended.
 priv fn query_url(q: Query, h: Host, after: str) -> str {
     match h {
-        .Kit => "$PORT/list/${snake(q.thing)}?q=${web.percent_encode(q.for_kit())}",
+        .Kit => "$PORT/list/${snake(q.thing)}?q=${web.percent_encode(q.for_kit())}${if q.id == "" { "" } else { "&id=${web.percent_encode(q.id)}" }}",
         // A machine filters by nothing yet, so `Feed.take` does.
         .Metal { .. } => "${base(h)}/${web.percent_encode(q.thing)}?top=200&after=${web.percent_encode(after)}",
         .Node { .. } => {
@@ -53,17 +70,22 @@ priv fn query_url(q: Query, h: Host, after: str) -> str {
 }
 
 /// As the kit's `RecordsQuery`.
-priv fn Query.for_kit(q: Query) -> str {
+fn Query.for_kit(q: Query) -> str {
     let o = std.bytes.Bytes.new()
     o.push_str("{\"limit\":${q.limit}")
     if !q.places.is_empty() { o.push_str(",\"places\":${std.json.encode(q.places)}") }
-    if q.by != "" { o.push_str(",\"order\":{\"by\":${std.json.encode(q.by)},\"desc\":${q.desc}}") }
+    if q.find != "" { o.push_str(",\"find\":${std.json.encode(q.find)}") }
+    if q.within != "" { o.push_str(",\"within\":${std.json.encode(q.within)}") }
+    if !q.only.is_empty() { o.push_str(",\"fields\":${std.json.encode(q.only)}") }
+    if q.by == CREATED { o.push_str(",\"order\":\"created\"") } else if q.by != "" { o.push_str(",\"order\":{\"by\":${std.json.encode(q.by)},\"desc\":${q.desc}}") }
     if !q.tests.is_empty() {
         // The kit takes the comparisons of one field together.
         let fields: Vec<str> = []
         for t in q.tests { if !fields.contains(t.field) { fields.push(t.field.clone()) } }
         let where: Vec<str> = []
         for f in fields {
+            let any = q.tests.find_index({ t => t.field == f && t.value is .OneOf(_) })
+            if any is .Some(i) { where.push("${std.json.encode(f)}:${literal(q.tests[i].value, false)}"); continue }
             let ops = ["\"${t.op.word()}\":${literal(t.value, false)}" for t in q.tests if t.field == f]
             where.push("${std.json.encode(f)}:{${std.text.join(ops, ",")}}")
         }
@@ -75,7 +97,14 @@ priv fn Query.for_kit(q: Query) -> str {
 
 /// As a node's `$filter`.
 priv fn Query.for_node(q: Query) -> str {
-    let all = ["${t.field} ${t.op.word()} ${literal(t.value, true)}" for t in q.tests]
+    let all: Vec<str> = []
+    for t in q.tests {
+        if t.value is .OneOf(some) {
+            let any = ["${t.field} eq ${literal(.Text(x.clone()), true)}" for x in some]
+            all.push("(${std.text.join(any, " or ")})")
+        } else { all.push("${t.field} ${t.op.word()} ${literal(t.value, true)}") }
+    }
+    if q.id != "" { all.push("id eq ${literal(.Text(q.id.clone()), true)}") }
     if !q.places.is_empty() {
         let any = ["status eq ${literal(.Text(pascal(p)), true)}" for p in q.places]
         all.push("(${std.text.join(any, " or ")})")
@@ -88,5 +117,6 @@ priv fn literal(v: Value, node: bool) -> str {
         .Text(s) => if node { "'${s.replace("'", "''")}'" } else { std.json.encode(s) },
         .Num(n) => "$n",
         .Flag(b) => "$b",
+        .OneOf(some) => std.json.encode(some),
     }
 }

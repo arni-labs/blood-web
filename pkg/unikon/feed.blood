@@ -114,13 +114,17 @@ priv fn Read.page(mut r: Read, q: Query, h: Host, move got: Result<web.Reply, we
 
 /// Reads again if what was heard may have changed this list.
 pub fn Feed.hear<T, M>(mut f: Feed<T>, h: Host, mut c: web.Cmds<M>, heard: Heard) {
-    let ours = match heard {
-        .Moved(things) => things.is_empty() || things.contains(snake(f.query.thing)),
+    if touches(heard, f.query.thing) { f.read(h, mut c) }
+}
+
+/// Whether what was heard may have changed records of the type `thing`.
+pub fn touches(heard: Heard, thing: str) -> bool {
+    match heard {
+        .Moved(things) => things.is_empty() || things.contains(snake(thing)),
         // What moved while nobody listened is not told of afterwards.
         .Listening => true,
         .Lost => false,
     }
-    if ours { f.read(h, mut c) }
 }
 
 pub fn Feed.find<T: std.Clone>(f: Feed<T>, id: str) -> Option<Row<T>> {
@@ -184,6 +188,8 @@ pub struct Answer {
     pub would_pass: str = ""
     /// Inside UniKon, what `Host.upload` gave: put it into a record's field with a move.
     pub file: str = ""
+    /// Of a file that `Host.upload_all` put, what it was called on the person's machine.
+    pub name: str = ""
 }
 
 /// Mention this in `draw` for each key that a move, an upload or a question was sent with.
@@ -208,6 +214,7 @@ priv fn read_answer(ok: bool, body: str) -> Answer {
             why: root.opt_str("reason")? ?? "",
             would_pass: root.opt_str("would_pass")? ?? "",
             file: root.opt_str("file")? ?? "",
+            name: root.opt_str("name")? ?? "",
         }
     }
     let a = match move read { .Ok(x) => x, .Err(_) => Answer { ok } }
@@ -221,6 +228,34 @@ priv fn why_of(e: web.FetchErr) -> str {
         .Timeout => "It took too long to answer.",
         .Offline => "There is no connection.",
         _ => "That didn't go through.",
+    }
+}
+
+/// Mention this in `draw` for each key that `Host.upload_all` was sent with. One answer per file, in their order.
+pub fn on_uploads<M>(mut v: web.View<M>, key: str, send: (move Vec<Answer>) -> M) {
+    v.on_fetch(key) { move r => send(match move r {
+        .Ok(reply) => uploads_of(reply.text()),
+        .Err(e) => [Answer { ok: false, why: why_of(e) }],
+    }) }
+}
+
+priv fn uploads_of(body: str) -> Vec<Answer> {
+    let read: Result<Vec<Answer>, std.json.Bad> = try {
+        let list = std.json.Cursor.new(std.bytes.of_str(body)).field("files")?
+        let all: Vec<Answer> = []
+        while list.next_elem()? is .Some(f) { all.push(read_answer(true, std.text.from_utf8_lossy(f.raw()?))) }
+        all
+    }
+    match move read { .Ok(x) => x, .Err(_) => [Answer { ok: false, why: UNREADABLE.clone() }] }
+}
+
+/// How much of the files that the input `input_id` gave has gone, from 0 to 100, while `draw` mentions it.
+pub fn on_progress<M>(mut v: web.View<M>, h: Host, input_id: str, send: i64 -> M) {
+    if !(h is .Kit) { return }
+    web.net.events(mut v, "unikon:sent:$input_id", "$PORT/sent/${web.percent_encode(input_id)}", events: ["sent"]) { move ev =>
+        let words = if ev is .Event { data, .. } { data.clone() } else { "" }
+        let n: Option<i64> = try std.text.parse_i64(words)
+        send(n ?? 0)
     }
 }
 
@@ -253,6 +288,8 @@ pub struct Person {
     pub roles: Vec<str> = []
     /// The address that opens this app for anyone else, where that isn't the page's own: a page inside UniKon is a frame.
     pub link: str = ""
+    /// Of the people that `Host.ask_app` gives: they have the app open now.
+    pub here: bool = false
 }
 
 pub fn Person.is(p: Person, role: str) -> bool { p.roles.contains(role) }
