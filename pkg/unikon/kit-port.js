@@ -74,4 +74,9 @@
       return stream;
     },
   };
+
+  // Signal ready once DOM is parsed so Pure-Blood UIs/3D games that render without an initial host fetch never hit the 4s no_ready timeout.
+  const markReady = () => kit?.ready?.();
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", markReady, { once: true });
+  else queueMicrotask(markReady);
 }

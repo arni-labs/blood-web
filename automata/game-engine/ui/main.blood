@@ -1,0 +1,208 @@
+/// Pure-Blood dashboard for the UniKon Game Engine Automaton (0% app JS).
+namespace engine_ui
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct Props {
+    pub host: unikon.Host = .Kit
+}
+
+@derive(Eq, Show, Default, std.Json, web.Wire)
+pub struct EngineVersionRow {
+    pub tag: str = ""
+    pub commit_sha: str = ""
+    pub notes: str = ""
+    pub clean_passed: bool = false
+    pub planted_caught: i64 = 0
+    pub planted_total: i64 = 0
+    pub wasm_gz_bytes: i64 = 0
+    pub bloodshot_qa_passed: bool = false
+    pub mobile_passed: bool = false
+}
+
+@derive(Eq, Show, Default, std.Json, web.Wire)
+pub struct FindingRow {
+    pub kind: str = ""
+    pub game_app_id: str = ""
+    pub seed: i64 = 0
+    pub tick: i64 = 0
+    pub detail: str = ""
+    pub fixed_in_tag: str = ""
+}
+
+@derive(Eq, Show, Default, std.Json, web.Wire)
+pub struct BenchmarkRow {
+    pub engine_tag: str = ""
+    pub game_name: str = ""
+    pub wasm_gz_bytes: i64 = 0
+    pub html_bytes: i64 = 0
+    pub desktop_fps: i64 = 0
+    pub mobile_fps: i64 = 0
+    pub planted_caught: i64 = 0
+    pub planted_total: i64 = 0
+    pub bloodshot_qa_passed: bool = false
+}
+
+@derive(Eq, Show, web.Wire)
+pub struct State {
+    pub host: unikon.Host = .Kit
+    pub versions: unikon.Feed<EngineVersionRow>
+    pub findings: unikon.Feed<FindingRow>
+    pub benchmarks: unikon.Feed<BenchmarkRow>
+}
+
+impl Default for State {
+    fn default() -> State { init(Props {}) }
+}
+
+pub enum Msg {
+    Versions(Result<web.Reply, web.FetchErr>)
+    Findings(Result<web.Reply, web.FetchErr>)
+    Benchmarks(Result<web.Reply, web.FetchErr>)
+    Heard(unikon.Heard)
+}
+
+pub fn init(move p: Props) -> State {
+    State {
+        host: move p.host,
+        versions: unikon.Feed.of(unikon.Query { thing: "engine_version" }),
+        findings: unikon.Feed.of(unikon.Query { thing: "finding" }),
+        benchmarks: unikon.Feed.of(unikon.Query { thing: "benchmark_run" }),
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
+    match move msg {
+        .Versions(r) => s.versions.take(s.host, mut c, move r),
+        .Findings(r) => s.findings.take(s.host, mut c, move r),
+        .Benchmarks(r) => s.benchmarks.take(s.host, mut c, move r),
+        .Heard(h) => {
+            s.versions.hear(s.host, mut c, h)
+            s.findings.hear(s.host, mut c, h)
+            s.benchmarks.hear(s.host, mut c, h)
+        },
+    }
+}
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    s.versions.on(mut v) { move r => .Versions(move r) }
+    s.findings.on(mut v) { move r => .Findings(move r) }
+    s.benchmarks.on(mut v) { move r => .Benchmarks(move r) }
+    unikon.live(mut v, s.host) { move h => .Heard(move h) }
+
+    v.el("main", .{ class: "eng-wrap" }) { v =>
+        v.el("header", .{ class: "eng-head" }) { v =>
+            v.el("span", .{ class: "eng-eyebrow" }) { v => v.text("UNIKON · PURE-BLOOD SYSTEM 0/1/2") }
+            v.el("h1", .{ class: "eng-title" }) { v => v.text("UniKon Game Engine") }
+            v.el("p", .{ class: "eng-sub" }) { v =>
+                v.text("Self-improving Pure-Blood 3D engine automaton — verified releases, 5-bug planted gates, replay-proved findings, and live benchmarks.")
+            }
+        }
+
+        v.el("section", .{ class: "eng-grid" }) { v =>
+            // Card 1: Engine Versions
+            v.el("article", .{ class: "eng-card" }) { v =>
+                v.el("div", .{ class: "eng-card-head" }) { v =>
+                    v.el("h2", .{ class: "eng-card-title" }) { v => v.text("ENGINE VERSIONS") }
+                    v.el("span", .{ class: "eng-count" }) { v => v.text("${s.versions.rows.len()}") }
+                }
+                if s.versions.rows.is_empty() {
+                    v.el("p", .{ class: "eng-empty" }) { v =>
+                        v.text(match s.versions.stage { .Waiting => "Loading versions…", .Ready => "No versions recorded yet.", .Failed(e) => e })
+                    }
+                } else {
+                    for row in s.versions.rows {
+                        let f = row.fields
+                        let kb = f.wasm_gz_bytes / 1024
+                        v.el("div", .{ class: "eng-row" }) { v =>
+                            v.el("div", .{ class: "eng-row-top" }) { v =>
+                                v.el("strong", .{ class: "eng-name" }) { v => v.text(f.tag) }
+                                v.el("span", .{ class: "eng-badge eng-badge-ok" }) { v => v.text(row.place) }
+                                v.el("code", .{ class: "eng-code" }) { v => v.text(f.commit_sha) }
+                            }
+                            let qa_txt = if f.bloodshot_qa_passed { "PASS" } else { "PENDING" }
+                            let mob_txt = if f.mobile_passed { "PASS" } else { "PENDING" }
+                            v.el("p", .{ class: "eng-meta" }) { v =>
+                                v.text("Gate ${f.planted_caught}/${f.planted_total} · ${kb} KB gz WASM (${f.wasm_gz_bytes} B) · Bloodshot QA: ${qa_txt} · Mobile: ${mob_txt}")
+                            }
+                            if !f.notes.is_empty() {
+                                v.el("p", .{ class: "eng-notes" }) { v => v.text(f.notes) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Card 2: Replay-Proved Findings
+            v.el("article", .{ class: "eng-card" }) { v =>
+                v.el("div", .{ class: "eng-card-head" }) { v =>
+                    v.el("h2", .{ class: "eng-card-title" }) { v => v.text("FINDINGS") }
+                    v.el("span", .{ class: "eng-count" }) { v => v.text("${s.findings.rows.len()}") }
+                }
+                if s.findings.rows.is_empty() {
+                    v.el("p", .{ class: "eng-empty" }) { v =>
+                        v.text(match s.findings.stage { .Waiting => "Loading findings…", .Ready => "No open findings.", .Failed(e) => e })
+                    }
+                } else {
+                    for row in s.findings.rows {
+                        let f = row.fields
+                        v.el("div", .{ class: "eng-row" }) { v =>
+                            v.el("div", .{ class: "eng-row-top" }) { v =>
+                                v.el("strong", .{ class: "eng-name" }) { v => v.text(f.kind) }
+                                v.el("span", .{ class: "eng-badge eng-badge-fix" }) { v => v.text(row.place) }
+                                if !f.fixed_in_tag.is_empty() {
+                                    v.el("code", .{ class: "eng-code" }) { v => v.text("fixed in ${f.fixed_in_tag}") }
+                                }
+                            }
+                            v.el("p", .{ class: "eng-meta" }) { v =>
+                                v.text("App: ${f.game_app_id} · Replay seed ${f.seed}, tick ${f.tick}")
+                            }
+                            if !f.detail.is_empty() {
+                                v.el("p", .{ class: "eng-notes" }) { v => v.text(f.detail) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Card 3: Live Benchmarks
+            v.el("article", .{ class: "eng-card" }) { v =>
+                v.el("div", .{ class: "eng-card-head" }) { v =>
+                    v.el("h2", .{ class: "eng-card-title" }) { v => v.text("BENCHMARKS") }
+                    v.el("span", .{ class: "eng-count" }) { v => v.text("${s.benchmarks.rows.len()}") }
+                }
+                if s.benchmarks.rows.is_empty() {
+                    v.el("p", .{ class: "eng-empty" }) { v =>
+                        v.text(match s.benchmarks.stage { .Waiting => "Loading benchmarks…", .Ready => "No benchmarks recorded yet.", .Failed(e) => e })
+                    }
+                } else {
+                    for row in s.benchmarks.rows {
+                        let f = row.fields
+                        let wasm_kb = f.wasm_gz_bytes / 1024
+                        let html_kb = f.html_bytes / 1024
+                        v.el("div", .{ class: "eng-row" }) { v =>
+                            v.el("div", .{ class: "eng-row-top" }) { v =>
+                                v.el("strong", .{ class: "eng-name" }) { v => v.text(f.game_name) }
+                                v.el("code", .{ class: "eng-code" }) { v => v.text(f.engine_tag) }
+                            }
+                            v.el("p", .{ class: "eng-metric" }) { v =>
+                                v.text("${f.desktop_fps} FPS desktop · ${f.mobile_fps} FPS mobile")
+                            }
+                            let bqa_txt = if f.bloodshot_qa_passed { "PASS" } else { "PENDING" }
+                            v.el("p", .{ class: "eng-meta" }) { v =>
+                                v.text("${wasm_kb} KB gz WASM · ${html_kb} KB HTML · Gate ${f.planted_caught}/${f.planted_total} · Bloodshot QA: ${bqa_txt}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn app() -> web.Part<State, Msg, Props> {
+    web.Part.from<State, Msg, Props>("engine_ui", init, draw, on).on_mount { s, _env, c =>
+        s.versions.read(s.host, mut c)
+        s.findings.read(s.host, mut c)
+        s.benchmarks.read(s.host, mut c)
+    }
+}
