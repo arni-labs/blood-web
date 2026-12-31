@@ -10,5 +10,6 @@ Package {
     deps: [
         Dep { name: "web" }
         Dep { name: "game3d" }
+        Dep { name: "unikon" }
     ]
 }

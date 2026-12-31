@@ -8,6 +8,7 @@ namespace sunspire3d
 
 @derive(Eq, Show, Default, web.Wire)
 pub struct Props {
+    pub host: unikon.Host = .Kit
     pub seed: u32 = 7u32
 }
 
@@ -342,9 +343,4 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
 pub fn app() -> web.Part<State, Msg, Props> {
     web.Part.from<State, Msg, Props>("sunspire3d", init, draw, on)
         .on_frame(on_frame)
-}
-
-@export("bw_call")
-pub fn bw_call(op: u32, h: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
-    web.abi.serve({ mut b => b.add(app()) }, op, h, arg, input, mut out)
 }

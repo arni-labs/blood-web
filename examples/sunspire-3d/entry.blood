@@ -1,0 +1,8 @@
+/// Standalone WASM export shim for `examples/sunspire-3d` (kept separate from `sunspire.blood`
+/// so `sunspire.blood` can be submitted directly as `ui/main.blood` to UniKon's `bloodbuild`).
+namespace sunspire3d
+
+@export("bw_call")
+pub fn bw_call(op: u32, h: u64, arg: u32, input: [u8], mut out: [u8]) -> u64 {
+    web.abi.serve({ mut b => b.add(app()) }, op, h, arg, input, mut out)
+}
