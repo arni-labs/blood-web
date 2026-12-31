@@ -1,9 +1,5 @@
-/// Sunspire 3D — playable 100% Pure-Blood 3D island platformer on `game3d` + `blood-web`.
-/// Demonstrates:
-/// - Real-time 2-pass soft shadow-mapped PBR rendering over `blood-gpu`
-/// - 10-bone GPU-skinned character with distance-matched locomotion (zero foot skating)
-/// - Deterministic swept 3D wall/floor collisions (zero wall clipping) & wall-aware follow camera
-/// - Full desktop (WASD + Space + Shift + drag orbit) & touch/phone controls + WebAudio chimes
+/// Sunspire Atoll — playable 100% Pure-Blood 3D tropical island adventure on `game3d` + `anomalyco/blood-web`.
+/// 0% app JS, 0% React, 0% Three.js, 0% Quint, 0% Blender.
 namespace sunspire3d
 
 @derive(Eq, Show, Default, web.Wire)
@@ -16,12 +12,10 @@ pub struct Props {
 pub struct State {
     pub world: game3d.World
     pub loc: game3d.LocomotionState
+    pub counts: game3d.IslandMeshCounts
     pub gpu_ready: bool = false
     pub audio_ready: bool = false
     pub muted: bool = false
-    pub world_icount: u32 = 0u32
-    pub hero_icount: u32 = 0u32
-    pub star_icount: u32 = 0u32
     pub key_w: bool = false
     pub key_s: bool = false
     pub key_a: bool = false
@@ -35,15 +29,19 @@ pub struct State {
     pub last_py: f32 = 0.0f32
     pub pending_yaw: f32 = 0.0f32
     pub pending_pitch: f32 = 0.0f32
-    pub hud_stars: u32 = 0u32
-    pub hud_state: u32 = 0u32
-    pub hud_jumps: u32 = 0u32
-    pub hud_walls: u32 = 0u32
-    pub fps: u32 = 60u32
-    pub frame_count: u32 = 0u32
-    pub gate_caught: u32 = 5u32
-    pub gate_total: u32 = 5u32
-    pub gate_ok: bool = true
+    pub prev_gliding: bool = false
+    pub run_time: f32 = 0.0f32
+    pub finish_time: f32 = 0.0f32
+    pub toast_text: str = ""
+    pub toast_age: f32 = 9.0f32
+    pub hud_lit: u32 = 0u32
+    pub hud_nearest_name: str = "Coral Pier"
+    pub hud_nearest_dist: u32 = 0u32
+    pub hud_gliding: bool = false
+    pub hud_started: bool = false
+    pub hud_finished: bool = false
+    pub moved_once: bool = false
+    pub hud_tick: u32 = 0u32
 }
 
 impl Default for State {
@@ -52,6 +50,7 @@ impl Default for State {
 
 @derive(Copy, Eq, Show)
 pub enum Msg {
+    Start
     Key(u8, bool)
     TouchDir(u8, bool)
     TouchJump(bool)
@@ -62,29 +61,197 @@ pub enum Msg {
     Reset
 }
 
+priv fn beacon_name(idx: u64) -> str {
+    if idx == 0u64 { "Coral Pier" }
+    else if idx == 1u64 { "Mossy Arch" }
+    else if idx == 2u64 { "Palm Cove" }
+    else if idx == 3u64 { "Outrigger Point" }
+    else if idx == 4u64 { "Basalt Ridge" }
+    else if idx == 5u64 { "East Lookout" }
+    else { "Sunspire Summit" }
+}
+
+priv fn make_atoll_world(seed: u32, title_mode: bool) -> game3d.World {
+    let w = game3d.World.new(seed)
+    w.has_terrain = true
+    w.title_mode = title_mode
+    let spawn_y = game3d.island_height(0.0f32, 13.0f32)
+    w.player.pos = game3d.vec3(0.0f32, spawn_y + 0.02f32, 13.0f32)
+    w.player.yaw = 0.0f32
+    w.cam.yaw = if title_mode { 0.55f32 } else { 0.0f32 }
+    w.cam.pitch = if title_mode { 0.42f32 } else { 0.22f32 }
+    w.cam.dist = 9.2f32
+    w.cam.cur_dist = if title_mode { 35.0f32 } else { 9.2f32 }
+    w.cam.target = game3d.vec3(0.0f32, spawn_y + 1.55f32, 13.0f32)
+    w.cam.eye = game3d.vec3(0.0f32, spawn_y + 3.6f32, 22.0f32)
+
+    // Solid pier deck over the turquoise bay so the explorer can walk right out over the water.
+    w.colliders.push(game3d.aabb(game3d.vec3(-1.45f32, 0.25f32, 15.2f32), game3d.vec3(1.45f32, 0.72f32, 23.4f32), 1u32))
+
+    // Ancient stone archway columns (swept collision prevents clipping through stone!).
+    let arch_y = game3d.island_height(0.0f32, 5.2f32)
+    w.colliders.push(game3d.aabb(game3d.vec3(-3.0f32, arch_y - 0.5f32, 4.6f32), game3d.vec3(-1.8f32, arch_y + 4.8f32, 5.8f32), 2u32))
+    w.colliders.push(game3d.aabb(game3d.vec3(1.8f32, arch_y - 0.5f32, 4.6f32), game3d.vec3(3.0f32, arch_y + 4.8f32, 5.8f32), 2u32))
+
+    // 7 Ancient Sun Beacons across the atoll's landmarks.
+    let pts: [(f32, f32); 7] = [
+        (0.0f32, 22.0f32),    // 0 Coral Pier
+        (0.0f32, 5.2f32),     // 1 Mossy Arch
+        (-12.5f32, 11.5f32),  // 2 Palm Cove
+        (13.5f32, 10.5f32),   // 3 Outrigger Point
+        (-12.5f32, -7.5f32),  // 4 Basalt Ridge
+        (13.0f32, -5.5f32),   // 5 East Lookout
+        (0.0f32, -2.0f32),    // 6 Sunspire Summit
+    ]
+    for i in 0u64..7u64 {
+        let (bx, bz) = pts[i]
+        let by = if i == 0u64 { 0.72f32 } else { game3d.island_height(bx, bz) + 0.48f32 }
+        w.pickups.push(game3d.Pickup { pos: game3d.vec3(bx, by + 1.15f32, bz), radius: 1.25f32, points: 100u32 })
+    }
+    w
+}
+
+priv fn build_atoll_mesh() -> game3d.MeshData {
+    let mb = game3d.MeshBuilder.new()
+    // 1. Sculpted 54x54 volcanic-and-coral island terrain.
+    mb.add_island_terrain(54u32, 34.0f32)
+
+    // 2. Wooden Coral Pier extending into the turquoise southern bay + moored Polynesian outrigger sailboat.
+    mb.add_wooden_pier(0.0f32, 0.65f32, 16.8f32, 10u32)
+    mb.add_outrigger_boat(5.6f32, 0.02f32, 22.4f32)
+
+    // 3. Carved Ancient Temple Archways framing the ascent to Sunspire Summit.
+    mb.add_stone_arch(0.0f32, game3d.island_height(0.0f32, 5.2f32), 5.2f32, 4.8f32, 4.2f32, 0.0f32)
+    mb.add_stone_arch(-7.2f32, game3d.island_height(-7.2f32, -4.6f32), -4.6f32, 4.2f32, 3.6f32, 0.55f32)
+    mb.add_stone_arch(7.4f32, game3d.island_height(7.4f32, -3.8f32), -3.8f32, 4.2f32, 3.6f32, -0.50f32)
+
+    // 4. Sun Beacon Shrines (skipping pier #0 which sits directly on the weathered dock).
+    let shrines: [(f32, f32); 6] = [
+        (0.0f32, 5.2f32), (-12.5f32, 11.5f32), (13.5f32, 10.5f32),
+        (-12.5f32, -7.5f32), (13.0f32, -5.5f32), (0.0f32, -2.0f32),
+    ]
+    for i in 0u64..6u64 {
+        let (sx, sz) = shrines[i]
+        mb.add_beacon_shrine(sx, game3d.island_height(sx, sz), sz)
+    }
+
+    // 5. Swaying Curved Tropical Palm Trees along beaches, coves & headlands.
+    let palms: [(f32, f32, f32, f32, f32); 14] = [
+        (-5.2f32, 14.8f32, 5.8f32, -1.1f32, 1.3f32),
+        (5.4f32, 14.2f32, 6.2f32, 1.2f32, 1.1f32),
+        (-15.5f32, 12.8f32, 6.4f32, -1.6f32, 0.9f32),
+        (-11.0f32, 15.2f32, 5.4f32, -0.8f32, 1.4f32),
+        (-18.2f32, 4.5f32, 6.0f32, -1.5f32, -0.4f32),
+        (16.8f32, 12.0f32, 6.1f32, 1.4f32, 1.0f32),
+        (19.2f32, 3.2f32, 5.8f32, 1.6f32, -0.3f32),
+        (16.4f32, -12.0f32, 6.2f32, 1.2f32, -1.3f32),
+        (-16.0f32, -13.2f32, 5.9f32, -1.3f32, -1.2f32),
+        (-6.8f32, -18.5f32, 6.3f32, -0.6f32, -1.5f32),
+        (7.2f32, -17.8f32, 5.7f32, 0.9f32, -1.4f32),
+        (-8.6f32, 8.8f32, 5.5f32, -0.9f32, 0.7f32),
+        (9.2f32, 7.6f32, 5.9f32, 1.0f32, 0.8f32),
+        (3.8f32, -10.8f32, 6.0f32, 0.8f32, -1.1f32),
+    ]
+    for i in 0u64..14u64 {
+        let (px, pz, ph, lx, lz) = palms[i]
+        let py = game3d.island_height(px, pz)
+        if py > 0.25f32 { mb.add_palm_tree(px, py, pz, ph, lx, lz, i.to_f32() * 1.9f32) }
+    }
+
+    // 6. Sculpted Lush Tropical Canopy Trees on the upland terraces.
+    let trees: [(f32, f32, f32); 10] = [
+        (-8.5f32, 2.2f32, 4.4f32), (8.8f32, 1.8f32, 4.6f32),
+        (-15.2f32, -3.5f32, 4.8f32), (16.0f32, -1.2f32, 4.3f32),
+        (-5.8f32, -11.5f32, 4.7f32), (6.5f32, -12.2f32, 4.5f32),
+        (-11.2f32, -13.5f32, 4.2f32), (11.8f32, -11.5f32, 4.6f32),
+        (-4.5f32, 9.2f32, 3.8f32), (5.0f32, 9.0f32, 4.0f32),
+    ]
+    for i in 0u64..10u64 {
+        let (tx, tz, th) = trees[i]
+        let ty = game3d.island_height(tx, tz)
+        if ty > 0.6f32 { mb.add_tropical_tree(tx, ty, tz, th, i.to_f32() * 2.7f32) }
+    }
+
+    // 7. Mossy Volcanic Boulder Clusters along headlands & cliffs.
+    let rocks: [(f32, f32, f32); 12] = [
+        (-8.2f32, 15.8f32, 1.5f32), (9.8f32, 15.2f32, 1.4f32),
+        (-18.8f32, 9.2f32, 1.8f32), (19.6f32, 8.2f32, 1.7f32),
+        (-17.8f32, -8.8f32, 2.0f32), (18.2f32, -8.2f32, 1.9f32),
+        (-5.5f32, -1.5f32, 1.3f32), (5.8f32, -1.8f32, 1.3f32),
+        (-2.8f32, -16.8f32, 1.9f32), (2.5f32, -17.5f32, 1.6f32),
+        (-10.5f32, -2.5f32, 1.4f32), (10.5f32, -0.5f32, 1.4f32),
+    ]
+    for i in 0u64..12u64 {
+        let (rx, rz, rs) = rocks[i]
+        mb.add_boulder_cluster(rx, game3d.island_height(rx, rz), rz, rs, i.to_f32() + 1.0f32)
+    }
+
+    // 8. Carved Stepping Stones leading from Coral Cove up through Mossy Arch to Sunspire Summit + Hibiscus Flower Bushes.
+    let path_z: [f32; 6] = [10.6f32, 8.8f32, 7.0f32, 3.0f32, 1.2f32, -0.4f32]
+    for i in 0u64..6u64 {
+        let pz = path_z[i]
+        let px = if i % 2u64 == 0u64 { -0.45f32 } else { 0.45f32 }
+        let py = game3d.island_height(px, pz)
+        mb.add_hex_tile(px, pz, 0.72f32, py - 0.35f32, py + 0.09f32, game3d.vec3(0.86f32, 0.81f32, 0.70f32), game3d.vec3(0.62f32, 0.58f32, 0.50f32), game3d.MAT_STONE)
+    }
+    let blooms: [(f32, f32); 10] = [
+        (-3.2f32, 11.2f32), (3.4f32, 10.8f32), (-3.8f32, 5.8f32), (3.8f32, 5.6f32),
+        (-9.6f32, 12.2f32), (10.2f32, 11.0f32), (-10.0f32, -6.5f32), (10.2f32, -5.0f32),
+        (-3.2f32, -1.8f32), (3.2f32, -1.8f32),
+    ]
+    for i in 0u64..10u64 {
+        let (fx, fz) = blooms[i]
+        mb.add_flower_cluster(fx, game3d.island_height(fx, fz), fz, i.to_f32() * 1.7f32)
+    }
+
+    // 9. Soft stylized 3D clouds hovering gracefully over the distant horizon (clear of top title wordmark).
+    mb.add_cloud_puff(-54.0f32, 14.5f32, -44.0f32, 4.4f32)
+    mb.add_cloud_puff(46.0f32, 15.5f32, -42.0f32, 4.6f32)
+    mb.add_cloud_puff(48.0f32, 15.0f32, 14.0f32, 4.0f32)
+    mb.add_cloud_puff(-48.0f32, 15.5f32, 18.0f32, 4.2f32)
+    mb.finish(false)
+}
+
 pub fn init(move p: Props) -> State {
-    let seed = if p.seed == 0u32 { 7u32 } else { p.seed }
-    let (w, _wm) = game3d.build_sunspire_world(seed)
-    let gate = game3d.run_planted_bug_gate()
     State {
-        world: move w,
+        world: make_atoll_world(p.seed, true),
         loc: game3d.LocomotionState {},
-        gate_caught: gate.planted_caught,
-        gate_total: gate.planted_total,
-        gate_ok: gate.clean_passed && gate.planted_caught == gate.planted_total,
+        counts: game3d.IslandMeshCounts {},
     }
 }
 
-priv fn synth_chime(freq_a: f32, freq_b: f32, dur_s: f32) -> Vec<f32> {
-    let sr: u32 = 22050u32
-    let n = (dur_s * sr.to_f32()).to_u64()
-    let out = Vec.with_capacity<f32>(n)
-    for i in 0u64..n {
-        let t = i.to_f32() / sr.to_f32()
+// ── Procedural WebAudio Tropical Soundscape (Zero External Audio Files) ─────
+
+priv fn synth_tone(f0: f32, f1: f32, dur_s: f32, gain: f32) -> Vec<f32> {
+    let n = (22050.0f32 * dur_s).to_i64()
+    let out = Vec.with_capacity<f32>(n.to_u64())
+    for i in 0i64..n {
+        let t = i.to_f32() / 22050.0f32
         let p = t / dur_s
-        let env = (1.0f32 - p) * (1.0f32 - p) * game3d.minf(1.0f32, t * 80.0f32)
-        let f = game3d.lerpf(freq_a, freq_b, p)
-        out.push(std.f32.sin(game3d.TAU * f * t) * env * 0.38f32)
+        let env = (1.0f32 - p) * (1.0f32 - p) * game3d.minf(1.0f32, t * 90.0f32)
+        let f = game3d.lerpf(f0, f1, p)
+        let s = std.f32.sin(game3d.TAU * f * t) + 0.35f32 * std.f32.sin(game3d.TAU * f * 2.0f32 * t)
+        out.push(s * env * gain)
+    }
+    out
+}
+
+priv fn synth_chord(freqs: [f32; 3], dur_s: f32) -> Vec<f32> {
+    let n = (22050.0f32 * dur_s).to_i64()
+    let out = Vec.with_capacity<f32>(n.to_u64())
+    for i in 0i64..n {
+        let t = i.to_f32() / 22050.0f32
+        let p = t / dur_s
+        let env = (1.0f32 - p) * (1.0f32 - p) * game3d.minf(1.0f32, t * 65.0f32)
+        let s = 0.0f32
+        for k in 0u64..3u64 {
+            let delay = k.to_f32() * 0.045f32
+            if t >= delay {
+                let lt = t - delay
+                s += std.f32.sin(game3d.TAU * freqs[k] * lt) * 0.22f32
+            }
+        }
+        out.push(s * env)
     }
     out
 }
@@ -94,22 +261,45 @@ priv fn ensure_audio(mut s: State, mut c: web.Cmds<Msg>) {
     s.audio_ready = true
     let ab = web.AudioBuf.new()
     ab.unlock()
-    ab.load_pcm_f32(1u32, 22050u32, 1u16, synth_chime(290.0f32, 540.0f32, 0.14f32))
-    ab.load_pcm_f32(2u32, 22050u32, 1u16, synth_chime(660.0f32, 1180.0f32, 0.24f32))
+    ab.load_pcm_f32(1u32, 22050u32, 1u16, synth_tone(310.0f32, 590.0f32, 0.14f32, 0.28f32))
+    ab.load_pcm_f32(2u32, 22050u32, 1u16, synth_chord([523.25f32, 659.25f32, 783.99f32], 0.55f32))
+    ab.load_pcm_f32(3u32, 22050u32, 1u16, synth_tone(240.0f32, 420.0f32, 0.20f32, 0.20f32))
+    ab.load_pcm_f32(4u32, 22050u32, 1u16, synth_chord([523.25f32, 783.99f32, 1046.5f32], 0.95f32))
     c.audio(ab.to_vec())
 }
 
-priv fn play_sfx(s: State, sound_id: u32, mut c: web.Cmds<Msg>) {
+priv fn play_sfx(s: State, id: u32, pitch: f32, mut c: web.Cmds<Msg>) {
     if s.muted || !s.audio_ready { return }
     let ab = web.AudioBuf.new()
-    ab.play(sound_id, sound_id, 0.55f32, 1.0f32, 0.0f32, false, 0.0f32)
+    ab.play(id, id, 0.60f32, pitch, 0.0f32, false, 0.0f32)
     c.audio(ab.to_vec())
 }
 
 pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
     match msg {
+        .Start => {
+            ensure_audio(mut s, mut c)
+            s.world.title_mode = false
+            s.world.cam.yaw = 0.0f32
+            s.world.cam.pitch = 0.22f32
+            s.world.cam.cur_dist = s.world.cam.dist
+            s.hud_started = true
+            s.hud_nearest_name = "Mossy Arch"
+            s.hud_nearest_dist = 8u32
+            play_sfx(s, 3u32, 1.1f32, mut c)
+        },
         .Key(code, down) => {
             if down { ensure_audio(mut s, mut c) }
+            if down && s.world.title_mode && code == 5u8 {
+                s.world.title_mode = false
+                s.world.cam.yaw = 0.0f32
+                s.world.cam.pitch = 0.22f32
+                s.world.cam.cur_dist = s.world.cam.dist
+                s.hud_started = true
+                s.hud_nearest_name = "Mossy Arch"
+                s.hud_nearest_dist = 8u32
+                return
+            }
             if code == 1u8 { s.key_w = down }
             else if code == 2u8 { s.key_s = down }
             else if code == 3u8 { s.key_a = down }
@@ -135,115 +325,148 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
         },
         .DragStart(x, y) => {
             ensure_audio(mut s, mut c)
-            s.dragging = true
-            s.last_px = x
-            s.last_py = y
+            s.dragging = true; s.last_px = x; s.last_py = y
             c.skip_draw()
         },
         .DragMove(x, y) => {
-            if s.dragging {
-                s.pending_yaw -= (x - s.last_px) * 0.008f32
-                s.pending_pitch += (y - s.last_py) * 0.006f32
-                s.last_px = x
-                s.last_py = y
+            if s.dragging && !s.world.title_mode {
+                s.pending_yaw -= (x - s.last_px) * 0.0065f32
+                s.pending_pitch += (y - s.last_py) * 0.0045f32
+                s.last_px = x; s.last_py = y
             }
             c.skip_draw()
         },
-        .DragEnd => {
-            s.dragging = false
-            c.skip_draw()
-        },
-        .ToggleMute => {
-            s.muted = !s.muted
-            let ab = web.AudioBuf.new()
-            ab.set_muted(s.muted)
-            c.audio(ab.to_vec())
-        },
+        .DragEnd => { s.dragging = false; c.skip_draw() },
+        .ToggleMute => { s.muted = !s.muted },
         .Reset => {
-            let (w, _wm) = game3d.build_sunspire_world(s.world.seed)
-            s.world = move w
+            let keep_audio = s.audio_ready
+            let keep_muted = s.muted
+            s.world = make_atoll_world(s.world.seed, false)
             s.loc = game3d.LocomotionState {}
-            s.hud_stars = 0u32
-            s.hud_state = 0u32
-            s.hud_jumps = 0u32
-            s.hud_walls = 0u32
+            s.audio_ready = keep_audio
+            s.muted = keep_muted
+            s.run_time = 0.0f32
+            s.finish_time = 0.0f32
+            s.toast_text = ""
+            s.toast_age = 9.0f32
+            s.hud_lit = 0u32
+            s.hud_started = true
+            s.hud_finished = false
+            s.moved_once = false
         },
     }
 }
 
 pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
-    let dt = game3d.clampf(fi.dt, 0.004f32, 0.045f32)
-    s.frame_count += 1u32
-    let inst_fps = (1.0f32 / dt).to_u32()
-    s.fps = (s.fps * 7u32 + inst_fps) / 8u32
-
     let g = web.GpuBuf.new()
     if !s.gpu_ready {
-        s.gpu_ready = true
-        let (_w, world_mesh) = game3d.build_sunspire_world(s.world.seed)
-        let hero_mesh = game3d.build_hero_mesh()
-        let star_mesh = game3d.build_star_mesh()
-        s.world_icount = world_mesh.index_count
-        s.hero_icount = hero_mesh.index_count
-        s.star_icount = star_mesh.index_count
         game3d.init_gpu_pipeline(mut g)
-        game3d.upload_mesh(mut g, game3d.MESH_WORLD, world_mesh)
-        game3d.upload_mesh(mut g, game3d.MESH_HERO, hero_mesh)
-        game3d.upload_mesh(mut g, game3d.MESH_STAR, star_mesh)
+        let world_m = build_atoll_mesh()
+        let hero_m = game3d.build_sculpted_hero_mesh()
+        let crystal_m = game3d.build_sun_crystal_mesh()
+        let ocean_m = game3d.build_ocean_mesh(56u32, 86.0f32)
+        let beam_m = game3d.build_beam_mesh()
+        let bird_m = game3d.build_seabird_mesh()
+        let glider_m = game3d.build_glider_mesh()
+        s.counts = game3d.IslandMeshCounts {
+            world: world_m.index_count,
+            hero: hero_m.index_count,
+            crystal: crystal_m.index_count,
+            ocean: ocean_m.index_count,
+            beam: beam_m.index_count,
+            bird: bird_m.index_count,
+            glider: glider_m.index_count,
+        }
+        game3d.upload_mesh(mut g, game3d.MESH_WORLD, world_m)
+        game3d.upload_mesh(mut g, game3d.MESH_HERO, hero_m)
+        game3d.upload_mesh(mut g, game3d.MESH_STAR, crystal_m)
+        game3d.upload_mesh(mut g, game3d.MESH_OCEAN, ocean_m)
+        game3d.upload_mesh(mut g, game3d.MESH_BEAM, beam_m)
+        game3d.upload_mesh(mut g, game3d.MESH_BIRD, bird_m)
+        game3d.upload_mesh(mut g, game3d.MESH_GLIDER, glider_m)
+        s.gpu_ready = true
     }
 
-    let mx: f32 = (if s.key_d { 1.0f32 } else { 0.0f32 }) - (if s.key_a { 1.0f32 } else { 0.0f32 })
-    let mz: f32 = (if s.key_w { 1.0f32 } else { 0.0f32 }) - (if s.key_s { 1.0f32 } else { 0.0f32 })
-    let kyaw: f32 = ((if s.key_ql { 1.0f32 } else { 0.0f32 }) - (if s.key_qr { 1.0f32 } else { 0.0f32 })) * 2.1f32 * dt
+    let dt = game3d.clampf(fi.dt, 0.001f32, 0.05f32)
+    let mx = (if s.key_d { 1.0f32 } else { 0.0f32 }) - (if s.key_a { 1.0f32 } else { 0.0f32 })
+    let mz = (if s.key_w { 1.0f32 } else { 0.0f32 }) - (if s.key_s { 1.0f32 } else { 0.0f32 })
+    let yaw_key = ((if s.key_ql { 1.0f32 } else { 0.0f32 }) - (if s.key_qr { 1.0f32 } else { 0.0f32 })) * 1.9f32 * dt
     let inp = game3d.InputState {
-        move_x: mx,
-        move_z: mz,
-        jump: s.key_jump,
-        sprint: s.key_sprint,
-        yaw_delta: s.pending_yaw + kyaw,
-        pitch_delta: s.pending_pitch,
+        move_x: mx, move_z: mz, jump: s.key_jump, sprint: s.key_sprint,
+        yaw_delta: s.pending_yaw + yaw_key, pitch_delta: s.pending_pitch,
     }
     s.pending_yaw = 0.0f32
     s.pending_pitch = 0.0f32
 
     let prev_jumps = s.world.player.jumps_made
-    let prev_collected = s.world.collected
+    let prev_lit = s.world.collected
+    let prev_taken: [bool; 7] = [
+        s.world.pickups[0].taken, s.world.pickups[1].taken, s.world.pickups[2].taken,
+        s.world.pickups[3].taken, s.world.pickups[4].taken, s.world.pickups[5].taken,
+        s.world.pickups[6].taken,
+    ]
 
     s.world.step(inp, dt)
     s.loc.step(s.world.player, dt)
+    if !s.world.title_mode && !s.hud_finished { s.run_time += dt }
+    if s.toast_age < 4.5f32 { s.toast_age += dt }
 
-    if s.world.player.jumps_made > prev_jumps { play_sfx(s, 1u32, mut c) }
-    if s.world.collected > prev_collected { play_sfx(s, 2u32, mut c) }
+    // Trigger crisp SFX on jump, wind-glider open, and beacon awakening.
+    if s.world.player.jumps_made > prev_jumps { play_sfx(s, 1u32, 1.0f32, mut c) }
+    if s.world.player.gliding && !s.prev_gliding { play_sfx(s, 3u32, 1.0f32, mut c) }
+    s.prev_gliding = s.world.player.gliding
 
-    game3d.render_world_frame(
-        mut g, s.world, s.loc,
-        s.world_icount, s.hero_icount, s.star_icount,
-        fi.width, fi.height, fi.dpr,
-    )
+    if s.world.collected > prev_lit {
+        for i in 0u64..7u64 {
+            if s.world.pickups[i].taken && !prev_taken[i] {
+                s.toast_text = "${beacon_name(i)} awakened!"
+                s.toast_age = 0.0f32
+            }
+        }
+        if s.world.collected >= 7u32 {
+            s.hud_finished = true
+            s.finish_time = s.run_time
+            play_sfx(s, 4u32, 1.0f32, mut c)
+        } else {
+            let pitch = 0.90f32 + s.world.collected.to_f32() * 0.07f32
+            play_sfx(s, 2u32, pitch, mut c)
+        }
+    }
+
+    let vw = if fi.width > 1.0f32 { fi.width } else { 1280.0f32 }
+    let vh = if fi.height > 1.0f32 { fi.height } else { 720.0f32 }
+    let dpr = if fi.dpr > 0.5f32 { fi.dpr } else { 1.0f32 }
+    game3d.render_island_frame(mut g, s.world, s.loc, s.counts, vw, vh, dpr)
     c.gpu("#stage", g.to_vec())
 
-    // Only re-render lightweight DOM HUD when visible numbers change!
-    let hud_changed = s.world.collected != s.hud_stars
-        || s.loc.state != s.hud_state
-        || s.world.player.jumps_made != s.hud_jumps
-        || (s.frame_count % 30u32 == 0u32)
+    // Update minimal DOM HUD only when game state visibly changes or every ~12 frames for compass distance.
+    s.hud_tick += 1u32
+    let best_d = 9999.0f32
+    let best_name = ""
+    for i in 0u64..7u64 {
+        if s.world.pickups[i].taken { continue }
+        let d = s.world.player.pos.dist(s.world.pickups[i].pos)
+        if d < best_d { best_d = d; best_name = beacon_name(i) }
+    }
+    let dist_m = if best_d < 900.0f32 { best_d.to_i64().to_u32() } else { 0u32 }
+    let moved_now = s.moved_once || s.world.player.step_dist > 0.04f32
+    let toast_vis_changed = s.toast_age < 0.08f32 || (s.toast_age >= 3.2f32 && s.toast_age < 3.3f32)
+    let hud_changed = s.world.collected != s.hud_lit
+        || s.world.player.gliding != s.hud_gliding
+        || moved_now != s.moved_once
+        || toast_vis_changed
+        || (s.hud_tick % 12u32 == 0u32 && (dist_m != s.hud_nearest_dist || best_name != s.hud_nearest_name))
+
     if hud_changed {
-        s.hud_stars = s.world.collected
-        s.hud_state = s.loc.state
-        s.hud_jumps = s.world.player.jumps_made
-        s.hud_walls = s.world.player.wall_hits
+        s.hud_lit = s.world.collected
+        s.hud_gliding = s.world.player.gliding
+        s.hud_nearest_name = best_name
+        s.hud_nearest_dist = dist_m
+        s.moved_once = moved_now
     } else {
         c.skip_draw()
     }
     true
-}
-
-priv fn state_label(st: u32) -> str {
-    if st == game3d.ANIM_WALK { "WALK" }
-    else if st == game3d.ANIM_RUN { "RUN" }
-    else if st == game3d.ANIM_LEAP { "LEAP" }
-    else if st == game3d.ANIM_FALL { "FALL" }
-    else { "IDLE" }
 }
 
 priv fn bind_key(mut v: web.View<Msg>, id: str, key: str, code: u8) {
@@ -256,85 +479,138 @@ priv fn bind_key(mut v: web.View<Msg>, id: str, key: str, code: u8) {
 }
 
 pub fn draw(s: State, mut v: web.View<Msg>) {
-    bind_key(mut v, "w", "w", 1u8)
-    bind_key(mut v, "up", "ArrowUp", 1u8)
-    bind_key(mut v, "s", "s", 2u8)
-    bind_key(mut v, "dn", "ArrowDown", 2u8)
-    bind_key(mut v, "a", "a", 3u8)
-    bind_key(mut v, "lt", "ArrowLeft", 3u8)
-    bind_key(mut v, "d", "d", 4u8)
-    bind_key(mut v, "rt", "ArrowRight", 4u8)
+    bind_key(mut v, "w", "w", 1u8); bind_key(mut v, "up", "ArrowUp", 1u8)
+    bind_key(mut v, "s", "s", 2u8); bind_key(mut v, "dn", "ArrowDown", 2u8)
+    bind_key(mut v, "a", "a", 3u8); bind_key(mut v, "lt", "ArrowLeft", 3u8)
+    bind_key(mut v, "d", "d", 4u8); bind_key(mut v, "rt", "ArrowRight", 4u8)
     bind_key(mut v, "sp", " ", 5u8)
     bind_key(mut v, "sh", "Shift", 6u8)
-    bind_key(mut v, "q", "q", 7u8)
-    bind_key(mut v, "e", "e", 8u8)
+    bind_key(mut v, "q", "q", 7u8); bind_key(mut v, "e", "e", 8u8)
 
-    v.div(class: "game-shell") { v =>
+    v.el("div", .{ class: "atoll-shell" }) { v =>
+        // Full-viewport 3D WebGL2 Canvas
         v.el("canvas", .{ id: "stage", class: "stage" }) { v =>
-            v.on(web.POINTER_DOWN) { ev => .Some(.DragStart(ev.x, ev.y)) }
-            v.on(web.POINTER_MOVE) { ev => .Some(.DragMove(ev.x, ev.y)) }
+            v.on(web.POINTER_DOWN) { e => .Some(.DragStart(e.x, e.y)) }
+            v.on(web.POINTER_MOVE) { e => .Some(.DragMove(e.x, e.y)) }
             v.on(web.POINTER_UP) { _ => .Some(.DragEnd) }
             v.on(web.POINTER_CANCEL) { _ => .Some(.DragEnd) }
         }
 
-        // Top HUD bar
-        v.div(class: "hud-top") { v =>
-            v.div(class: "hud-group") { v =>
-                v.span(class: "chip chip-brand") { v => v.text("Sunspire 3D · Pure Blood") }
-                v.span(class: "chip chip-gold") { v => v.text("★ ${s.world.collected} / ${s.world.pickups.len()}") }
-                v.span(class: "chip") { v => v.text("${state_label(s.loc.state)} · ${s.fps} FPS") }
-                v.span(class: "chip chip-ok") { v => v.text("Gate ${s.gate_caught}/${s.gate_total}") }
+        // Live Panoramic Title Overlay
+        if !s.hud_started {
+            v.el("div", .{ class: "title-overlay" }) { v =>
+                v.el("div", .{ class: "title-hero" }) { v =>
+                    v.el("h1", .{ class: "title-wordmark" }) { v => v.text("Sunspire Atoll") }
+                    v.el("p", .{ class: "title-tagline" }) { v => v.text("Awaken the 7 ancient sun beacons across the island.") }
+                }
+                v.el("div", .{ class: "title-card" }) { v =>
+                    v.el("div", .{ class: "title-pillars" }) { v =>
+                        v.el("div", .{ class: "pillar" }) { v =>
+                            v.el("strong", .{}) { v => v.text("Explore") }
+                            v.el("span", .{}) { v => v.text("Roam coves, piers & cliffs") }
+                        }
+                        v.el("div", .{ class: "pillar" }) { v =>
+                            v.el("strong", .{}) { v => v.text("Glide") }
+                            v.el("span", .{}) { v => v.text("Hold Jump in air to soar") }
+                        }
+                        v.el("div", .{ class: "pillar" }) { v =>
+                            v.el("strong", .{}) { v => v.text("Awaken") }
+                            v.el("span", .{}) { v => v.text("Light all 7 sun shrines") }
+                        }
+                    }
+                    v.el("button", .{ class: "cta-btn" }) { v =>
+                        v.on(web.CLICK) { _ => .Some(.Start) }
+                        v.text("Step Ashore")
+                    }
+                }
             }
-            v.div(class: "hud-group") { v =>
-                v.button("mute", if s.muted { "🔇" } else { "🔊" }, .ToggleMute, class: "hud-btn", label: "Toggle sound")
-                v.button("reset", "Reset", .Reset, class: "hud-btn")
-            }
-        }
+        } else {
+            // Clean Warm-Cream Gameplay HUD (Zero Debug Clutter)
+            v.el("div", .{ class: "hud-top" }) { v =>
+                v.el("div", .{ class: "cream-pill beacons-pill" }) { v =>
+                    v.el("div", .{ class: "gem-row" }) { v =>
+                        for i in 0u64..7u64 {
+                            let cls = if s.world.pickups[i].taken { "gem gem-lit" } else { "gem" }
+                            v.el("span", .{ class: cls }) { _ => }
+                        }
+                    }
+                    v.el("span", .{ class: "beacon-count" }) { v => v.text("${s.hud_lit}/7") }
+                }
 
-        // Telemetry data attribute for automated browser QA (no JS needed!)
-        v.div(class: "hud-hint") { v =>
-            v.attr("data-pos", "${s.world.player.pos.x},${s.world.player.pos.y},${s.world.player.pos.z}")
-            v.attr("data-state", state_label(s.loc.state))
-            v.attr("data-stars", "${s.world.collected}")
-            v.attr("data-jumps", "${s.world.player.jumps_made}")
-            v.attr("data-steps", "${s.loc.steps_counted}")
-            v.attr("data-frames", "${s.frame_count}")
-            v.text("WASD / Arrows: Move · Space: Jump · Drag or Q/E: Orbit · 0% App JS")
-        }
+                if !s.hud_finished && !s.hud_nearest_name.is_empty() {
+                    v.el("div", .{ class: "cream-pill compass-pill" }) { v =>
+                        v.el("span", .{ class: "compass-dot" }) { v => v.text("✦") }
+                        v.el("span", .{ class: "compass-name" }) { v => v.text(s.hud_nearest_name) }
+                        v.el("span", .{ class: "compass-dist" }) { v => v.text("${s.hud_nearest_dist}m") }
+                    }
+                }
 
-        // Phone-friendly touch controls (48px+ targets)
-        v.div(class: "touch-pad") { v =>
-            v.div(class: "dpad") { v =>
-                v.el("button", .{ key: "t_up", class: "pad-btn pad-up", label: "Forward" }) { v =>
-                    v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(1u8, true)) }
-                    v.on(web.POINTER_UP) { _ => .Some(.TouchDir(1u8, false)) }
-                    v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(1u8, false)) }
-                    v.text("▲")
-                }
-                v.el("button", .{ key: "t_lt", class: "pad-btn pad-lt", label: "Left" }) { v =>
-                    v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(3u8, true)) }
-                    v.on(web.POINTER_UP) { _ => .Some(.TouchDir(3u8, false)) }
-                    v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(3u8, false)) }
-                    v.text("◀")
-                }
-                v.el("button", .{ key: "t_rt", class: "pad-btn pad-rt", label: "Right" }) { v =>
-                    v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(4u8, true)) }
-                    v.on(web.POINTER_UP) { _ => .Some(.TouchDir(4u8, false)) }
-                    v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(4u8, false)) }
-                    v.text("▶")
-                }
-                v.el("button", .{ key: "t_dn", class: "pad-btn pad-dn", label: "Back" }) { v =>
-                    v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(2u8, true)) }
-                    v.on(web.POINTER_UP) { _ => .Some(.TouchDir(2u8, false)) }
-                    v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(2u8, false)) }
-                    v.text("▼")
+                v.el("div", .{ class: "hud-actions" }) { v =>
+                    v.el("button", .{ class: "icon-btn", label: "Toggle Sound" }) { v =>
+                        v.on(web.CLICK) { _ => .Some(.ToggleMute) }
+                        v.text(if s.muted { "🔇" } else { "🔊" })
+                    }
+                    v.el("button", .{ class: "icon-btn", label: "Restart" }) { v =>
+                        v.on(web.CLICK) { _ => .Some(.Reset) }
+                        v.text("↺")
+                    }
                 }
             }
-            v.el("button", .{ key: "t_jmp", class: "jump-btn", label: "Jump" }) { v =>
-                v.on(web.POINTER_DOWN) { _ => .Some(.TouchJump(true)) }
-                v.on(web.POINTER_UP) { _ => .Some(.TouchJump(false)) }
-                v.on(web.POINTER_CANCEL) { _ => .Some(.TouchJump(false)) }
-                v.text("JUMP")
+
+            if s.toast_age < 3.2f32 && !s.toast_text.is_empty() {
+                v.el("div", .{ class: "toast-banner" }) { v => v.text("✦ ${s.toast_text}") }
+            }
+
+            if s.hud_finished {
+                let secs = s.finish_time.to_i64()
+                v.el("div", .{ class: "victory-card" }) { v =>
+                    v.el("h2", .{ class: "victory-title" }) { v => v.text("Sunspire Awakened!") }
+                    v.el("p", .{ class: "victory-sub" }) { v => v.text("All 7 ancient sun beacons lit in ${secs}s.") }
+                    v.el("button", .{ class: "cta-btn" }) { v =>
+                        v.on(web.CLICK) { _ => .Some(.Reset) }
+                        v.text("Explore Again")
+                    }
+                }
+            } else if !s.moved_once {
+                v.el("div", .{ class: "hint-pill" }) { v =>
+                    v.text("WASD Move · Space Jump (hold to Glide) · Drag to Orbit")
+                }
+            }
+
+            // Touch Controls (Phone / Tablet Only — JUMP sits 96px clear of UniKon's corner menu)
+            v.el("div", .{ class: "touch-pad" }) { v =>
+                v.el("div", .{ class: "dpad" }) { v =>
+                    v.el("button", .{ class: "dpad-btn up" }) { v =>
+                        v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(1u8, true)) }
+                        v.on(web.POINTER_UP) { _ => .Some(.TouchDir(1u8, false)) }
+                        v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(1u8, false)) }
+                        v.text("▲")
+                    }
+                    v.el("button", .{ class: "dpad-btn left" }) { v =>
+                        v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(3u8, true)) }
+                        v.on(web.POINTER_UP) { _ => .Some(.TouchDir(3u8, false)) }
+                        v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(3u8, false)) }
+                        v.text("◀")
+                    }
+                    v.el("button", .{ class: "dpad-btn right" }) { v =>
+                        v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(4u8, true)) }
+                        v.on(web.POINTER_UP) { _ => .Some(.TouchDir(4u8, false)) }
+                        v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(4u8, false)) }
+                        v.text("▶")
+                    }
+                    v.el("button", .{ class: "dpad-btn down" }) { v =>
+                        v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(2u8, true)) }
+                        v.on(web.POINTER_UP) { _ => .Some(.TouchDir(2u8, false)) }
+                        v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(2u8, false)) }
+                        v.text("▼")
+                    }
+                }
+                v.el("button", .{ class: if s.hud_gliding { "jump-btn gliding" } else { "jump-btn" } }) { v =>
+                    v.on(web.POINTER_DOWN) { _ => .Some(.TouchJump(true)) }
+                    v.on(web.POINTER_UP) { _ => .Some(.TouchJump(false)) }
+                    v.on(web.POINTER_CANCEL) { _ => .Some(.TouchJump(false)) }
+                    v.text(if s.hud_gliding { "GLIDE" } else { "JUMP" })
+                }
             }
         }
     }

@@ -57,8 +57,8 @@ pub fn main() -> u8 {
         let args = std.os.args()
         if args.len() == 5u64 {
             return unikon_page.write(.{
-                title: "Sunspire 3D — Pure-Blood Game Engine",
-                description: "100% Pure-Blood 3D platformer over anomalyco/blood-web (0% app JS, 0% Quint)",
+                title: "Sunspire Atoll — Pure-Blood 3D Adventure",
+                description: "100% Pure-Blood 3D island adventure over game3d + anomalyco/blood-web (0% app JS, 0% Three.js, 0% Quint)",
                 css: ["examples/sunspire-3d/sunspire.css"],
                 gpu: true,
                 audio: true,

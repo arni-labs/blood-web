@@ -1,0 +1,589 @@
+/// Sculpted Procedural 3D Mesh Library for Pure-Blood UniKon & Kurio games (`pkg/game3d`).
+/// Replaces untextured programmer-art cubes with smooth terrain, beveled hex tiles, curved swaying
+/// palm trees, tropical canopies, volcanic crags, ancient stone arches, wooden piers, outrigger
+/// sailboats, drifting clouds, seabirds, sun crystals, wind-gliders, and a sculpted 10-bone hero.
+namespace game3d
+
+pub const MAT_TERRAIN: f32 = 0.0f32
+pub const MAT_FOLIAGE: f32 = 1.0f32
+pub const MAT_STONE: f32 = 2.0f32
+pub const MAT_WOOD: f32 = 3.0f32
+pub const MAT_CRYSTAL: f32 = 4.0f32
+pub const MAT_CLOTH: f32 = 5.0f32
+
+/// Smooth deterministic hash in `[0, 1]` for organic variation (rocks, palms, foliage, clouds).
+pub fn hash2(x: f32, z: f32) -> f32 {
+    let s = std.f32.sin(x * 127.1f32 + z * 311.7f32) * 43758.5453f32
+    s - std.f32.floor(s)
+}
+
+pub fn smoothstepf(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = clampf((x - e0) / (e1 - e0), 0.0f32, 1.0f32)
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+
+/// Shared continuous volcanic-and-coral island heightfield (`y = 0` is lagoon sea level).
+/// Both `add_island_terrain` and `physics.blood` sample this exact function so feet and props
+/// rest cleanly on every slope, beach, ridge, and summit plateau.
+pub fn island_height(x: f32, z: f32) -> f32 {
+    let r = std.f32.sqrt(x * x + z * z)
+    let ang = std.f32.atan2(z, x)
+    // Organic coastline: gentle coves + southern coral bay + northern headland.
+    let coast = 27.5f32
+        + std.f32.sin(ang * 3.0f32 + 0.6f32) * 2.8f32
+        + std.f32.cos(ang * 5.0f32 - 1.1f32) * 1.4f32
+        - smoothstepf(0.35f32, 0.95f32, std.f32.sin(ang)) * 3.4f32
+    let edge = 1.0f32 - smoothstepf(coast - 7.5f32, coast + 1.5f32, r)
+    if edge <= 0.001f32 { return -2.2f32 }
+
+    // Base sandy shore rising into lush rolling meadow.
+    let base = -2.2f32 + edge * 3.35f32
+    let undul = (std.f32.sin(x * 0.17f32 + 0.4f32) * std.f32.cos(z * 0.15f32 - 0.3f32) * 0.65f32
+        + std.f32.sin((x - z) * 0.24f32) * 0.32f32) * smoothstepf(0.25f32, 0.75f32, edge)
+
+    // Central terraced Sunspire summit hill (around x=0, z=-2).
+    let d_summit = std.f32.sqrt(x * x + (z + 2.0f32) * (z + 2.0f32))
+    let summit = (1.0f32 - smoothstepf(4.2f32, 14.5f32, d_summit)) * 5.4f32
+
+    // West basalt ridge (x=-12, z=-7) & East lookout bluff (x=13, z=-5).
+    let d_west = std.f32.sqrt((x + 12.5f32) * (x + 12.5f32) + (z + 7.5f32) * (z + 7.5f32))
+    let west = (1.0f32 - smoothstepf(2.4f32, 9.2f32, d_west)) * 3.8f32
+    let d_east = std.f32.sqrt((x - 13.0f32) * (x - 13.0f32) + (z + 5.5f32) * (z + 5.5f32))
+    let east = (1.0f32 - smoothstepf(2.6f32, 9.5f32, d_east)) * 3.2f32
+
+    // Flatten the southern spawn plaza gently near (0, 12) so the explorer lands on a wide sandy cove.
+    let d_cove = std.f32.sqrt(x * x + (z - 12.5f32) * (z - 12.5f32))
+    let h = base + undul + summit + west + east
+    let cove_blend = 1.0f32 - smoothstepf(2.8f32, 7.2f32, d_cove)
+    lerpf(h, 1.15f32, cove_blend * 0.75f32)
+}
+
+pub fn island_normal(x: f32, z: f32) -> Vec3 {
+    let e = 0.35f32
+    let hl = island_height(x - e, z)
+    let hr = island_height(x + e, z)
+    let hd = island_height(x, z - e)
+    let hu = island_height(x, z + e)
+    vec3(hl - hr, 2.0f32 * e, hd - hu).norm()
+}
+
+/// Extended vertex push packing material ID (`a_joints.z`), wind sway (`a_joints.w`), and AO (`a_col.a`).
+pub fn MeshBuilder.push_v(
+    mut mb: MeshBuilder, p: Vec3, n: Vec3, r: f32, g: f32, b: f32,
+    ao: f32 = 1.0f32, bone: u32 = 0u32, mat: f32 = 0.0f32, wind: f32 = 0.0f32
+) -> u16 {
+    let idx = mb.vcount.to_u16()
+    push_f32_le(mut mb.verts, p.x); push_f32_le(mut mb.verts, p.y); push_f32_le(mut mb.verts, p.z)
+    push_f32_le(mut mb.verts, n.x); push_f32_le(mut mb.verts, n.y); push_f32_le(mut mb.verts, n.z)
+    push_f32_le(mut mb.verts, r); push_f32_le(mut mb.verts, g); push_f32_le(mut mb.verts, b); push_f32_le(mut mb.verts, ao)
+    push_f32_le(mut mb.verts, bone.to_f32()); push_f32_le(mut mb.verts, 0.0f32)
+    push_f32_le(mut mb.verts, mat); push_f32_le(mut mb.verts, wind)
+    push_f32_le(mut mb.verts, 1.0f32); push_f32_le(mut mb.verts, 0.0f32)
+    mb.vcount += 1u32
+    idx
+}
+
+pub fn MeshBuilder.tri(mut mb: MeshBuilder, i0: u16, i1: u16, i2: u16) {
+    mb.indices.push_u16_le(i0); mb.indices.push_u16_le(i1); mb.indices.push_u16_le(i2)
+    mb.icount += 3u32
+}
+
+pub fn MeshBuilder.quad_ex(
+    mut mb: MeshBuilder, p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3,
+    r: f32, g: f32, b: f32, ao: f32 = 1.0f32, bone: u32 = 0u32, mat: f32 = 0.0f32, wind: f32 = 0.0f32
+) {
+    let n = p1.sub(p0).cross(p2.sub(p0)).norm()
+    let i0 = mb.push_v(p0, n, r, g, b, ao, bone, mat, wind)
+    let i1 = mb.push_v(p1, n, r, g, b, ao, bone, mat, wind)
+    let i2 = mb.push_v(p2, n, r, g, b, ao, bone, mat, wind)
+    let i3 = mb.push_v(p3, n, r, g, b, ao, bone, mat, wind)
+    mb.tri(i0, i1, i2); mb.tri(i0, i2, i3)
+}
+
+/// Smooth UV ellipsoid/sphere with vertical sunlit-to-shaded AO gradient (heads, foliage puffs, boulders, clouds).
+pub fn MeshBuilder.add_ellipsoid(
+    mut mb: MeshBuilder, c: Vec3, rad: Vec3, segs: u32, rings: u32,
+    r: f32, g: f32, b: f32, ao_bot: f32 = 0.70f32, bone: u32 = 0u32, mat: f32 = 0.0f32, wind: f32 = 0.0f32
+) {
+    let base = mb.vcount.to_u16()
+    let cols = segs + 1u32
+    for iy in 0u32..(rings + 1u32) {
+        let v = iy.to_f32() / rings.to_f32()
+        let phi = v * PI
+        let sp = std.f32.sin(phi)
+        let cp = std.f32.cos(phi)
+        let ao = lerpf(ao_bot, 1.0f32, clampf(cp * 0.5f32 + 0.55f32, 0.0f32, 1.0f32))
+        let shade = lerpf(0.84f32, 1.05f32, cp * 0.5f32 + 0.5f32)
+        for ix in 0u32..cols {
+            let u = ix.to_f32() / segs.to_f32()
+            let th = u * TAU
+            let nx = sp * std.f32.cos(th)
+            let ny = cp
+            let nz = sp * std.f32.sin(th)
+            let p = vec3(c.x + nx * rad.x, c.y + ny * rad.y, c.z + nz * rad.z)
+            let n = vec3(nx / maxf(rad.x, 0.01f32), ny / maxf(rad.y, 0.01f32), nz / maxf(rad.z, 0.01f32)).norm()
+            let _ = mb.push_v(p, n, minf(1.0f32, r * shade), minf(1.0f32, g * shade), minf(1.0f32, b * shade), ao, bone, mat, wind)
+        }
+    }
+    for iy in 0u32..rings {
+        for ix in 0u32..segs {
+            let a = base + (iy * cols + ix).to_u16()
+            let b0 = a + 1u16
+            let c0 = a + cols.to_u16()
+            let d = c0 + 1u16
+            mb.tri(a, b0, c0)
+            mb.tri(b0, d, c0)
+        }
+    }
+}
+
+/// Tapered smooth cylinder/frustum between arbitrary 3D endpoints `p0 -> p1` (trunks, limbs, pillars, hats).
+pub fn MeshBuilder.add_tube(
+    mut mb: MeshBuilder, p0: Vec3, p1: Vec3, r0: f32, r1: f32, segs: u32,
+    col0: Vec3, col1: Vec3, cap_top: bool = true,
+    bone: u32 = 0u32, mat: f32 = 0.0f32, w0: f32 = 0.0f32, w1: f32 = 0.0f32
+) {
+    let axis = p1.sub(p0)
+    let len = axis.len()
+    if len < 0.0001f32 { return }
+    let up = axis.scale(1.0f32 / len)
+    let ref_v = if absf(up.y) < 0.92f32 { Vec3.up() } else { vec3(1.0f32, 0.0f32, 0.0f32) }
+    let right = up.cross(ref_v).norm()
+    let fwd = right.cross(up).norm()
+    let base = mb.vcount.to_u16()
+    let cols = segs + 1u32
+
+    for ix in 0u32..cols {
+        let th = (ix.to_f32() / segs.to_f32()) * TAU
+        let cs = std.f32.cos(th)
+        let sn = std.f32.sin(th)
+        let rad_dir = right.scale(cs).add(fwd.scale(sn))
+        let _ = mb.push_v(p0.add(rad_dir.scale(r0)), rad_dir, col0.x, col0.y, col0.z, 0.80f32, bone, mat, w0)
+        let _ = mb.push_v(p1.add(rad_dir.scale(r1)), rad_dir, col1.x, col1.y, col1.z, 1.0f32, bone, mat, w1)
+    }
+    for ix in 0u32..segs {
+        let a = base + (ix * 2u32).to_u16()
+        let b = a + 1u16
+        let c = a + 2u16
+        let d = a + 3u16
+        mb.tri(a, b, c)
+        mb.tri(b, d, c)
+    }
+    if cap_top && r1 > 0.005f32 {
+        let ctr = mb.push_v(p1, up, col1.x, col1.y, col1.z, 1.0f32, bone, mat, w1)
+        let ring = mb.vcount.to_u16()
+        for ix in 0u32..cols {
+            let th = (ix.to_f32() / segs.to_f32()) * TAU
+            let rad_dir = right.scale(std.f32.cos(th)).add(fwd.scale(std.f32.sin(th)))
+            let _ = mb.push_v(p1.add(rad_dir.scale(r1)), up, col1.x, col1.y, col1.z, 1.0f32, bone, mat, w1)
+        }
+        for ix in 0u32..segs {
+            mb.tri(ctr, ring + ix.to_u16() + 1u16, ring + ix.to_u16())
+        }
+    }
+}
+
+/// Beveled hexagonal terrain tile (reusable for hex-island games like Lost in Kona as well as ruins/dais).
+pub fn MeshBuilder.add_hex_tile(
+    mut mb: MeshBuilder, cx: f32, cz: f32, radius: f32, y_bot: f32, y_top: f32,
+    top_col: Vec3, side_col: Vec3, mat: f32 = 2.0f32
+) {
+    let bevel = minf(0.14f32, (y_top - y_bot) * 0.25f32)
+    let r_in = radius - bevel * 0.85f32
+    let ctr = mb.push_v(vec3(cx, y_top, cz), Vec3.up(), top_col.x, top_col.y, top_col.z, 1.0f32, 0u32, mat, 0.0f32)
+    let ring_top: Vec<u16> = []
+    for i in 0u32..6u32 {
+        let th = (i.to_f32() / 6.0f32) * TAU + 0.5235988f32
+        let px = cx + std.f32.cos(th) * r_in
+        let pz = cz + std.f32.sin(th) * r_in
+        ring_top.push(mb.push_v(vec3(px, y_top, pz), Vec3.up(), top_col.x, top_col.y, top_col.z, 0.96f32, 0u32, mat, 0.0f32))
+    }
+    for i in 0u64..6u64 {
+        let j = (i + 1u64) % 6u64
+        mb.tri(ctr, ring_top[j], ring_top[i])
+    }
+    for i in 0u32..6u32 {
+        let th0 = (i.to_f32() / 6.0f32) * TAU + 0.5235988f32
+        let th1 = (((i + 1u32) % 6u32).to_f32() / 6.0f32) * TAU + 0.5235988f32
+        let c0 = std.f32.cos(th0); let s0 = std.f32.sin(th0)
+        let c1 = std.f32.cos(th1); let s1 = std.f32.sin(th1)
+        let t0 = vec3(cx + c0 * r_in, y_top, cz + s0 * r_in)
+        let t1 = vec3(cx + c1 * r_in, y_top, cz + s1 * r_in)
+        let m0 = vec3(cx + c0 * radius, y_top - bevel, cz + s0 * radius)
+        let m1 = vec3(cx + c1 * radius, y_top - bevel, cz + s1 * radius)
+        let b0 = vec3(cx + c0 * radius, y_bot, cz + s0 * radius)
+        let b1 = vec3(cx + c1 * radius, y_bot, cz + s1 * radius)
+        mb.quad_ex(m0, t0, t1, m1, lerpf(side_col.x, top_col.x, 0.5f32), lerpf(side_col.y, top_col.y, 0.5f32), lerpf(side_col.z, top_col.z, 0.5f32), 0.94f32, 0u32, mat, 0.0f32)
+        mb.quad_ex(b0, m0, m1, b1, side_col.x, side_col.y, side_col.z, 0.80f32, 0u32, mat, 0.0f32)
+    }
+}
+
+/// Builds the smooth sculpted tropical-volcanic island terrain mesh with biome vertex colors & AO.
+pub fn MeshBuilder.add_island_terrain(mut mb: MeshBuilder, grid_n: u32, half_size: f32) {
+    let base = mb.vcount.to_u16()
+    let cols = grid_n + 1u32
+    let step = (half_size * 2.0f32) / grid_n.to_f32()
+    for iz in 0u32..cols {
+        let z = -half_size + iz.to_f32() * step
+        for ix in 0u32..cols {
+            let x = -half_size + ix.to_f32() * step
+            let y = island_height(x, z)
+            let n = island_normal(x, z)
+            let slope = 1.0f32 - clampf(n.y, 0.0f32, 1.0f32)
+
+            // Biome palette: warm golden coral sand -> lush sunlit tropical meadow -> rich forest -> volcanic basalt -> sunlit summit stone.
+            let wet = vec3(0.76f32, 0.66f32, 0.44f32)
+            let sand = vec3(0.96f32, 0.86f32, 0.58f32)
+            let meadow = vec3(0.28f32, 0.68f32, 0.26f32)
+            let upland = vec3(0.19f32, 0.54f32, 0.24f32)
+            let rock = vec3(0.42f32, 0.40f32, 0.42f32)
+            let summit_stone = vec3(0.80f32, 0.74f32, 0.60f32)
+
+            let t_sand = smoothstepf(-0.35f32, 0.45f32, y)
+            let t_grass = smoothstepf(0.85f32, 2.05f32, y)
+            let t_up = smoothstepf(3.2f32, 6.2f32, y)
+            let t_rock = smoothstepf(0.20f32, 0.48f32, slope)
+            let t_summit = smoothstepf(5.8f32, 6.9f32, y) * (1.0f32 - t_rock)
+
+            let col = wet.lerp(sand, t_sand)
+                .lerp(meadow, t_grass)
+                .lerp(upland, t_up * 0.65f32)
+                .lerp(rock, t_rock)
+                .lerp(summit_stone, t_summit * 0.75f32)
+
+            let ao = clampf(0.78f32 + n.y * 0.22f32 - t_rock * 0.10f32, 0.62f32, 1.0f32)
+            let _ = mb.push_v(vec3(x, y, z), n, col.x, col.y, col.z, ao, 0u32, MAT_TERRAIN, 0.0f32)
+        }
+    }
+    for iz in 0u32..grid_n {
+        for ix in 0u32..grid_n {
+            let a = base + (iz * cols + ix).to_u16()
+            let b = a + 1u16
+            let c = a + cols.to_u16()
+            let d = c + 1u16
+            mb.tri(a, c, b)
+            mb.tri(b, c, d)
+        }
+    }
+}
+
+/// Curved segmented tropical palm tree with arched, drooping, wind-swaying fronds and coconuts.
+pub fn MeshBuilder.add_palm_tree(mut mb: MeshBuilder, x: f32, y: f32, z: f32, h: f32, lean_x: f32, lean_z: f32, seed: f32) {
+    let segs: u32 = 5u32
+    let prev = vec3(x, y - 0.15f32, z)
+    let prev_r = 0.27f32
+    let bark_lo = vec3(0.46f32, 0.34f32, 0.22f32)
+    let bark_hi = vec3(0.58f32, 0.44f32, 0.29f32)
+    for i in 1u32..(segs + 1u32) {
+        let t = i.to_f32() / segs.to_f32()
+        let curve = t * t
+        let next = vec3(x + lean_x * curve, y + h * t, z + lean_z * curve)
+        let next_r = lerpf(0.26f32, 0.11f32, t)
+        let w0 = (i - 1u32).to_f32() / segs.to_f32() * 0.22f32
+        let w1 = t * 0.28f32
+        mb.add_tube(prev, next, prev_r, next_r, 6u32, bark_lo.lerp(bark_hi, t * 0.6f32), bark_lo.lerp(bark_hi, t), i == segs, 0u32, MAT_WOOD, w0, w1)
+        prev = next
+        prev_r = next_r
+    }
+    let crown = prev
+    // Cluster of 3 coconuts tucked right beneath the crown.
+    for ci in 0u32..3u32 {
+        let ca = seed + ci.to_f32() * 2.1f32
+        let cp = crown.add(vec3(std.f32.cos(ca) * 0.19f32, -0.14f32, std.f32.sin(ca) * 0.19f32))
+        mb.add_ellipsoid(cp, vec3(0.13f32, 0.15f32, 0.13f32), 6u32, 4u32, 0.38f32, 0.24f32, 0.12f32, 0.70f32, 0u32, MAT_WOOD, 0.26f32)
+    }
+    // 7 arched drooping palm fronds with two-sided ribbons & strong wind sway at tips.
+    for fi in 0u32..7u32 {
+        let yaw = seed + (fi.to_f32() / 7.0f32) * TAU + (hash2(seed, fi.to_f32()) - 0.5f32) * 0.25f32
+        let dx = std.f32.cos(yaw)
+        let dz = std.f32.sin(yaw)
+        let px = 0.0f32 - dz
+        let pz = dx
+        let flen = lerpf(2.3f32, 3.1f32, hash2(fi.to_f32() * 3.1f32, seed))
+        let p_c = crown
+        let p_l = crown
+        let p_r = crown
+        for si in 1u32..5u32 {
+            let t = si.to_f32() / 4.0f32
+            let arch_y = std.f32.sin(t * 2.2f32) * 0.85f32 - t * t * 1.15f32
+            let reach = t * flen
+            let width = std.f32.sin(t * PI) * 0.48f32 + 0.04f32
+            let droop = width * 0.35f32
+            let n_c = vec3(crown.x + dx * reach, crown.y + arch_y, crown.z + dz * reach)
+            let n_l = vec3(n_c.x + px * width, n_c.y - droop, n_c.z + pz * width)
+            let n_r = vec3(n_c.x - px * width, n_c.y - droop, n_c.z - pz * width)
+            let col = vec3(0.18f32, 0.58f32, 0.20f32).lerp(vec3(0.46f32, 0.78f32, 0.24f32), t)
+            let wind = 0.28f32 + t * 0.72f32
+            // Two angled leaf planes per segment (visible from above & below).
+            mb.quad_ex(p_c, n_c, n_l, p_l, col.x, col.y, col.z, lerpf(0.80f32, 1.0f32, t), 0u32, MAT_FOLIAGE, wind)
+            mb.quad_ex(p_l, n_l, n_c, p_c, col.x * 0.85f32, col.y * 0.88f32, col.z * 0.82f32, 0.78f32, 0u32, MAT_FOLIAGE, wind)
+            mb.quad_ex(p_c, p_r, n_r, n_c, col.x * 0.96f32, col.y * 0.98f32, col.z * 0.94f32, lerpf(0.80f32, 1.0f32, t), 0u32, MAT_FOLIAGE, wind)
+            mb.quad_ex(n_c, n_r, p_r, p_c, col.x * 0.84f32, col.y * 0.86f32, col.z * 0.80f32, 0.78f32, 0u32, MAT_FOLIAGE, wind)
+            p_c = n_c; p_l = n_l; p_r = n_r
+        }
+    }
+}
+
+/// Sculpted tropical canopy tree (curved trunk + layered organic foliage puffs with sunlit crown).
+pub fn MeshBuilder.add_tropical_tree(mut mb: MeshBuilder, x: f32, y: f32, z: f32, h: f32, seed: f32) {
+    let top = vec3(x + (hash2(seed, 1.0f32) - 0.5f32) * 0.45f32, y + h * 0.58f32, z + (hash2(seed, 2.0f32) - 0.5f32) * 0.45f32)
+    mb.add_tube(vec3(x, y - 0.15f32, z), top, 0.28f32, 0.15f32, 7u32, vec3(0.42f32, 0.28f32, 0.17f32), vec3(0.50f32, 0.35f32, 0.22f32), true, 0u32, MAT_WOOD, 0.0f32, 0.15f32)
+    let r = h * 0.34f32
+    mb.add_ellipsoid(top.add(vec3(0.0f32, r * 0.55f32, 0.0f32)), vec3(r * 1.15f32, r * 0.82f32, r * 1.15f32), 10u32, 6u32, 0.18f32, 0.58f32, 0.24f32, 0.65f32, 0u32, MAT_FOLIAGE, 0.48f32)
+    for i in 0u32..4u32 {
+        let a = seed + i.to_f32() * 1.57f32
+        let off = vec3(std.f32.cos(a) * r * 0.65f32, r * (0.28f32 + hash2(seed, i.to_f32()) * 0.45f32), std.f32.sin(a) * r * 0.65f32)
+        let cr = r * lerpf(0.62f32, 0.82f32, hash2(i.to_f32(), seed))
+        mb.add_ellipsoid(top.add(off), vec3(cr, cr * 0.76f32, cr), 8u32, 5u32, 0.26f32, 0.68f32, 0.26f32, 0.70f32, 0u32, MAT_FOLIAGE, 0.62f32)
+    }
+}
+
+/// Sculpted mossy volcanic boulder cluster.
+pub fn MeshBuilder.add_boulder_cluster(mut mb: MeshBuilder, x: f32, y: f32, z: f32, s: f32, seed: f32) {
+    mb.add_ellipsoid(vec3(x, y + s * 0.28f32, z), vec3(s * 0.95f32, s * 0.62f32, s * 0.82f32), 7u32, 5u32, 0.45f32, 0.44f32, 0.43f32, 0.66f32, 0u32, MAT_STONE, 0.0f32)
+    let a = seed * 3.7f32
+    mb.add_ellipsoid(vec3(x + std.f32.cos(a) * s * 0.72f32, y + s * 0.16f32, z + std.f32.sin(a) * s * 0.72f32), vec3(s * 0.56f32, s * 0.42f32, s * 0.50f32), 6u32, 4u32, 0.38f32, 0.43f32, 0.36f32, 0.68f32, 0u32, MAT_STONE, 0.0f32)
+    mb.add_ellipsoid(vec3(x - std.f32.sin(a) * s * 0.55f32, y + s * 0.12f32, z + std.f32.cos(a) * s * 0.55f32), vec3(s * 0.40f32, s * 0.30f32, s * 0.44f32), 6u32, 4u32, 0.50f32, 0.48f32, 0.45f32, 0.72f32, 0u32, MAT_STONE, 0.0f32)
+}
+
+/// Ancient carved stone island archway with stepped plinths, fluted columns, and keystone lintel.
+pub fn MeshBuilder.add_stone_arch(mut mb: MeshBuilder, cx: f32, y: f32, cz: f32, span: f32, h: f32, yaw: f32) {
+    let rx = std.f32.cos(yaw)
+    let rz = std.f32.sin(yaw)
+    let half = span * 0.5f32
+    let st_lo = vec3(0.62f32, 0.59f32, 0.52f32)
+    let st_hi = vec3(0.84f32, 0.79f32, 0.68f32)
+    for side in [-1.0f32, 1.0f32] {
+        let px = cx + rx * half * side
+        let pz = cz + rz * half * side
+        mb.add_hex_tile(px, pz, 0.72f32, y - 0.5f32, y + 0.42f32, st_hi, st_lo, MAT_STONE)
+        mb.add_tube(vec3(px, y + 0.40f32, pz), vec3(px, y + h, pz), 0.42f32, 0.34f32, 8u32, st_lo, st_hi, true, 0u32, MAT_STONE, 0.0f32, 0.0f32)
+        mb.add_hex_tile(px, pz, 0.56f32, y + h - 0.10f32, y + h + 0.25f32, st_hi, st_lo, MAT_STONE)
+    }
+    // Arched carved stone lintel spanning the two columns.
+    let p_l = vec3(cx - rx * (half + 0.45f32), y + h + 0.48f32, cz - rz * (half + 0.45f32))
+    let p_r = vec3(cx + rx * (half + 0.45f32), y + h + 0.48f32, cz + rz * (half + 0.45f32))
+    mb.add_tube(p_l, p_r, 0.36f32, 0.36f32, 6u32, st_hi, st_hi, true, 0u32, MAT_STONE, 0.0f32, 0.0f32)
+    // Crown keystone ornament.
+    mb.add_ellipsoid(vec3(cx, y + h + 0.96f32, cz), vec3(0.45f32, 0.32f32, 0.45f32), 8u32, 5u32, 0.92f32, 0.78f32, 0.42f32, 0.85f32, 0u32, MAT_STONE, 0.0f32)
+}
+
+/// Ancient circular Sun Beacon Shrine dais (stepped hex stone base + carved ring pedestal).
+pub fn MeshBuilder.add_beacon_shrine(mut mb: MeshBuilder, x: f32, y: f32, z: f32) {
+    let warm = vec3(0.86f32, 0.81f32, 0.70f32)
+    let shade = vec3(0.60f32, 0.56f32, 0.48f32)
+    let gold = vec3(0.92f32, 0.76f32, 0.34f32)
+    mb.add_hex_tile(x, z, 2.15f32, y - 0.9f32, y + 0.24f32, warm, shade, MAT_STONE)
+    mb.add_hex_tile(x, z, 1.35f32, y + 0.20f32, y + 0.48f32, gold.lerp(warm, 0.55f32), shade, MAT_STONE)
+    for i in 0u32..3u32 {
+        let a = i.to_f32() * 2.094395f32 + 0.4f32
+        let px = x + std.f32.cos(a) * 1.55f32
+        let pz = z + std.f32.sin(a) * 1.55f32
+        mb.add_tube(vec3(px, y + 0.20f32, pz), vec3(px, y + 1.25f32, pz), 0.19f32, 0.13f32, 6u32, shade, warm, true, 0u32, MAT_STONE, 0.0f32, 0.0f32)
+    }
+}
+
+/// Weathered wooden tropical pier with lashed pilings extending into the turquoise lagoon.
+pub fn MeshBuilder.add_wooden_pier(mut mb: MeshBuilder, x: f32, y: f32, z: f32, planks: u32) {
+    let wood_a = vec3(0.62f32, 0.45f32, 0.28f32)
+    let wood_b = vec3(0.54f32, 0.38f32, 0.23f32)
+    let post = vec3(0.42f32, 0.29f32, 0.18f32)
+    for i in 0u32..planks {
+        let pz = z + i.to_f32() * 0.72f32
+        let col = if i % 2u32 == 0u32 { wood_a } else { wood_b }
+        mb.add_box_cs(vec3(x, y, pz), vec3(2.8f32, 0.14f32, 0.62f32), col.x, col.y, col.z, 0u32)
+        if i % 3u32 == 0u32 || i + 1u32 == planks {
+            mb.add_tube(vec3(x - 1.28f32, y - 2.2f32, pz), vec3(x - 1.28f32, y + 0.58f32, pz), 0.13f32, 0.11f32, 6u32, post, wood_a, true, 0u32, MAT_WOOD, 0.0f32, 0.0f32)
+            mb.add_tube(vec3(x + 1.28f32, y - 2.2f32, pz), vec3(x + 1.28f32, y + 0.58f32, pz), 0.13f32, 0.11f32, 6u32, post, wood_a, true, 0u32, MAT_WOOD, 0.0f32, 0.0f32)
+        }
+    }
+}
+
+/// Sculpted Polynesian outrigger sailboat moored in the lagoon (curved hull + coral sail).
+pub fn MeshBuilder.add_outrigger_boat(mut mb: MeshBuilder, x: f32, y: f32, z: f32) {
+    // Tapered canoe hull
+    mb.add_ellipsoid(vec3(x, y + 0.15f32, z), vec3(0.62f32, 0.32f32, 2.15f32), 10u32, 6u32, 0.56f32, 0.34f32, 0.18f32, 0.72f32, 0u32, MAT_WOOD, 0.06f32)
+    // Outrigger float & crossbeams
+    mb.add_ellipsoid(vec3(x + 1.55f32, y + 0.08f32, z), vec3(0.18f32, 0.15f32, 1.55f32), 7u32, 4u32, 0.72f32, 0.54f32, 0.32f32, 0.80f32, 0u32, MAT_WOOD, 0.06f32)
+    mb.add_tube(vec3(x + 0.25f32, y + 0.32f32, z - 0.65f32), vec3(x + 1.55f32, y + 0.18f32, z - 0.65f32), 0.05f32, 0.05f32, 5u32, vec3(0.68f32, 0.52f32, 0.32f32), vec3(0.68f32, 0.52f32, 0.32f32), true, 0u32, MAT_WOOD, 0.06f32, 0.06f32)
+    mb.add_tube(vec3(x + 0.25f32, y + 0.32f32, z + 0.65f32), vec3(x + 1.55f32, y + 0.18f32, z + 0.65f32), 0.05f32, 0.05f32, 5u32, vec3(0.68f32, 0.52f32, 0.32f32), vec3(0.68f32, 0.52f32, 0.32f32), true, 0u32, MAT_WOOD, 0.06f32, 0.06f32)
+    // Mast + billowing coral-red sail
+    mb.add_tube(vec3(x, y + 0.25f32, z - 0.15f32), vec3(x, y + 3.45f32, z - 0.15f32), 0.06f32, 0.04f32, 6u32, vec3(0.50f32, 0.34f32, 0.20f32), vec3(0.62f32, 0.46f32, 0.28f32), true, 0u32, MAT_WOOD, 0.06f32, 0.16f32)
+    let p0 = vec3(x, y + 0.72f32, z - 0.12f32)
+    let p1 = vec3(x + 0.22f32, y + 0.80f32, z + 1.48f32)
+    let p2 = vec3(x + 0.30f32, y + 2.35f32, z + 0.82f32)
+    let p3 = vec3(x, y + 3.30f32, z - 0.12f32)
+    mb.quad_ex(p0, p1, p2, p3, 0.94f32, 0.42f32, 0.24f32, 0.96f32, 0u32, MAT_CLOTH, 0.45f32)
+    mb.quad_ex(p3, p2, p1, p0, 0.86f32, 0.36f32, 0.20f32, 0.92f32, 0u32, MAT_CLOTH, 0.45f32)
+}
+
+/// Soft stylized multi-puff cloud floating over the ocean.
+pub fn MeshBuilder.add_cloud_puff(mut mb: MeshBuilder, x: f32, y: f32, z: f32, s: f32) {
+    mb.add_ellipsoid(vec3(x, y, z), vec3(s * 1.35f32, s * 0.62f32, s * 0.95f32), 8u32, 5u32, 0.99f32, 0.98f32, 0.95f32, 0.94f32, 0u32, MAT_CLOTH, 0.18f32)
+    mb.add_ellipsoid(vec3(x - s * 0.95f32, y - s * 0.08f32, z + s * 0.15f32), vec3(s * 0.85f32, s * 0.48f32, s * 0.72f32), 7u32, 5u32, 0.98f32, 0.97f32, 0.94f32, 0.92f32, 0u32, MAT_CLOTH, 0.18f32)
+    mb.add_ellipsoid(vec3(x + s * 0.95f32, y - s * 0.06f32, z - s * 0.10f32), vec3(s * 0.90f32, s * 0.52f32, s * 0.74f32), 7u32, 5u32, 0.99f32, 0.98f32, 0.95f32, 0.94f32, 0u32, MAT_CLOTH, 0.18f32)
+}
+
+/// Lush tropical hibiscus bush & colorful blossom cluster for beach paths and shrines.
+pub fn MeshBuilder.add_flower_cluster(mut mb: MeshBuilder, x: f32, y: f32, z: f32, seed: f32) {
+    mb.add_ellipsoid(vec3(x, y + 0.24f32, z), vec3(0.58f32, 0.34f32, 0.55f32), 7u32, 4u32, 0.16f32, 0.56f32, 0.22f32, 0.72f32, 0u32, MAT_FOLIAGE, 0.25f32)
+    for i in 0u32..3u32 {
+        let a = seed + i.to_f32() * 2.1f32
+        let fx = x + std.f32.cos(a) * 0.32f32
+        let fz = z + std.f32.sin(a) * 0.32f32
+        let col = if i == 0u32 { vec3(0.98f32, 0.34f32, 0.44f32) } else if i == 1u32 { vec3(1.0f32, 0.78f32, 0.22f32) } else { vec3(0.98f32, 0.52f32, 0.28f32) }
+        mb.add_ellipsoid(vec3(fx, y + 0.48f32, fz), vec3(0.14f32, 0.10f32, 0.14f32), 6u32, 4u32, col.x, col.y, col.z, 0.95f32, 0u32, MAT_FOLIAGE, 0.32f32)
+    }
+}
+
+/// Sculpted 10-bone GPU-skinned island explorer (rounded head, woven sunhat with coral ribbon,
+/// expressive eyes, tapered teal tunic, coral scarf, rounded pack + bedroll, tapered limbs & boots).
+pub fn build_sculpted_hero_mesh() -> MeshData {
+    let mb = MeshBuilder.new()
+    let skin = vec3(0.95f32, 0.79f32, 0.66f32)
+    let tunic_lo = vec3(0.10f32, 0.54f32, 0.64f32)
+    let tunic_hi = vec3(0.16f32, 0.68f32, 0.74f32)
+    let scarf = vec3(0.95f32, 0.40f32, 0.24f32)
+    let pants = vec3(0.24f32, 0.30f32, 0.44f32)
+    let boot = vec3(0.52f32, 0.30f32, 0.17f32)
+    let hat = vec3(0.95f32, 0.84f32, 0.52f32)
+
+    // 0 Pelvis & belt
+    mb.add_ellipsoid(vec3(0.0f32, 0.82f32, 0.0f32), vec3(0.22f32, 0.14f32, 0.17f32), 10u32, 6u32, 0.32f32, 0.24f32, 0.18f32, 0.82f32, 0u32, MAT_CLOTH, 0.0f32)
+    // 1 Tapered tunic torso + coral scarf collar
+    mb.add_tube(vec3(0.0f32, 0.86f32, 0.0f32), vec3(0.0f32, 1.35f32, 0.0f32), 0.23f32, 0.19f32, 10u32, tunic_lo, tunic_hi, true, 1u32, MAT_CLOTH, 0.0f32, 0.0f32)
+    mb.add_ellipsoid(vec3(0.0f32, 1.35f32, 0.0f32), vec3(0.22f32, 0.075f32, 0.20f32), 10u32, 5u32, scarf.x, scarf.y, scarf.z, 0.90f32, 1u32, MAT_CLOTH, 0.0f32)
+    // 2 Rounded head, woven tropical sunhat + coral band, rosy cheeks & bright eyes (-Z forward)
+    mb.add_ellipsoid(vec3(0.0f32, 1.59f32, 0.0f32), vec3(0.20f32, 0.21f32, 0.20f32), 12u32, 8u32, skin.x, skin.y, skin.z, 0.82f32, 2u32, MAT_CLOTH, 0.0f32)
+    // Sunhat wide brim + domed crown + coral ribbon
+    mb.add_tube(vec3(0.0f32, 1.73f32, 0.0f32), vec3(0.0f32, 1.76f32, 0.0f32), 0.40f32, 0.37f32, 14u32, hat.scale(0.92f32), hat, true, 2u32, MAT_WOOD, 0.0f32, 0.0f32)
+    mb.add_tube(vec3(0.0f32, 1.75f32, 0.0f32), vec3(0.0f32, 1.81f32, 0.0f32), 0.23f32, 0.22f32, 12u32, scarf, scarf, false, 2u32, MAT_CLOTH, 0.0f32, 0.0f32)
+    mb.add_ellipsoid(vec3(0.0f32, 1.83f32, 0.0f32), vec3(0.22f32, 0.13f32, 0.22f32), 12u32, 6u32, hat.x, hat.y, hat.z, 0.88f32, 2u32, MAT_WOOD, 0.0f32)
+    // Eyes
+    mb.add_ellipsoid(vec3(-0.075f32, 1.61f32, -0.18f32), vec3(0.028f32, 0.036f32, 0.022f32), 6u32, 4u32, 0.10f32, 0.12f32, 0.16f32, 1.0f32, 2u32, MAT_CLOTH, 0.0f32)
+    mb.add_ellipsoid(vec3(0.075f32, 1.61f32, -0.18f32), vec3(0.028f32, 0.036f32, 0.022f32), 6u32, 4u32, 0.10f32, 0.12f32, 0.16f32, 1.0f32, 2u32, MAT_CLOTH, 0.0f32)
+    // 3 Left Arm & 4 Right Arm (rounded shoulders + tapered sleeves + rounded hands)
+    mb.add_ellipsoid(vec3(-0.24f32, 1.30f32, 0.0f32), vec3(0.095f32, 0.095f32, 0.095f32), 8u32, 5u32, tunic_hi.x, tunic_hi.y, tunic_hi.z, 0.90f32, 3u32, MAT_CLOTH, 0.0f32)
+    mb.add_tube(vec3(-0.26f32, 1.30f32, 0.0f32), vec3(-0.29f32, 0.92f32, 0.0f32), 0.080f32, 0.062f32, 8u32, tunic_hi, tunic_lo, true, 3u32, MAT_CLOTH, 0.0f32, 0.0f32)
+    mb.add_ellipsoid(vec3(-0.29f32, 0.87f32, 0.0f32), vec3(0.065f32, 0.070f32, 0.065f32), 7u32, 5u32, skin.x, skin.y, skin.z, 0.85f32, 3u32, MAT_CLOTH, 0.0f32)
+    mb.add_ellipsoid(vec3(0.24f32, 1.30f32, 0.0f32), vec3(0.095f32, 0.095f32, 0.095f32), 8u32, 5u32, tunic_hi.x, tunic_hi.y, tunic_hi.z, 0.90f32, 4u32, MAT_CLOTH, 0.0f32)
+    mb.add_tube(vec3(0.26f32, 1.30f32, 0.0f32), vec3(0.29f32, 0.92f32, 0.0f32), 0.080f32, 0.062f32, 8u32, tunic_hi, tunic_lo, true, 4u32, MAT_CLOTH, 0.0f32, 0.0f32)
+    mb.add_ellipsoid(vec3(0.29f32, 0.87f32, 0.0f32), vec3(0.065f32, 0.070f32, 0.065f32), 7u32, 5u32, skin.x, skin.y, skin.z, 0.85f32, 4u32, MAT_CLOTH, 0.0f32)
+    // 5 Left & 6 Right Upper Legs
+    mb.add_tube(vec3(-0.13f32, 0.78f32, 0.0f32), vec3(-0.13f32, 0.42f32, 0.0f32), 0.088f32, 0.072f32, 8u32, pants, pants, true, 5u32, MAT_CLOTH, 0.0f32, 0.0f32)
+    mb.add_tube(vec3(0.13f32, 0.78f32, 0.0f32), vec3(0.13f32, 0.42f32, 0.0f32), 0.088f32, 0.072f32, 8u32, pants, pants, true, 6u32, MAT_CLOTH, 0.0f32, 0.0f32)
+    // 8 Left & 9 Right Shins + sculpted boots
+    mb.add_tube(vec3(-0.13f32, 0.42f32, 0.0f32), vec3(-0.13f32, 0.11f32, 0.0f32), 0.070f32, 0.062f32, 8u32, pants, boot, true, 8u32, MAT_CLOTH, 0.0f32, 0.0f32)
+    mb.add_ellipsoid(vec3(-0.13f32, 0.075f32, -0.04f32), vec3(0.082f32, 0.075f32, 0.135f32), 8u32, 5u32, boot.x, boot.y, boot.z, 0.78f32, 8u32, MAT_WOOD, 0.0f32)
+    mb.add_tube(vec3(0.13f32, 0.42f32, 0.0f32), vec3(0.13f32, 0.11f32, 0.0f32), 0.070f32, 0.062f32, 8u32, pants, boot, true, 9u32, MAT_CLOTH, 0.0f32, 0.0f32)
+    mb.add_ellipsoid(vec3(0.13f32, 0.075f32, -0.04f32), vec3(0.082f32, 0.075f32, 0.135f32), 8u32, 5u32, boot.x, boot.y, boot.z, 0.78f32, 9u32, MAT_WOOD, 0.0f32)
+    // 7 Rounded canvas backpack + rolled gold bedroll on top
+    mb.add_ellipsoid(vec3(0.0f32, 1.13f32, 0.21f32), vec3(0.17f32, 0.20f32, 0.11f32), 8u32, 6u32, 0.80f32, 0.52f32, 0.22f32, 0.80f32, 7u32, MAT_CLOTH, 0.0f32)
+    mb.add_tube(vec3(-0.18f32, 1.33f32, 0.22f32), vec3(0.18f32, 1.33f32, 0.22f32), 0.062f32, 0.062f32, 8u32, hat, hat, true, 7u32, MAT_CLOTH, 0.0f32, 0.0f32)
+    mb.finish(true)
+}
+
+/// Faceted floating Sun Crystal beacon gem (sleek bipyramid + equatorial gold halo ring).
+pub fn build_sun_crystal_mesh() -> MeshData {
+    let mb = MeshBuilder.new()
+    let top = vec3(0.0f32, 0.78f32, 0.0f32)
+    let bot = vec3(0.0f32, -0.78f32, 0.0f32)
+    let c_top = vec3(1.0f32, 0.96f32, 0.62f32)
+    let c_mid = vec3(1.0f32, 0.76f32, 0.18f32)
+    let c_bot = vec3(0.96f32, 0.48f32, 0.12f32)
+    for i in 0u32..6u32 {
+        let a0 = (i.to_f32() / 6.0f32) * TAU
+        let a1 = (((i + 1u32) % 6u32).to_f32() / 6.0f32) * TAU
+        let p0 = vec3(std.f32.cos(a0) * 0.42f32, 0.0f32, std.f32.sin(a0) * 0.42f32)
+        let p1 = vec3(std.f32.cos(a1) * 0.42f32, 0.0f32, std.f32.sin(a1) * 0.42f32)
+        let nu = p1.sub(top).cross(p0.sub(top)).norm()
+        let i0 = mb.push_v(top, nu, c_top.x, c_top.y, c_top.z, 1.0f32, 0u32, MAT_CRYSTAL, 0.0f32)
+        let i1 = mb.push_v(p1, nu, c_mid.x, c_mid.y, c_mid.z, 1.0f32, 0u32, MAT_CRYSTAL, 0.0f32)
+        let i2 = mb.push_v(p0, nu, c_mid.x, c_mid.y, c_mid.z, 1.0f32, 0u32, MAT_CRYSTAL, 0.0f32)
+        mb.tri(i0, i1, i2)
+        let nd = p0.sub(bot).cross(p1.sub(bot)).norm()
+        let j0 = mb.push_v(bot, nd, c_bot.x, c_bot.y, c_bot.z, 0.92f32, 0u32, MAT_CRYSTAL, 0.0f32)
+        let j1 = mb.push_v(p0, nd, c_mid.x, c_mid.y, c_mid.z, 1.0f32, 0u32, MAT_CRYSTAL, 0.0f32)
+        let j2 = mb.push_v(p1, nd, c_mid.x, c_mid.y, c_mid.z, 1.0f32, 0u32, MAT_CRYSTAL, 0.0f32)
+        mb.tri(j0, j1, j2)
+    }
+    mb.finish(false)
+}
+
+/// Large subdivided ocean plane surrounding the island (`y = 0.0`, rendered with animated lagoon shader).
+pub fn build_ocean_mesh(grid_n: u32, half_size: f32) -> MeshData {
+    let mb = MeshBuilder.new()
+    let cols = grid_n + 1u32
+    let step = (half_size * 2.0f32) / grid_n.to_f32()
+    for iz in 0u32..cols {
+        let z = -half_size + iz.to_f32() * step
+        for ix in 0u32..cols {
+            let x = -half_size + ix.to_f32() * step
+            // Store true terrain height under water in `a_joints.w` so the water shader draws exact shoreline foam!
+            let bed_y = island_height(x, z)
+            let _ = mb.push_v(vec3(x, 0.0f32, z), Vec3.up(), 0.06f32, 0.44f32, 0.68f32, 1.0f32, 0u32, MAT_TERRAIN, bed_y)
+        }
+    }
+    for iz in 0u32..grid_n {
+        for ix in 0u32..grid_n {
+            let a = (iz * cols + ix).to_u16()
+            let b = a + 1u16
+            let c = a + cols.to_u16()
+            let d = c + 1u16
+            mb.tri(a, c, b); mb.tri(b, c, d)
+        }
+    }
+    mb.finish(false)
+}
+
+/// Tapered golden sky-beam cylinder drawn additively above each awakened Sun Beacon.
+pub fn build_beam_mesh() -> MeshData {
+    let mb = MeshBuilder.new()
+    let segs: u32 = 12u32
+    let cols = segs + 1u32
+    for ix in 0u32..cols {
+        let th = (ix.to_f32() / segs.to_f32()) * TAU
+        let c = std.f32.cos(th); let s = std.f32.sin(th)
+        let n = vec3(c, 0.0f32, s)
+        let _ = mb.push_v(vec3(c * 0.68f32, 0.0f32, s * 0.68f32), n, 1.0f32, 0.86f32, 0.36f32, 0.72f32, 0u32, MAT_CRYSTAL, 0.0f32)
+        let _ = mb.push_v(vec3(c * 0.22f32, 26.0f32, s * 0.22f32), n, 1.0f32, 0.96f32, 0.72f32, 0.0f32, 0u32, MAT_CRYSTAL, 1.0f32)
+    }
+    for ix in 0u32..segs {
+        let a = (ix * 2u32).to_u16()
+        let b = a + 1u16; let c = a + 2u16; let d = a + 3u16
+        mb.tri(a, c, b); mb.tri(c, d, b)
+        mb.tri(a, b, c); mb.tri(c, b, d)
+    }
+    mb.finish(false)
+}
+
+/// Sculpted soaring seabird gull mesh (body + swept white wings).
+pub fn build_seabird_mesh() -> MeshData {
+    let mb = MeshBuilder.new()
+    mb.add_ellipsoid(vec3(0.0f32, 0.0f32, 0.0f32), vec3(0.11f32, 0.08f32, 0.32f32), 6u32, 4u32, 0.98f32, 0.98f32, 0.96f32, 0.92f32, 0u32, MAT_CLOTH, 0.0f32)
+    for side in [-1.0f32, 1.0f32] {
+        let p0 = vec3(0.0f32, 0.02f32, -0.14f32)
+        let p1 = vec3(0.0f32, 0.02f32, 0.14f32)
+        let p2 = vec3(side * 0.75f32, 0.16f32, 0.08f32)
+        let p3 = vec3(side * 0.65f32, 0.14f32, -0.10f32)
+        mb.quad_ex(p0, p1, p2, p3, 0.99f32, 0.99f32, 0.97f32, 1.0f32, 0u32, MAT_CLOTH, 0.6f32)
+        mb.quad_ex(p3, p2, p1, p0, 0.90f32, 0.92f32, 0.94f32, 0.90f32, 0u32, MAT_CLOTH, 0.6f32)
+    }
+    mb.finish(false)
+}
+
+/// Stylized golden-rimmed sail wind-glider unfolded above the explorer when gliding in mid-air.
+pub fn build_glider_mesh() -> MeshData {
+    let mb = MeshBuilder.new()
+    let bar = vec3(0.56f32, 0.38f32, 0.22f32)
+    mb.add_tube(vec3(-1.15f32, 0.0f32, 0.0f32), vec3(1.15f32, 0.0f32, 0.0f32), 0.035f32, 0.035f32, 6u32, bar, bar, true, 0u32, MAT_WOOD, 0.0f32, 0.0f32)
+    for side in [-1.0f32, 1.0f32] {
+        let p0 = vec3(0.0f32, 0.14f32, -0.42f32)
+        let p1 = vec3(0.0f32, 0.08f32, 0.32f32)
+        let p2 = vec3(side * 1.38f32, -0.08f32, 0.42f32)
+        let p3 = vec3(side * 1.28f32, -0.04f32, -0.18f32)
+        mb.quad_ex(p0, p1, p2, p3, 0.98f32, 0.56f32, 0.22f32, 1.0f32, 0u32, MAT_CLOTH, 0.35f32)
+        mb.quad_ex(p3, p2, p1, p0, 0.98f32, 0.84f32, 0.46f32, 0.95f32, 0u32, MAT_CLOTH, 0.35f32)
+    }
+    mb.finish(false)
+}

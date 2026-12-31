@@ -126,15 +126,20 @@ pub fn eval_hero_skin_palette(loc: LocomotionState, body: PlayerBody) -> Vec<f32
     let poses: [BonePose; 10] = [BonePose.ident(); 10]
     for i in 0u64..10u64 { poses[i].pos = rest_pos[i] }
 
-    poses[BONE_PELVIS].pos.y += bob
+    poses[BONE_PELVIS].pos.y += bob - body.land_impulse * 0.10f32
     poses[BONE_PELVIS].rot = Quat.from_euler_xyz(fwd_pitch * 0.4f32, s1 * 0.08f32 * loc.move_weight, body.lean)
 
     poses[BONE_TORSO].rot = Quat.from_euler_xyz(fwd_pitch * 0.6f32, 0.0f32 - s1 * 0.12f32 * loc.move_weight, 0.0f32)
     poses[BONE_HEAD].rot = Quat.from_euler_xyz(0.0f32 - fwd_pitch * 0.5f32 + 0.03f32 * breathe, 0.0f32, 0.0f32)
 
-    let air_arm = -0.65f32 * loc.air_weight
-    poses[BONE_ARM_L].rot = Quat.from_euler_xyz(0.0f32 - s1 * amp * 0.9f32 + air_arm, 0.0f32, -0.14f32 - 0.35f32 * loc.air_weight)
-    poses[BONE_ARM_R].rot = Quat.from_euler_xyz(s1 * amp * 0.9f32 + air_arm, 0.0f32, 0.14f32 + 0.35f32 * loc.air_weight)
+    if body.gliding {
+        poses[BONE_ARM_L].rot = Quat.from_euler_xyz(-2.65f32, 0.0f32, -0.35f32)
+        poses[BONE_ARM_R].rot = Quat.from_euler_xyz(-2.65f32, 0.0f32, 0.35f32)
+    } else {
+        let air_arm = -0.65f32 * loc.air_weight
+        poses[BONE_ARM_L].rot = Quat.from_euler_xyz(0.0f32 - s1 * amp * 0.9f32 + air_arm, 0.0f32, -0.14f32 - 0.35f32 * loc.air_weight)
+        poses[BONE_ARM_R].rot = Quat.from_euler_xyz(s1 * amp * 0.9f32 + air_arm, 0.0f32, 0.14f32 + 0.35f32 * loc.air_weight)
+    }
 
     let leg_l = s1 * amp + 0.45f32 * loc.air_weight
     let leg_r = 0.0f32 - s1 * amp - 0.25f32 * loc.air_weight

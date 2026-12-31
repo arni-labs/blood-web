@@ -49,6 +49,9 @@ pub struct PlayerBody {
     pub step_dist: f32 = 0.0f32
     pub speed: f32 = 0.0f32
     pub lean: f32 = 0.0f32
+    pub gliding: bool = false
+    pub stamina: f32 = 1.0f32
+    pub land_impulse: f32 = 0.0f32
     pub jumps_made: u32 = 0u32
     pub wall_hits: u32 = 0u32
 }
@@ -88,6 +91,11 @@ pub struct World {
     pub elapsed: f32 = 0.0f32
     pub score: u32 = 0u32
     pub collected: u32 = 0u32
+    pub has_terrain: bool = false
+    pub title_mode: bool = false
+    pub pulse_x: f32 = 0.0f32
+    pub pulse_z: f32 = 0.0f32
+    pub pulse_age: f32 = 9.0f32
     pub player: PlayerBody = PlayerBody {}
     pub cam: FollowCam = FollowCam {}
     pub colliders: Vec<Aabb> = []
@@ -138,6 +146,21 @@ pub fn World.step(mut w: World, inp: InputState, dt_in: f32) {
     let dt = clampf(dt_in, 0.001f32, 0.05f32)
     w.tick += 1u32
     w.elapsed += dt
+    if w.pulse_age < 4.0f32 { w.pulse_age += dt }
+    w.player.land_impulse = maxf(0.0f32, w.player.land_impulse - dt * 4.5f32)
+
+    // Cinematic orbiting panorama while on the title screen.
+    if w.title_mode {
+        w.cam.yaw += dt * 0.14f32
+        let cp = std.f32.cos(0.44f32)
+        let sp = std.f32.sin(0.44f32)
+        let focus = vec3(0.0f32, 2.8f32, -1.5f32)
+        w.cam.target = focus
+        w.cam.eye = focus.add(vec3(std.f32.sin(w.cam.yaw) * cp, sp, std.f32.cos(w.cam.yaw) * cp).scale(32.0f32))
+        w.cam.pitch = 0.44f32
+        w.cam.cur_dist = 32.0f32
+        return
+    }
 
     // 1. Update camera orbit angles first so movement is camera-relative.
     w.cam.yaw += inp.yaw_delta
@@ -155,8 +178,8 @@ pub fn World.step(mut w: World, inp: InputState, dt_in: f32) {
         Vec3.zero()
     }
 
-    let max_speed: f32 = if inp.sprint { 9.2f32 } else { 6.2f32 }
-    let accel: f32 = if w.player.grounded { 14.0f32 } else { 6.5f32 }
+    let max_speed: f32 = if w.player.gliding { 9.0f32 } else if inp.sprint { 9.6f32 } else { 6.6f32 }
+    let accel: f32 = if w.player.grounded { 14.0f32 } else if w.player.gliding { 5.5f32 } else { 7.0f32 }
     let target_vx = if w.faults.freeze_move { 0.0f32 } else { wish_dir.x * max_speed }
     let target_vz = if w.faults.freeze_move { 0.0f32 } else { wish_dir.z * max_speed }
     let f = damp(accel, dt)
@@ -174,28 +197,51 @@ pub fn World.step(mut w: World, inp: InputState, dt_in: f32) {
         w.player.lean = lerpf(w.player.lean, 0.0f32, damp(10.0f32, dt))
     }
 
-    // 4. Jump buffering + coyote time + gravity.
+    // 4. Jump buffering + coyote time + wind-gliding + gravity.
+    let was_grounded = w.player.grounded
     let jump_edge = inp.jump && !w.player.prev_jump
     w.player.prev_jump = inp.jump
     if jump_edge { w.player.jump_buf_s = 0.14f32 } else { w.player.jump_buf_s = maxf(0.0f32, w.player.jump_buf_s - dt) }
-    if w.player.grounded { w.player.coyote_s = 0.12f32 } else { w.player.coyote_s = maxf(0.0f32, w.player.coyote_s - dt) }
+    if w.player.grounded {
+        w.player.coyote_s = 0.12f32
+        w.player.stamina = minf(1.0f32, w.player.stamina + dt * 0.85f32)
+    } else {
+        w.player.coyote_s = maxf(0.0f32, w.player.coyote_s - dt)
+    }
 
     if !w.faults.dead_jump && w.player.jump_buf_s > 0.0f32 && w.player.coyote_s > 0.0f32 {
-        w.player.vel.y = 9.4f32
+        w.player.vel.y = 9.8f32
         w.player.grounded = false
         w.player.coyote_s = 0.0f32
         w.player.jump_buf_s = 0.0f32
         w.player.jumps_made += 1u32
     }
 
-    // Gravity
-    w.player.vel.y -= 24.5f32 * dt
-    if w.player.vel.y < -28.0f32 { w.player.vel.y = -28.0f32 }
+    // Hold jump in mid-air while descending to deploy the golden sail wind-glider.
+    if w.has_terrain && !w.player.grounded && inp.jump && w.player.vel.y < -0.5f32 && w.player.stamina > 0.04f32 {
+        w.player.gliding = true
+        w.player.stamina = maxf(0.0f32, w.player.stamina - dt * 0.22f32)
+        w.player.vel.y = lerpf(w.player.vel.y, -2.1f32, damp(10.0f32, dt))
+    } else {
+        w.player.gliding = false
+        w.player.vel.y -= 24.5f32 * dt
+        if w.player.vel.y < -28.0f32 { w.player.vel.y = -28.0f32 }
+    }
 
-    // 5. Integrate & resolve collisions against solid AABBs (sub-stepped horizontal + vertical).
+    // 5. Integrate & resolve collisions against solid AABBs + continuous island terrain.
     let start_pos = w.player.pos
+    let pre_vy = w.player.vel.y
     w.player.pos.x += w.player.vel.x * dt
     w.player.pos.z += w.player.vel.z * dt
+    if w.has_terrain {
+        // Soft lagoon boundary keeps explorer inside the sunny reef shallows.
+        let r = std.f32.sqrt(w.player.pos.x * w.player.pos.x + w.player.pos.z * w.player.pos.z)
+        if r > 28.5f32 {
+            let s = 28.5f32 / r
+            w.player.pos.x *= s
+            w.player.pos.z *= s
+        }
+    }
     if !w.faults.disable_walls {
         resolve_horizontal(mut w.player, w.colliders)
     }
@@ -204,6 +250,18 @@ pub fn World.step(mut w: World, inp: InputState, dt_in: f32) {
     w.player.grounded = false
     if !w.faults.disable_floor {
         resolve_vertical(mut w.player, w.colliders)
+        if w.has_terrain {
+            let gy = maxf(island_height(w.player.pos.x, w.player.pos.z), -0.35f32)
+            if w.player.vel.y <= 0.0f32 && w.player.pos.y <= gy + 0.06f32 {
+                w.player.pos.y = gy
+                w.player.vel.y = 0.0f32
+                w.player.grounded = true
+                w.player.gliding = false
+            }
+        }
+    }
+    if !was_grounded && w.player.grounded && pre_vy < -4.5f32 {
+        w.player.land_impulse = clampf((0.0f32 - pre_vy) * 0.08f32, 0.15f32, 1.0f32)
     }
 
     let dx = w.player.pos.x - start_pos.x
@@ -211,7 +269,7 @@ pub fn World.step(mut w: World, inp: InputState, dt_in: f32) {
     w.player.step_dist = std.f32.sqrt(dx * dx + dz * dz)
     w.player.speed = w.player.step_dist / dt
 
-    // 6. Pickups collection.
+    // 6. Pickups / Sun Beacons awakening + expanding ground light pulse.
     let center = vec3(w.player.pos.x, w.player.pos.y + w.player.height * 0.5f32, w.player.pos.z)
     for i in 0u64..w.pickups.len() {
         if w.pickups[i].taken { continue }
@@ -220,11 +278,14 @@ pub fn World.step(mut w: World, inp: InputState, dt_in: f32) {
             w.pickups[i].taken = true
             w.score += w.pickups[i].points
             w.collected += 1u32
+            w.pulse_x = w.pickups[i].pos.x
+            w.pulse_z = w.pickups[i].pos.z
+            w.pulse_age = 0.0f32
         }
     }
 
-    // 7. Wall-aware third-person follow camera (snaps inward immediately on occlusion; eases outward smoothly).
-    let look_target = vec3(w.player.pos.x, w.player.pos.y + 1.35f32, w.player.pos.z)
+    // 7. Wall-aware third-person follow camera (never dips under terrain or inside walls).
+    let look_target = vec3(w.player.pos.x, w.player.pos.y + 1.45f32, w.player.pos.z)
     w.cam.target = w.cam.target.lerp(look_target, damp(16.0f32, dt))
     let cp = std.f32.cos(w.cam.pitch)
     let sp = std.f32.sin(w.cam.pitch)
@@ -244,6 +305,10 @@ pub fn World.step(mut w: World, inp: InputState, dt_in: f32) {
         w.cam.cur_dist = lerpf(w.cam.cur_dist, desired_dist, damp(7.0f32, dt))
     }
     w.cam.eye = w.cam.target.add(offset_dir.scale(w.cam.cur_dist))
+    if w.has_terrain {
+        let cam_ground = maxf(island_height(w.cam.eye.x, w.cam.eye.z), 0.15f32) + 0.85f32
+        if w.cam.eye.y < cam_ground { w.cam.eye.y = cam_ground }
+    }
 }
 
 priv fn resolve_horizontal(mut p: PlayerBody, cols: [Aabb]) {

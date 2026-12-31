@@ -1,64 +1,166 @@
-* { box-sizing: border-box; }
+* { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
 html, body {
-  margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
-  background: #1b2838; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  user-select: none; -webkit-user-select: none;
+  margin: 0; padding: 0; width: 100%; height: 100dvh; overflow: hidden;
+  background: #0d4b7a;
+  font-family: "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
-#root, .game-shell { position: relative; width: 100vw; height: 100vh; overflow: hidden; }
-.stage {
-  display: block; width: 100%; height: 100%; touch-action: none; cursor: grab;
-}
+.atoll-shell { position: relative; width: 100%; height: 100dvh; overflow: hidden; }
+.stage { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 .stage:active { cursor: grabbing; }
+
+/* ── Live Panoramic Title Screen (Warm Island Editorial) ── */
+.title-overlay {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+  padding: max(28px, env(safe-area-inset-top)) 20px max(28px, env(safe-area-inset-bottom));
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(10, 44, 72, 0.28) 0%, rgba(10, 44, 72, 0.0) 35%, rgba(10, 44, 72, 0.18) 100%);
+}
+.title-hero { text-align: center; margin-top: 8px; }
+.title-wordmark {
+  margin: 0 0 8px;
+  font-family: "Georgia", "Palatino Linotype", serif;
+  font-style: italic;
+  font-size: clamp(40px, 7vw, 72px);
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  color: #fff9eb;
+  text-shadow: 0 4px 0 #163d4d, 0 8px 24px rgba(12, 34, 52, 0.45);
+}
+.title-tagline {
+  display: inline-block; margin: 0;
+  padding: 7px 16px; border-radius: 999px;
+  background: rgba(255, 250, 238, 0.94); color: #193847;
+  font-size: 14px; font-weight: 600;
+  box-shadow: 0 6px 20px rgba(13, 42, 66, 0.22);
+}
+.title-card {
+  pointer-events: auto;
+  display: flex; flex-direction: column; align-items: center; gap: 16px;
+  width: min(460px, calc(100vw - 32px));
+  padding: 18px 20px; border-radius: 24px;
+  background: rgba(255, 250, 238, 0.95);
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 18px 42px rgba(10, 36, 58, 0.30);
+}
+.title-pillars {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; width: 100%;
+  text-align: center;
+}
+.pillar { display: flex; flex-direction: column; gap: 2px; }
+.pillar strong { font-size: 13px; color: #153848; }
+.pillar span { font-size: 11px; color: #54707d; line-height: 1.3; }
+.cta-btn {
+  pointer-events: auto; cursor: pointer;
+  padding: 13px 34px; border: 0; border-radius: 999px;
+  background: linear-gradient(180deg, #f2643d 0%, #dc4a24 100%);
+  color: #fffaf2; font-size: 16px; font-weight: 800; letter-spacing: 0.01em;
+  box-shadow: 0 6px 18px rgba(220, 74, 36, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.cta-btn:active { transform: translateY(1px); }
+
+/* ── Warm-Cream Minimalist Gameplay HUD ── */
 .hud-top {
-  position: fixed; top: 12px; left: 12px; right: 12px;
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  pointer-events: none; z-index: 10; flex-wrap: wrap;
+  position: absolute; top: max(14px, env(safe-area-inset-top)); left: 14px; right: 14px;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  pointer-events: none; flex-wrap: wrap;
 }
-.hud-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; pointer-events: auto; }
-.chip {
-  background: rgba(15, 23, 38, 0.76); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
-  color: #f8fafc; font-size: 12px; font-weight: 700; padding: 6px 11px;
-  border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.16);
+.cream-pill {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 14px; border-radius: 999px;
+  background: rgba(255, 250, 238, 0.93);
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  color: #173847; font-size: 13px; font-weight: 700;
+  box-shadow: 0 6px 18px rgba(12, 40, 62, 0.20);
 }
-.chip-brand { background: rgba(20, 128, 145, 0.88); }
-.chip-gold { color: #fde047; border-color: rgba(253, 224, 71, 0.35); }
-.chip-ok { color: #86efac; border-color: rgba(134, 239, 172, 0.35); }
-.hud-btn {
-  background: rgba(15, 23, 38, 0.82); color: #f8fafc; border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 700; cursor: pointer;
-  min-height: 34px;
+.gem-row { display: flex; align-items: center; gap: 5px; }
+.gem {
+  width: 11px; height: 11px; border-radius: 50%;
+  background: #c7dde2; border: 1.5px solid #8eb6c0;
 }
-.hud-btn:hover { background: rgba(30, 41, 59, 0.92); }
-.hud-hint {
-  position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
-  background: rgba(15, 23, 38, 0.68); color: rgba(248, 250, 252, 0.9);
-  font-size: 11.5px; font-weight: 600; padding: 5px 12px; border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.14); pointer-events: none; z-index: 10; white-space: nowrap;
+.gem-lit {
+  background: radial-gradient(circle at 35% 35%, #fff3b0, #f59e0b);
+  border-color: #d97706;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.75);
 }
+.beacon-count { font-size: 13px; font-weight: 800; color: #193b4b; }
+.compass-dot { color: #e68a00; font-size: 14px; }
+.compass-name { color: #173847; }
+.compass-dist { color: #5b7885; font-variant-numeric: tabular-nums; }
+.hud-actions { display: flex; gap: 8px; pointer-events: auto; }
+.icon-btn {
+  width: 40px; height: 40px; border-radius: 50%; border: 1.5px solid rgba(255, 255, 255, 0.9);
+  background: rgba(255, 250, 238, 0.93); color: #173847;
+  font-size: 17px; font-weight: 700; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 6px 18px rgba(12, 40, 62, 0.20);
+}
+.icon-btn:active { transform: scale(0.95); }
+
+.toast-banner {
+  position: absolute; top: 68px; left: 50%; transform: translateX(-50%);
+  padding: 9px 18px; border-radius: 999px;
+  background: linear-gradient(180deg, #ffdf7a 0%, #f5b726 100%);
+  color: #3d2104; font-size: 14px; font-weight: 800;
+  box-shadow: 0 8px 24px rgba(180, 108, 10, 0.35);
+  pointer-events: none; white-space: nowrap;
+}
+.hint-pill {
+  position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
+  padding: 8px 16px; border-radius: 999px;
+  background: rgba(20, 50, 68, 0.72); color: #f6fbff;
+  font-size: 12px; font-weight: 600; pointer-events: none; white-space: nowrap;
+}
+
+.victory-card {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding: 24px 30px; border-radius: 24px;
+  background: rgba(255, 250, 238, 0.96);
+  border: 2px solid #ffffff;
+  box-shadow: 0 22px 48px rgba(10, 36, 58, 0.34);
+  text-align: center;
+}
+.victory-title { margin: 0; font-family: "Georgia", serif; font-style: italic; font-size: 28px; color: #153848; }
+.victory-sub { margin: 0 0 6px; font-size: 14px; color: #4e6c7a; font-weight: 600; }
+
+/* ── Mobile / Touch Controls (100% clear of UniKon bottom-right corner menu) ── */
 .touch-pad {
-  position: fixed; bottom: 20px; left: 16px; right: 16px;
-  display: flex; align-items: flex-end; justify-content: space-between;
-  pointer-events: none; z-index: 12;
+  position: absolute; left: 16px; right: 16px; bottom: max(18px, env(safe-area-inset-bottom));
+  display: flex; justify-content: space-between; align-items: flex-end;
+  pointer-events: none;
 }
 .dpad {
-  display: grid; grid-template-columns: repeat(3, 50px); grid-template-rows: repeat(3, 50px); gap: 4px;
-  pointer-events: auto;
+  position: relative; width: 138px; height: 138px; pointer-events: auto; touch-action: none;
 }
-.pad-btn, .jump-btn {
-  background: rgba(15, 23, 38, 0.66); color: #fff; border: 1.5px solid rgba(255, 255, 255, 0.28);
-  border-radius: 14px; font-size: 16px; font-weight: 800; touch-action: none; cursor: pointer;
+.dpad-btn {
+  position: absolute; width: 46px; height: 46px; border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  background: rgba(255, 250, 238, 0.78); color: #183a4a; font-size: 16px; font-weight: 800;
+  box-shadow: 0 4px 12px rgba(12, 40, 62, 0.22);
 }
-.pad-up { grid-column: 2; grid-row: 1; }
-.pad-lt { grid-column: 1; grid-row: 2; }
-.pad-rt { grid-column: 3; grid-row: 2; }
-.pad-dn { grid-column: 2; grid-row: 3; }
+.dpad-btn.up { top: 0; left: 46px; }
+.dpad-btn.down { bottom: 0; left: 46px; }
+.dpad-btn.left { top: 46px; left: 0; }
+.dpad-btn.right { top: 46px; right: 0; }
 .jump-btn {
-  pointer-events: auto; width: 76px; height: 76px; border-radius: 999px;
-  background: rgba(234, 88, 12, 0.86); font-size: 14px; margin-bottom: 12px;
+  pointer-events: auto; touch-action: none;
+  margin-bottom: 78px; margin-right: 4px;
+  width: 74px; height: 74px; border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  background: linear-gradient(180deg, #f2643d 0%, #dc4a24 100%);
+  color: #fffaf2; font-size: 13px; font-weight: 800; letter-spacing: 0.04em;
+  box-shadow: 0 8px 20px rgba(220, 74, 36, 0.36);
 }
-@media (pointer: fine) and (min-width: 901px) {
+.jump-btn.gliding {
+  background: linear-gradient(180deg, #f5b726 0%, #d97706 100%);
+  box-shadow: 0 8px 22px rgba(217, 119, 6, 0.45);
+}
+
+@media (hover: hover) and (pointer: fine) {
   .touch-pad { display: none; }
 }
 @media (max-width: 640px) {
-  .hud-hint { display: none; }
+  .hint-pill { display: none; }
+  .compass-pill { order: 3; }
 }
