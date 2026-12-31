@@ -545,7 +545,7 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     let g = web.GpuBuf.new()
     if !s.gpu_ready {
         game3d.init_gpu_pipeline(mut g)
-        let hm = game3d.build_sculpted_hero_mesh()
+        let hm = game3d.build_sdf_explorer_mesh()
         let rm = build_select_ring_mesh()
         let bm = game3d.build_beam_mesh()
         let bdm = game3d.build_seabird_mesh()
@@ -643,34 +643,45 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
         if !s.ashore {
             draw_splash(s, mut v)
         } else {
-            // Top Bar: Brand + Ring Progress + Weather Pill + 4 Icon Nav Buttons
+            // Minimalist Matte-Glass Top Bar: Brand + Vernier Compass Bar + Monoline Circular Nav Rings (Reference Sheet #1)
             v.el("header", .{ class: "kona-top" }) { v =>
                 v.el("div", .{ class: "brand-box" }) { v =>
-                    v.el("h1", .{ class: "brand-title" }) { v => v.text("Lost in Kona") }
+                    v.el("h1", .{ class: "brand-title" }) { v => v.text("LOST IN KONA") }
                     let pct = if s.island.ring_zones > 0i32 { (s.island.ring_charted * 100i32) / s.island.ring_zones } else { 0i32 }
                     v.el("div", .{ class: "ring-prog" }) { v =>
-                        v.el("span", .{}) { v => v.text("Ring ${s.island.ring} · ${s.island.ring_charted}/${s.island.ring_zones} charted") }
+                        v.el("span", .{}) { v => v.text("RING ${s.island.ring} · ${s.island.ring_charted}/${s.island.ring_zones} CHARTED") }
                         v.el("div", .{ class: "prog-bar" }) { v =>
                             v.el("i", .{}) { v => v.attr("style", "width:${pct}%") }
                         }
                     }
                 }
 
-                let wx_cls = if s.island.status == "Storming" { "glass wx-pill storm" } else if s.island.status == "Brewing" { "glass wx-pill brew" } else { "glass wx-pill" }
-                let wx_title = if s.island.status == "Storming" && s.island.has_storm { "${hazard_label(s.island.storm.hazard)}!" }
-                    else if s.island.status == "Brewing" && s.island.has_storm { "${hazard_label(s.island.storm.hazard)} coming" }
-                    else { tier_label(s.island.tier) }
-                let wx_sub = if !s.island.dispatch.is_empty() { s.island.dispatch } else { "${s.island.charted}/${s.island.zones} mapped" }
-                v.el("div", .{ class: wx_cls }) { v =>
-                    v.el("strong", .{}) { v => v.text(wx_title) }
-                    v.el("span", .{}) { v => v.text(wx_sub) }
+                v.el("div", .{ class: "g3-compass" }) { v =>
+                    let compass_title = match find_zone(s.zones, s.picked) {
+                        .Some(z) => z.title,
+                        .None => if s.island.status == "Storming" && s.island.has_storm { hazard_label(s.island.storm.hazard) }
+                            else if s.island.status == "Brewing" && s.island.has_storm { "${hazard_label(s.island.storm.hazard)} BREWING" }
+                            else { "CALDERA RIDGE" },
+                    }
+                    let compass_metric = match find_zone(s.zones, s.picked) {
+                        .Some(z) => if z.height > 1i32 { "${z.height * 400}M" } else { "COAST" },
+                        .None => "${s.island.charted}/${s.island.zones} MAPPED",
+                    }
+                    v.el("div", .{ class: "g3-compass-head" }) { v =>
+                        v.el("span", .{ class: "g3-compass-title" }) { v => v.text(compass_title) }
+                        v.el("span", .{ class: "g3-compass-metric" }) { v => v.text(compass_metric) }
+                    }
+                    v.el("div", .{ class: "g3-compass-scale" }) { v =>
+                        v.el("span", .{ class: "g3-compass-ticks" }) { _ => () }
+                        v.el("span", .{ class: "g3-compass-needle" }) { _ => () }
+                    }
                 }
 
-                v.el("nav", .{ class: "glass top-nav" }) { v =>
-                    v.el("button", .{ class: "nav-btn", label: "Whole Island" }) { v => v.on(web.CLICK) { _ => .Some(.Overview) }; v.text("◎") }
-                    v.el("button", .{ class: "nav-btn", label: "Field Journal" }) { v => v.on(web.CLICK) { _ => .Some(.ToggleJournal("board")) }; v.text("📖") }
-                    v.el("button", .{ class: "nav-btn", label: "Sound" }) { v => v.on(web.CLICK) { _ => .Some(.ToggleMute) }; v.text(if s.muted { "🔇" } else { "🔊" }) }
-                    v.el("button", .{ class: if s.core_open { "nav-btn on" } else { "nav-btn" }, label: "Living Core" }) { v => v.on(web.CLICK) { _ => .Some(.ToggleCore) }; v.text("◈") }
+                v.el("nav", .{ class: "top-nav" }) { v =>
+                    v.el("button", .{ class: "nav-btn ico-compass", label: "Whole Island" }) { v => v.on(web.CLICK) { _ => .Some(.Overview) } }
+                    v.el("button", .{ class: "nav-btn ico-book", label: "Field Journal" }) { v => v.on(web.CLICK) { _ => .Some(.ToggleJournal("board")) } }
+                    v.el("button", .{ class: if s.muted { "nav-btn ico-mute" } else { "nav-btn ico-sound" }, label: "Sound" }) { v => v.on(web.CLICK) { _ => .Some(.ToggleMute) } }
+                    v.el("button", .{ class: if s.core_open { "nav-btn ico-core on" } else { "nav-btn ico-core" }, label: "Living Core" }) { v => v.on(web.CLICK) { _ => .Some(.ToggleCore) } }
                 }
             }
 

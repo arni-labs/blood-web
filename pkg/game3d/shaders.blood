@@ -288,9 +288,9 @@ void main() {
     float rim_glow = smoothstep(7.2, 10.6, v_wpos.y) * smoothstep(0.45, 0.82, rock_n);
     magma_emit += vec3(1.2, 0.24, 0.04) * rim_glow * (0.9 * lava_glow);
   } else if (v_mat < 1.5) {
-    base_srgb *= (1.0 + n2 * 0.18 + n3 * 0.08);
-    bump = vec3(n3 * 0.12, 0.0, n2 * 0.12);
-    rough = mix(0.48, 0.20, wetness * 0.75);
+    base_srgb *= (0.94 + n1 * 0.16 + n2 * 0.22 + n3 * 0.14);
+    bump = vec3(n2 * 0.26 + n3 * 0.22, n3 * 0.14, n1 * 0.24 - n2 * 0.22);
+    rough = mix(0.84, 0.32, wetness * 0.65);
   } else if (v_mat < 2.5) {
     base_srgb *= (1.0 + n2 * 0.14 + n3 * 0.06);
     base_srgb = mix(base_srgb, vec3(0.24, 0.46, 0.22), smoothstep(0.74, 0.98, N.y) * max(n1 + 0.18, 0.0) * 0.55);

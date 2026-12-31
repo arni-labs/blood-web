@@ -99,12 +99,12 @@ pub fn MeshBuilder.finish(move mb: MeshBuilder, skinned: bool) -> MeshData {
     }
 }
 
-/// Default hero mesh (sculpted 10-bone sunhat island explorer).
+/// Default hero mesh (smooth-blended Bloodshot-SDF explorer, 1.72 m tall).
 /// Forward convention: faces `-Z` at `yaw == 0` (`+Z` is behind, `+X` is right, `+Y` is up).
-pub fn build_hero_mesh() -> MeshData { build_sculpted_hero_mesh() }
+pub fn build_hero_mesh() -> MeshData { build_sdf_explorer_mesh() }
 
-/// Default collectible mesh (upgraded to the faceted glowing Sun Crystal).
-pub fn build_star_mesh() -> MeshData { build_sun_crystal_mesh() }
+/// Default collectible mesh (smooth-beveled Bloodshot-SDF golden star).
+pub fn build_star_mesh() -> MeshData { build_sdf_star_mesh() }
 
 // ── GPU Upload & AAA Multi-Pass Render Commands ──────────────────────────────
 
@@ -308,10 +308,11 @@ pub fn render_aaa_frame(
         let lift = if taken { 0.85f32 } else { 0.0f32 }
         if taken {
             g.uniform_3f("u_tint", 1.0f32, 0.94f32, 0.62f32)
-            g.uniform_1f("u_emissive", 1.45f32)
+            g.uniform_1f("u_emissive", 1.35f32)
         } else {
-            g.uniform_3f("u_tint", 0.36f32, 0.95f32, 1.0f32)
-            g.uniform_1f("u_emissive", 0.95f32)
+            // Preserve the pickup mesh's own sculpted vertex colors (golden star, fish, coin, crystal) with warm HDR glow.
+            g.uniform_3f("u_tint", 1.0f32, 1.0f32, 1.0f32)
+            g.uniform_1f("u_emissive", 0.55f32)
         }
         let m = Mat4.from_trs(vec3(p.x, p.y + lift + bob, p.z), Quat.from_euler_xyz(0.18f32, spin, 0.14f32), vec3(sc, sc, sc))
         g.uniform_mat4("u_model", m.m)
@@ -328,7 +329,7 @@ pub fn render_aaa_frame(
             let ang = w.elapsed * (0.24f32 + (fi * 0.025f32)) + fi * 1.15f32
             let bx = std.f32.cos(ang) * rad
             let bz = std.f32.sin(ang) * rad - 1.5f32
-            let by = 11.2f32 + (fi * 1.1f32) + std.f32.sin(w.elapsed * 1.6f32 + fi) * 0.85f32
+            let by = 15.8f32 + (fi * 1.2f32) + std.f32.sin(w.elapsed * 1.6f32 + fi) * 0.85f32
             let yaw = 0.0f32 - ang
             let bm = Mat4.from_trs(vec3(bx, by, bz), Quat.from_euler_xyz(0.0f32, yaw, 0.22f32), Vec3.one())
             g.uniform_mat4("u_model", bm.m)

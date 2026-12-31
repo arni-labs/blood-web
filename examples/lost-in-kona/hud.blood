@@ -5,11 +5,11 @@ namespace kona3d
 pub fn draw_splash(s: State, mut v: web.View<Msg>) {
     v.el("section", .{ class: "kona-splash" }) { v =>
         v.el("div", .{ class: "splash-head" }) { v =>
-            v.el("h1", .{ class: "splash-title" }) { v => v.text("Lost in Kona") }
+            v.el("h1", .{ class: "splash-title" }) { v => v.text("LOST IN KONA") }
             let sub = if s.island.charted > 0i32 {
-                "${s.island.charted} of ${s.island.zones} places on the map · Ring ${s.island.ring}"
+                "RING ${s.island.ring} · ${s.island.charted} OF ${s.island.zones} SECTORS CHARTED"
             } else {
-                "Explore a living volcanic island · 100% Pure Blood 3D"
+                "VOLCANIC ARCHIPELAGO · RING ${s.island.ring}"
             }
             v.el("p", .{ class: "splash-sub" }) { v => v.text(sub) }
         }
@@ -28,9 +28,9 @@ pub fn draw_splash(s: State, mut v: web.View<Msg>) {
             }
             v.el("div", .{ class: "join-row" }) { v =>
                 v.field("explorer-name", "Explorer name", s.draft_name,
-                    name: "explorer", class: "name-input", placeholder: "Your explorer's name", max_len: 18u32, bare: true
+                    name: "explorer", class: "name-input", placeholder: "Explorer callsign", max_len: 18u32, bare: true
                 ) { move val => .NameInput(move val) }
-                let btn_lbl = if find_me(s) is .Some(_) { "Back to Kona" } else if s.busy { "Landing..." } else { "Enter Kona" }
+                let btn_lbl = if find_me(s) is .Some(_) { "RESUME" } else if s.busy { "LANDING..." } else { "ENTER KONA" }
                 v.el("button", .{ class: "go-btn", disabled: s.busy }) { v =>
                     v.on(web.CLICK) { _ => .Some(.EnterKona) }
                     v.text(btn_lbl)

@@ -1,0 +1,473 @@
+/// Pure-Blood Smooth-Blended SDF Sculptor & Watertight Marching Cubes Mesher (`pkg/game3d v0.4.0`).
+///
+/// Adapted directly from `anomalyco/bloodshot`'s deterministic `sdf3d` / `sdf3d_ops` / `sdf3d_mc_table`
+/// (Montani-Scateni-Scopigno 256-case face-consistent Marching Cubes, C2 cubic smooth booleans,
+/// analytic SDF normals, baked 6-direction SDF Ambient Occlusion, and surface curvature shading).
+/// Pure `caps: []` — compiles straight into freestanding WASM so any UniKon / Kurio game can sculpt
+/// organic characters, overhangs, sea arches, volcanic cliffs, and props with zero primitive seams.
+namespace game3d
+
+pub const SDF_SPHERE: u8 = 0u8
+pub const SDF_ELLIPSOID: u8 = 1u8
+pub const SDF_CAPSULE: u8 = 2u8
+pub const SDF_ROUND_BOX: u8 = 3u8
+pub const SDF_TORUS: u8 = 4u8
+pub const SDF_CONE: u8 = 5u8
+pub const SDF_HEX_PRISM: u8 = 6u8
+
+pub const SDF_COMBINE_UNION: u8 = 0u8
+pub const SDF_COMBINE_SUB: u8 = 1u8
+pub const SDF_COMBINE_INTER: u8 = 2u8
+
+/// One sculpted SDF primitive with smooth-blend radius `k`, material color/ID, wind weight, and bone ID.
+@derive(Copy)
+pub struct SdfPrim {
+    pub kind: u8
+    pub combine: u8 = 0u8
+    /// Smooth-blend radius `k` in metres (`0` = crisp boolean, `> 0` = organic cubic smooth blend).
+    pub smooth_k: f32 = 0.08f32
+    /// Primary center or segment start `a`.
+    pub a: Vec3 = Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+    /// Radii (ellipsoid/round-box/torus `(major, minor, 0)`/hex `(r, half_h, 0)`) or segment end `b`.
+    pub b: Vec3 = Vec3 { x: 0.5f32, y: 0.5f32, z: 0.5f32 }
+    /// Primary radius (`r0`) or rounding radius.
+    pub r0: f32 = 0.25f32
+    /// Secondary radius (`r1`) for tapered capsules / cones.
+    pub r1: f32 = 0.25f32
+    /// Surface sRGB color blended smoothly across joints.
+    pub col: Vec3 = Vec3 { x: 0.72f32, y: 0.70f32, z: 0.66f32 }
+    pub mat: f32 = 2.0f32
+    pub wind: f32 = 0.0f32
+    pub bone: u32 = 0u32
+    /// Optional 3D cleavage/rock noise displacement amplitude (`0` = clean organic clay).
+    pub rock_amp: f32 = 0.0f32
+    pub rock_freq: f32 = 2.4f32
+}
+
+/// Ordered smooth-blended SDF sculpt program that bakes directly into a `MeshBuilder`.
+pub struct SdfSculpt {
+    pub ops: Vec<SdfPrim> = []
+    /// Optional 2-bone smooth skinning anchor centers `(bone_idx -> joint_y)` when `skin_joints` is non-empty.
+    pub bake_ao: bool = true
+}
+
+pub fn SdfSculpt.new() -> SdfSculpt { SdfSculpt { ops: [], bake_ao: true } }
+
+pub fn SdfSculpt.add_sphere(mut s: SdfSculpt, c: Vec3, r: f32, col: Vec3, k: f32 = 0.08f32, bone: u32 = 0u32, mat: f32 = 5.0f32) {
+    s.ops.push(SdfPrim { kind: SDF_SPHERE, a: c, r0: r, col, smooth_k: k, bone, mat })
+}
+
+pub fn SdfSculpt.add_ellipsoid(mut s: SdfSculpt, c: Vec3, rad: Vec3, col: Vec3, k: f32 = 0.08f32, bone: u32 = 0u32, mat: f32 = 5.0f32, rock_amp: f32 = 0.0f32, rock_freq: f32 = 2.4f32) {
+    s.ops.push(SdfPrim { kind: SDF_ELLIPSOID, a: c, b: rad, col, smooth_k: k, bone, mat, rock_amp, rock_freq })
+}
+
+pub fn SdfSculpt.add_capsule(mut s: SdfSculpt, a: Vec3, b: Vec3, r0: f32, r1: f32, col: Vec3, k: f32 = 0.08f32, bone: u32 = 0u32, mat: f32 = 5.0f32, rock_amp: f32 = 0.0f32, rock_freq: f32 = 2.4f32) {
+    s.ops.push(SdfPrim { kind: SDF_CAPSULE, a, b, r0, r1, col, smooth_k: k, bone, mat, rock_amp, rock_freq })
+}
+
+pub fn SdfSculpt.add_round_box(mut s: SdfSculpt, c: Vec3, half: Vec3, round_r: f32, col: Vec3, k: f32 = 0.06f32, bone: u32 = 0u32, mat: f32 = 2.0f32, rock_amp: f32 = 0.0f32, rock_freq: f32 = 2.2f32) {
+    s.ops.push(SdfPrim { kind: SDF_ROUND_BOX, a: c, b: half, r0: round_r, col, smooth_k: k, bone, mat, rock_amp, rock_freq })
+}
+
+pub fn SdfSculpt.add_torus(mut s: SdfSculpt, c: Vec3, major: f32, minor: f32, col: Vec3, k: f32 = 0.05f32, bone: u32 = 0u32, mat: f32 = 3.0f32) {
+    s.ops.push(SdfPrim { kind: SDF_TORUS, a: c, b: vec3(major, minor, 0.0f32), col, smooth_k: k, bone, mat })
+}
+
+pub fn SdfSculpt.add_hex_prism(mut s: SdfSculpt, c: Vec3, r: f32, half_h: f32, col: Vec3, k: f32 = 0.04f32, mat: f32 = 6.0f32, rock_amp: f32 = 0.04f32) {
+    s.ops.push(SdfPrim { kind: SDF_HEX_PRISM, a: c, b: vec3(r, half_h, 0.0f32), col, smooth_k: k, mat, rock_amp, rock_freq: 2.8f32 })
+}
+
+pub fn SdfSculpt.carve_capsule(mut s: SdfSculpt, a: Vec3, b: Vec3, r0: f32, r1: f32, k: f32 = 0.14f32, rock_amp: f32 = 0.0f32) {
+    s.ops.push(SdfPrim { kind: SDF_CAPSULE, combine: SDF_COMBINE_SUB, a, b, r0, r1, smooth_k: k, rock_amp, rock_freq: 2.2f32 })
+}
+
+pub fn SdfSculpt.carve_ellipsoid(mut s: SdfSculpt, c: Vec3, rad: Vec3, k: f32 = 0.14f32, rock_amp: f32 = 0.0f32) {
+    s.ops.push(SdfPrim { kind: SDF_ELLIPSOID, combine: SDF_COMBINE_SUB, a: c, b: rad, smooth_k: k, rock_amp, rock_freq: 2.2f32 })
+}
+
+// ── Analytic SDF Math + 3D Cleavage Noise (ported from anomalyco/bloodshot) ──
+
+@inline priv fn sdf_hash3(x: f32, y: f32, z: f32) -> f32 {
+    let s = std.f32.sin(x * 127.1f32 + y * 311.7f32 + z * 74.7f32) * 43758.5453f32
+    s - std.f32.floor(s)
+}
+
+priv fn sdf_noise3(p: Vec3) -> f32 {
+    let ix = std.f32.floor(p.x); let iy = std.f32.floor(p.y); let iz = std.f32.floor(p.z)
+    let fx = p.x - ix; let fy = p.y - iy; let fz = p.z - iz
+    let ux = fx * fx * (3.0f32 - 2.0f32 * fx)
+    let uy = fy * fy * (3.0f32 - 2.0f32 * fy)
+    let uz = fz * fz * (3.0f32 - 2.0f32 * fz)
+    let n000 = sdf_hash3(ix, iy, iz); let n100 = sdf_hash3(ix + 1.0f32, iy, iz)
+    let n010 = sdf_hash3(ix, iy + 1.0f32, iz); let n110 = sdf_hash3(ix + 1.0f32, iy + 1.0f32, iz)
+    let n001 = sdf_hash3(ix, iy, iz + 1.0f32); let n101 = sdf_hash3(ix + 1.0f32, iy, iz + 1.0f32)
+    let n011 = sdf_hash3(ix, iy + 1.0f32, iz + 1.0f32); let n111 = sdf_hash3(ix + 1.0f32, iy + 1.0f32, iz + 1.0f32)
+    let a = lerpf(lerpf(n000, n100, ux), lerpf(n010, n110, ux), uy)
+    let b = lerpf(lerpf(n001, n101, ux), lerpf(n011, n111, ux), uy)
+    lerpf(a, b, uz)
+}
+
+priv fn sdf_fbm3(p: Vec3) -> f32 {
+    let n1 = sdf_noise3(p) - 0.5f32
+    let n2 = sdf_noise3(p.scale(2.13f32).add(vec3(3.1f32, 1.7f32, 5.4f32))) - 0.5f32
+    // Ridged cleavage component gives natural sharp basalt strata instead of mushy blobs.
+    let ridge = 0.5f32 - absf(sdf_noise3(p.scale(1.45f32).add(vec3(-2.3f32, 4.1f32, 1.2f32))) - 0.5f32)
+    n1 * 0.55f32 + n2 * 0.28f32 + (ridge - 0.25f32) * 0.45f32
+}
+
+priv fn eval_prim(op: SdfPrim, p: Vec3) -> f32 {
+    let d = 1e6f32
+    if op.kind == SDF_SPHERE {
+        d = p.sub(op.a).len() - op.r0
+    } else if op.kind == SDF_ELLIPSOID {
+        let q = p.sub(op.a)
+        let rx = maxf(op.b.x, 0.001f32); let ry = maxf(op.b.y, 0.001f32); let rz = maxf(op.b.z, 0.001f32)
+        let k0 = vec3(q.x / rx, q.y / ry, q.z / rz).len()
+        if k0 < 1e-6f32 { d = -minf(rx, minf(ry, rz)) }
+        else {
+            let k1 = vec3(q.x / (rx * rx), q.y / (ry * ry), q.z / (rz * rz)).len()
+            d = k0 * (k0 - 1.0f32) / maxf(k1, 1e-6f32)
+        }
+    } else if op.kind == SDF_CAPSULE {
+        let pa = p.sub(op.a)
+        let ba = op.b.sub(op.a)
+        let denom = ba.dot(ba)
+        let h = if denom > 1e-10f32 { clampf(pa.dot(ba) / denom, 0.0f32, 1.0f32) } else { 0.0f32 }
+        let r = lerpf(op.r0, op.r1, h)
+        d = pa.sub(ba.scale(h)).len() - r
+    } else if op.kind == SDF_ROUND_BOX {
+        let q = p.sub(op.a)
+        let r = op.r0
+        let dx = absf(q.x) - op.b.x + r
+        let dy = absf(q.y) - op.b.y + r
+        let dz = absf(q.z) - op.b.z + r
+        let ox = maxf(dx, 0.0f32); let oy = maxf(dy, 0.0f32); let oz = maxf(dz, 0.0f32)
+        d = std.f32.sqrt(ox * ox + oy * oy + oz * oz) + minf(maxf(dx, maxf(dy, dz)), 0.0f32) - r
+    } else if op.kind == SDF_TORUS {
+        let q = p.sub(op.a)
+        let qx = std.f32.sqrt(q.x * q.x + q.z * q.z) - op.b.x
+        d = std.f32.sqrt(qx * qx + q.y * q.y) - op.b.y
+    } else if op.kind == SDF_HEX_PRISM {
+        let q = p.sub(op.a)
+        let px = absf(q.x); let pz = absf(q.z); let py = absf(q.y)
+        let k_dot = minf(px * -0.8660254f32 + pz * 0.5f32, 0.0f32)
+        let ux = px - 2.0f32 * k_dot * -0.8660254f32
+        let uz = pz - 2.0f32 * k_dot * 0.5f32
+        let d_xz = std.f32.sqrt((ux - clampf(ux, -0.57735f32 * op.b.x, 0.57735f32 * op.b.x)) * (ux - clampf(ux, -0.57735f32 * op.b.x, 0.57735f32 * op.b.x)) + (uz - op.b.x) * (uz - op.b.x))
+        let s_xz = if uz < op.b.x { -d_xz } else { d_xz }
+        let d_y = py - op.b.y
+        let ox = maxf(s_xz, 0.0f32); let oy = maxf(d_y, 0.0f32)
+        d = std.f32.sqrt(ox * ox + oy * oy) + minf(maxf(s_xz, d_y), 0.0f32)
+    }
+    if op.rock_amp > 0.0001f32 && absf(d) < op.rock_amp * 3.5f32 + 0.35f32 {
+        d += sdf_fbm3(p.scale(op.rock_freq)) * op.rock_amp
+    }
+    d
+}
+
+@derive(Copy)
+priv struct SdfEval {
+    d: f32
+    col: Vec3
+    mat: f32
+    wind: f32
+    bone: u32
+}
+
+/// Evaluates combined signed distance only (fast path for grid sampling and AO probes).
+pub fn SdfSculpt.eval_d(s: SdfSculpt, p: Vec3) -> f32 {
+    let d = 1e6f32
+    for i in 0u64..s.ops.len() {
+        let op = s.ops[i]
+        let di = eval_prim(op, p)
+        if i == 0u64 {
+            d = di
+        } else if op.combine == SDF_COMBINE_UNION {
+            let k = op.smooth_k
+            if k <= 0.0001f32 {
+                d = minf(d, di)
+            } else {
+                let h = maxf(k - absf(d - di), 0.0f32) / k
+                d = minf(d, di) - h * h * h * k * (1.0f32 / 6.0f32)
+            }
+        } else if op.combine == SDF_COMBINE_SUB {
+            let k = op.smooth_k
+            let neg = -di
+            if k <= 0.0001f32 {
+                d = maxf(d, neg)
+            } else {
+                let h = maxf(k - absf(d - neg), 0.0f32) / k
+                d = maxf(d, neg) + h * h * h * k * (1.0f32 / 6.0f32)
+            }
+        } else {
+            let k = op.smooth_k
+            if k <= 0.0001f32 {
+                d = maxf(d, di)
+            } else {
+                let h = maxf(k - absf(d - di), 0.0f32) / k
+                d = maxf(d, di) + h * h * h * k * (1.0f32 / 6.0f32)
+            }
+        }
+    }
+    d
+}
+
+/// Evaluates signed distance + smoothly blended color, material, wind, and nearest bone at surface point `p`.
+priv fn SdfSculpt.eval_surface(s: SdfSculpt, p: Vec3) -> SdfEval {
+    let out = SdfEval { d: 1e6f32, col: vec3(0.7f32, 0.7f32, 0.7f32), mat: 2.0f32, wind: 0.0f32, bone: 0u32 }
+    for i in 0u64..s.ops.len() {
+        let op = s.ops[i]
+        let di = eval_prim(op, p)
+        if i == 0u64 {
+            out = SdfEval { d: di, col: op.col, mat: op.mat, wind: op.wind, bone: op.bone }
+        } else if op.combine == SDF_COMBINE_UNION {
+            let k = op.smooth_k
+            if k <= 0.0001f32 {
+                if di < out.d {
+                    out = SdfEval { d: di, col: op.col, mat: op.mat, wind: op.wind, bone: op.bone }
+                }
+            } else {
+                let h = maxf(k - absf(out.d - di), 0.0f32) / k
+                let m = h * 0.5f32
+                let w = if di < out.d { 1.0f32 - m } else { m }
+                let nd = minf(out.d, di) - h * h * h * k * (1.0f32 / 6.0f32)
+                out.d = nd
+                out.col = out.col.lerp(op.col, w)
+                out.wind = lerpf(out.wind, op.wind, w)
+                if w > 0.5f32 { out.mat = op.mat; out.bone = op.bone }
+            }
+        } else if op.combine == SDF_COMBINE_SUB {
+            let k = op.smooth_k
+            let neg = -di
+            if k <= 0.0001f32 {
+                out.d = maxf(out.d, neg)
+            } else {
+                let h = maxf(k - absf(out.d - neg), 0.0f32) / k
+                out.d = maxf(out.d, neg) + h * h * h * k * (1.0f32 / 6.0f32)
+            }
+        } else {
+            let k = op.smooth_k
+            if k <= 0.0001f32 {
+                out.d = maxf(out.d, di)
+            } else {
+                let h = maxf(k - absf(out.d - di), 0.0f32) / k
+                out.d = maxf(out.d, di) + h * h * h * k * (1.0f32 / 6.0f32)
+            }
+        }
+    }
+    out
+}
+
+/// Analytic central-difference SDF gradient -> silky smooth outward surface normal.
+priv fn SdfSculpt.normal(s: SdfSculpt, p: Vec3, eps: f32) -> Vec3 {
+    let dx = s.eval_d(vec3(p.x + eps, p.y, p.z)) - s.eval_d(vec3(p.x - eps, p.y, p.z))
+    let dy = s.eval_d(vec3(p.x, p.y + eps, p.z)) - s.eval_d(vec3(p.x, p.y - eps, p.z))
+    let dz = s.eval_d(vec3(p.x, p.y, p.z + eps)) - s.eval_d(vec3(p.x, p.y, p.z - eps))
+    vec3(dx, dy, dz).norm()
+}
+
+/// Baked SDF Ambient Occlusion + Crevice Cavity in `[0.42, 1.0]` (replaces flat toy shading with studio depth).
+priv fn SdfSculpt.bake_vertex_ao(s: SdfSculpt, p: Vec3, n: Vec3, step: f32) -> f32 {
+    if !s.bake_ao { return 0.92f32 }
+    let occ = 0.0f32
+    let sca = 1.0f32
+    for k in 1u32..5u32 {
+        let h = step * (0.65f32 + k.to_f32() * 1.15f32)
+        let d = s.eval_d(p.add(n.scale(h)))
+        occ += maxf(0.0f32, h - d) * sca
+        sca *= 0.58f32
+    }
+    clampf(1.0f32 - occ * 1.15f32 / maxf(step * 2.5f32, 0.05f32), 0.40f32, 1.0f32)
+}
+
+// ── Packed 256-case Montani-Scateni-Scopigno Marching Cubes Table (from anomalyco/bloodshot) ──
+
+priv const MC_EDGE_C0: [u8; 12] = [0u8, 2u8, 4u8, 6u8, 0u8, 1u8, 4u8, 5u8, 0u8, 1u8, 2u8, 3u8]
+priv const MC_EDGE_C1: [u8; 12] = [1u8, 3u8, 5u8, 7u8, 2u8, 3u8, 6u8, 7u8, 4u8, 5u8, 6u8, 7u8]
+
+priv const MC_TRIS: [u64; 256] = [
+    0x0000000000000000u64, 0x1000000000000840u64, 0x1000000000000590u64, 0x2000000000598584u64,
+    0x10000000000004a1u64, 0x20000000008a1810u64, 0x20000000004a1590u64, 0x30000005988a1581u64,
+    0x1000000000000b51u64, 0x2000000000b51840u64, 0x20000000001b9190u64, 0x3000000984941b91u64,
+    0x2000000000ab5a54u64, 0x3000000ab5a508a0u64, 0x30000004abb904b0u64, 0x2000000000ab9a98u64,
+    0x1000000000000682u64, 0x2000000000264240u64, 0x2000000000682590u64, 0x3000000459492642u64,
+    0x20000000006824a1u64, 0x3000000a106a0260u64, 0x30000006824a1590u64, 0x400059252656a5a1u64,
+    0x2000000000682b51u64, 0x3000000b51264240u64, 0x30000006821b9190u64, 0x4000926b96b64b41u64,
+    0x3000000ab5a54682u64, 0x400026a2abb502b0u64, 0x4000682ab94a9490u64, 0x30000006abb926b2u64,
+    0x1000000000000972u64, 0x2000000000972840u64, 0x2000000000572520u64, 0x3000000845572852u64,
+    0x20000000009724a1u64, 0x30000009728a1810u64, 0x30000004a1572520u64, 0x400072857858a5a1u64,
+    0x2000000000972b51u64, 0x3000000972b51840u64, 0x3000000720b701b0u64, 0x4000b72b28b84b41u64,
+    0x3000000ab5a54972u64, 0x40009728ab8b5850u64, 0x4000b72ab2a204a0u64, 0x3000000ab7a728a2u64,
+    0x2000000000897876u64, 0x3000000976640960u64, 0x3000000768780570u64, 0x2000000000576564u64,
+    0x30000008978764a1u64, 0x40006a1761710970u64, 0x40004a1576568580u64, 0x300000076a7a1571u64,
+    0x3000000897876b51u64, 0x4000b51764974940u64, 0x40001b7176680160u64, 0x3000000b76641b61u64,
+    0x4000897876ab5a54u64, 0x5b50ab06a0760970u64, 0x5680760b70ab04a0u64, 0x2000000000ab7a76u64,
+    0x1000000000000a63u64, 0x2000000000a63840u64, 0x2000000000a63590u64, 0x3000000598584a63u64,
+    0x2000000000463431u64, 0x3000000631861810u64, 0x3000000463431590u64, 0x4000863983931591u64,
+    0x2000000000a63b51u64, 0x3000000a63b51840u64, 0x3000000a631b9190u64, 0x4000a63b98b84b41u64,
+    0x3000000b54463b43u64, 0x400086383b8b5850u64, 0x400063b46b4b9490u64, 0x3000000986963b93u64,
+    0x20000000003a8382u64, 0x300000023a2a4240u64, 0x30000003a8382590u64, 0x40003a4345592352u64,
+    0x3000000823483431u64, 0x2000000000231210u64, 0x4000482231421590u64, 0x3000000923593531u64,
+    0x30000003a8382b51u64, 0x4000b513a4340230u64, 0x40003a83821b9190u64, 0x53a4234924b94b41u64,
+    0x40003b5354482342u64, 0x300000023b2b5250u64, 0x548242343b4b9490u64, 0x20000000003b9392u64,
+    0x2000000000a63972u64, 0x3000000a63972840u64, 0x3000000a63572520u64, 0x4000a63457847872u64,
+    0x3000000972463431u64, 0x4000972863310830u64, 0x4000463431572520u64, 0x5728578863831581u64,
+    0x3000000a63972b51u64, 0x4000a63972b51840u64, 0x4000a631b7172120u64, 0x5a63b72b28b84b41u64,
+    0x4000546b56b63972u64, 0x597286383b8b5850u64, 0x563b46bb72b204b0u64, 0x400086383b8b7872u64,
+    0x3000000897873a83u64, 0x400097393a9a4940u64, 0x400073a57a5a8580u64, 0x3000000a45573a53u64,
+    0x4000973893831481u64, 0x3000000731971910u64, 0x5148318738578580u64, 0x2000000000573531u64,
+    0x4000a89a97a73b51u64, 0x5b5197393a9a4940u64, 0x51b773a7a8780170u64, 0x400073a7a4b74b41u64,
+    0x5973893483543b53u64, 0x40009733b5350930u64, 0x2000000000b73480u64, 0x1000000000000b73u64,
+    0x10000000000007b3u64, 0x20000000007b3840u64, 0x20000000007b3590u64, 0x30000005985847b3u64,
+    0x20000000007b34a1u64, 0x30000007b38a1810u64, 0x30000007b34a1590u64, 0x40007b398a59a5a1u64,
+    0x2000000000375351u64, 0x3000000375351840u64, 0x3000000137179190u64, 0x4000379398841381u64,
+    0x300000054a5a3753u64, 0x4000a378a7875850u64, 0x40004a3437479490u64, 0x30000007988a3783u64,
+    0x20000000007b3682u64, 0x30000007b3264240u64, 0x30000007b3682590u64, 0x40007b3645659692u64,
+    0x30000007b36824a1u64, 0x40007b326a2a1210u64, 0x40007b36824a1590u64, 0x57b359252656a5a1u64,
+    0x3000000682375351u64, 0x4000375351264240u64, 0x4000682379390130u64, 0x5379926964941391u64,
+    0x400075474a7a3682u64, 0x526aa37a75a502a0u64, 0x56824a3437479490u64, 0x4000a37a796a9692u64,
+    0x20000000009b3932u64, 0x30000009b3932840u64, 0x3000000b325b2520u64, 0x40005b3453432842u64,
+    0x30000009b39324a1u64, 0x40009b39328a1810u64, 0x40004a15b3320530u64, 0x55b353252858a5a1u64,
+    0x3000000329395351u64, 0x4000295251321840u64, 0x2000000000132120u64, 0x3000000328384341u64,
+    0x40004a3543532952u64, 0x5295325a358a5850u64, 0x3000000a324a2420u64, 0x20000000008a3832u64,
+    0x30000006899b3693u64, 0x4000b369b6964940u64, 0x40005b3536568580u64, 0x300000045b4b3643u64,
+    0x400089b68b6b34a1u64, 0x5b369b66a1610960u64, 0x54a15b3536568580u64, 0x40005b353656a5a1u64,
+    0x4000368389951391u64, 0x5951913936964940u64, 0x3000000136168180u64, 0x2000000000364341u64,
+    0x54a3543953893683u64, 0x20000000006a3950u64, 0x40004a3368380430u64, 0x10000000000006a3u64,
+    0x20000000007ba7a6u64, 0x30000007ba7a6840u64, 0x30000007ba7a6590u64, 0x40007ba7a6598584u64,
+    0x300000067b6b1461u64, 0x40007b1671610860u64, 0x400046747b4b1590u64, 0x57b1671861981591u64,
+    0x3000000a67751a71u64, 0x4000675a65a51840u64, 0x40001a6167790170u64, 0x5841981791671a61u64,
+    0x2000000000675654u64, 0x3000000867750870u64, 0x3000000679690460u64, 0x2000000000798786u64,
+    0x30000007baa827a2u64, 0x400027b2baa402a0u64, 0x4000ba87b8782590u64, 0x5592452a42ba27b2u64,
+    0x400048242747b4b1u64, 0x3000000b107b0270u64, 0x548242747b4b1590u64, 0x400059227b2b1521u64,
+    0x4000827a87a75a51u64, 0x551a75a27aa402a0u64, 0x5827a871a7790170u64, 0x2000000000792a41u64,
+    0x3000000548582752u64, 0x2000000000275250u64, 0x4000482427479490u64, 0x1000000000000792u64,
+    0x3000000ba6b629b2u64, 0x40009ba9a6962840u64, 0x4000a62ba2b205b0u64, 0x5a62ba25b2452842u64,
+    0x400062946949b4b1u64, 0x562969b6b1610860u64, 0x5b14b46b62b205b0u64, 0x20000000008625b1u64,
+    0x4000a62a29a95a51u64, 0x5a62a29a95a51840u64, 0x3000000620a601a0u64, 0x4000a62284241a21u64,
+    0x3000000954462942u64, 0x4000629695865850u64, 0x2000000000462420u64, 0x1000000000000862u64,
+    0x20000000009ba9a8u64, 0x3000000ba4b409b0u64, 0x30000005baa805a0u64, 0x20000000005ba5a4u64,
+    0x30000004899b1491u64, 0x20000000009b1910u64, 0x4000b14b485b8580u64, 0x10000000000005b1u64,
+    0x3000000895851a81u64, 0x400095191a9a4940u64, 0x20000000001a8180u64, 0x1000000000000a41u64,
+    0x2000000000895854u64, 0x1000000000000950u64, 0x1000000000000480u64, 0x0000000000000000u64,
+]
+
+priv const MC_NO_VERT: u32 = 0xffff_ffffu32
+
+/// Extracts a watertight, outward-wound (CCW) sculpted mesh with analytic normals & baked SDF AO
+/// directly into `mb` over bounding box `[bmin..bmax]` at resolution `(nx, ny, nz)`.
+pub fn SdfSculpt.bake_into(
+    s: SdfSculpt, mut mb: MeshBuilder, bmin: Vec3, bmax: Vec3, nx: u32, ny: u32, nz: u32
+) {
+    if s.ops.is_empty() || nx == 0u32 || ny == 0u32 || nz == 0u32 { return }
+    let sx = (nx + 1u32).to_u64()
+    let sy = (ny + 1u32).to_u64()
+    let sz = (nz + 1u32).to_u64()
+    let plane = sx * sy
+    let step_x = (bmax.x - bmin.x) / nx.to_f32()
+    let step_y = (bmax.y - bmin.y) / ny.to_f32()
+    let step_z = (bmax.z - bmin.z) / nz.to_f32()
+    let grad_eps = minf(step_x, minf(step_y, step_z)) * 0.65f32
+
+    // Sample scalar SDF field on the `(nx+1)*(ny+1)*(nz+1)` lattice.
+    let vals: Vec<f32> = Vec.with_capacity(plane * sz)
+    for iz in 0u64..sz {
+        let pz = bmin.z + iz.to_f32() * step_z
+        for iy in 0u64..sy {
+            let py = bmin.y + iy.to_f32() * step_y
+            for ix in 0u64..sx {
+                let px = bmin.x + ix.to_f32() * step_x
+                vals.push(s.eval_d(vec3(px, py, pz)))
+            }
+        }
+    }
+
+    // Rolling 2-slab edge vertex cache so shared vertices are welded cleanly across cubes.
+    let cur_xy: Vec<u32> = Vec.filled(plane * 2u64, MC_NO_VERT)
+    let nxt_xy: Vec<u32> = Vec.filled(plane * 2u64, MC_NO_VERT)
+    let cur_z: Vec<u32> = Vec.filled(plane, MC_NO_VERT)
+
+    for iz in 0u64..nz.to_u64() {
+        let z0 = iz * plane
+        let z1 = z0 + plane
+        for iy in 0u64..ny.to_u64() {
+            let y0 = iy * sx
+            let y1 = y0 + sx
+            for ix in 0u64..nx.to_u64() {
+                let c0 = z0 + y0 + ix; let c1 = c0 + 1u64
+                let c2 = z0 + y1 + ix; let c3 = c2 + 1u64
+                let c4 = z1 + y0 + ix; let c5 = c4 + 1u64
+                let c6 = z1 + y1 + ix; let c7 = c6 + 1u64
+                let d0 = vals[c0]; let d1 = vals[c1]; let d2 = vals[c2]; let d3 = vals[c3]
+                let d4 = vals[c4]; let d5 = vals[c5]; let d6 = vals[c6]; let d7 = vals[c7]
+                let mask = (if d0 <= 0.0f32 { 1u64 } else { 0u64 })
+                    | (if d1 <= 0.0f32 { 2u64 } else { 0u64 })
+                    | (if d2 <= 0.0f32 { 4u64 } else { 0u64 })
+                    | (if d3 <= 0.0f32 { 8u64 } else { 0u64 })
+                    | (if d4 <= 0.0f32 { 16u64 } else { 0u64 })
+                    | (if d5 <= 0.0f32 { 32u64 } else { 0u64 })
+                    | (if d6 <= 0.0f32 { 64u64 } else { 0u64 })
+                    | (if d7 <= 0.0f32 { 128u64 } else { 0u64 })
+                if mask == 0u64 || mask == 255u64 { continue }
+
+                let packed = MC_TRIS[mask]
+                let ntris = (packed >> 60u64) & 7u64
+                let cidx: [u64; 8] = [c0, c1, c2, c3, c4, c5, c6, c7]
+                let cval: [f32; 8] = [d0, d1, d2, d3, d4, d5, d6, d7]
+                let cx: [u64; 8] = [ix, ix + 1u64, ix, ix + 1u64, ix, ix + 1u64, ix, ix + 1u64]
+                let cy: [u64; 8] = [iy, iy, iy + 1u64, iy + 1u64, iy, iy, iy + 1u64, iy + 1u64]
+                let cz: [u64; 8] = [iz, iz, iz, iz, iz + 1u64, iz + 1u64, iz + 1u64, iz + 1u64]
+
+                for t in 0u64..ntris {
+                    let tri_bits = (packed >> (t * 12u64)) & 0xfffu64
+                    let verts: [u32; 3] = [0u32, 0u32, 0u32]
+                    for k in 0u64..3u64 {
+                        let e = (tri_bits >> (k * 4u64)) & 15u64
+                        let a_loc = MC_EDGE_C0[e].to_u64()
+                        let b_loc = MC_EDGE_C1[e].to_u64()
+                        let bank = if e < 4u64 { 0u8 } else if e < 8u64 { 1u8 } else { 2u8 }
+                        let on_nxt = (e == 2u64 || e == 3u64 || e == 6u64 || e == 7u64)
+                        let local_xy = (cy[a_loc] * sx + cx[a_loc])
+                        let cached = if bank == 2u8 {
+                            cur_z[local_xy]
+                        } else if on_nxt {
+                            nxt_xy[local_xy * 2u64 + bank.to_u64()]
+                        } else {
+                            cur_xy[local_xy * 2u64 + bank.to_u64()]
+                        }
+                        if cached != MC_NO_VERT {
+                            verts[k] = cached
+                        } else {
+                            let va = cval[a_loc]; let vb = cval[b_loc]
+                            let denom = vb - va
+                            let frac = if absf(denom) > 1e-8f32 { clampf((0.0f32 - va) / denom, 0.01f32, 0.99f32) } else { 0.5f32 }
+                            let p0 = vec3(bmin.x + cx[a_loc].to_f32() * step_x, bmin.y + cy[a_loc].to_f32() * step_y, bmin.z + cz[a_loc].to_f32() * step_z)
+                            let p1 = vec3(bmin.x + cx[b_loc].to_f32() * step_x, bmin.y + cy[b_loc].to_f32() * step_y, bmin.z + cz[b_loc].to_f32() * step_z)
+                            let p = p0.lerp(p1, frac)
+                            let n = s.normal(p, grad_eps)
+                            let ev = s.eval_surface(p)
+                            let ao = s.bake_vertex_ao(p, n, grad_eps)
+                            // Subtle curvature contrast: brighten crisp sunlit ridges, deepen recessed crevices.
+                            let ridge_hi = lerpf(0.86f32, 1.08f32, ao)
+                            let vid = mb.push_v(
+                                p, n,
+                                clampf(ev.col.x * ridge_hi, 0.0f32, 1.0f32),
+                                clampf(ev.col.y * ridge_hi, 0.0f32, 1.0f32),
+                                clampf(ev.col.z * ridge_hi, 0.0f32, 1.0f32),
+                                ao, ev.bone, ev.mat, ev.wind,
+                            )
+                            if bank == 2u8 { cur_z[local_xy] = vid }
+                            else if on_nxt { nxt_xy[local_xy * 2u64 + bank.to_u64()] = vid }
+                            else { cur_xy[local_xy * 2u64 + bank.to_u64()] = vid }
+                            verts[k] = vid
+                        }
+                    }
+                    mb.tri(verts[0], verts[1], verts[2])
+                }
+            }
+        }
+        // Advance rolling Z slab cleanly.
+        for j in 0u64..(plane * 2u64) { cur_xy[j] = nxt_xy[j]; nxt_xy[j] = MC_NO_VERT }
+        for j in 0u64..plane { cur_z[j] = MC_NO_VERT }
+    }
+}

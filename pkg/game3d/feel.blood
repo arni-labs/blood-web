@@ -27,6 +27,69 @@ pub fn Held.take(mut h: Held, dt: f32) -> bool {
     on
 }
 
+/// 360-degree frosted-glass analog touch thumbstick with automatic quick-tap latching.
+/// Drives smooth `(move_x, move_z)` in `[-1, 1]` from drag gestures AND registers short directional taps.
+@derive(Copy, Eq, Show, Default, web.Wire)
+pub struct Thumbstick {
+    pub active: bool = false
+    pub pointer_id: i32 = -1i32
+    pub origin_x: f32 = 0.0f32
+    pub origin_y: f32 = 0.0f32
+    pub x: f32 = 0.0f32
+    pub y: f32 = 0.0f32
+    pub tap_x: f32 = 0.0f32
+    pub tap_y: f32 = 0.0f32
+    pub tap: f32 = 0.0f32
+}
+
+/// Starts a thumbstick drag or directional tap inside a circular pad of radius `pad_r` CSS pixels.
+/// Pass `(local_x, local_y)` centered on the pad (`0, 0` = center) or screen `(client_x, client_y)`.
+pub fn Thumbstick.begin(mut s: Thumbstick, pid: i32, px: f32, py: f32, cx: f32, cy: f32, max_r: f32) {
+    s.active = true
+    s.pointer_id = pid
+    s.origin_x = cx
+    s.origin_y = cy
+    s.update(px, py, max_r)
+    if absf(s.x) > 0.12f32 || absf(s.y) > 0.12f32 {
+        s.tap_x = s.x
+        s.tap_y = s.y
+        s.tap = TAP_SECS
+    }
+}
+
+pub fn Thumbstick.update(mut s: Thumbstick, px: f32, py: f32, max_r: f32) {
+    if !s.active { return }
+    let r = maxf(max_r, 12.0f32)
+    let dx = (px - s.origin_x) / r
+    let dy = (py - s.origin_y) / r
+    let d = std.f32.sqrt(dx * dx + dy * dy)
+    if d > 1.0f32 {
+        s.x = dx / d
+        s.y = dy / d
+    } else {
+        s.x = dx
+        s.y = dy
+    }
+}
+
+pub fn Thumbstick.end(mut s: Thumbstick) {
+    s.active = false
+    s.pointer_id = -1i32
+    s.x = 0.0f32
+    s.y = 0.0f32
+}
+
+/// Reads camera-relative `(move_x, move_z)` (`+move_z` = forward / stick up) and consumes tap latch.
+pub fn Thumbstick.take(mut s: Thumbstick, dt: f32) -> (f32, f32) {
+    let mx = if s.active { s.x } else if s.tap > 0.0f32 { s.tap_x } else { 0.0f32 }
+    let my = if s.active { s.y } else if s.tap > 0.0f32 { s.tap_y } else { 0.0f32 }
+    s.tap = maxf(0.0f32, s.tap - dt)
+    if s.tap <= 0.0f32 { s.tap_x = 0.0f32; s.tap_y = 0.0f32 }
+    // Deadzone 0.08 keeps idle stillness rock-solid; negate screen Y so dragging up moves forward (+move_z).
+    let dead = std.f32.sqrt(mx * mx + my * my)
+    if dead < 0.08f32 { (0.0f32, 0.0f32) } else { (mx, -my) }
+}
+
 pub const WEATHER_TRADES: u32 = 0u32
 pub const WEATHER_GOLDEN: u32 = 1u32
 pub const WEATHER_KONA_STORM: u32 = 2u32
@@ -85,9 +148,9 @@ pub fn Atmosphere.for_preset(preset: u32) -> Atmosphere {
         }
     } else {
         Atmosphere {
-            preset: WEATHER_TRADES, sun_elev: 0.68f32, sun_azim: 0.58f32, haze: 1.15f32, dust: 1.10f32,
-            overcast: 0.0f32, wind: 0.65f32, wetness: 0.0f32, clouds: 0.64f32,
-            lava_glow: 1.45f32, fog_thick: 0.009f32, rain: 0.0f32, bloom_strength: 0.46f32,
+            preset: WEATHER_TRADES, sun_elev: 0.48f32, sun_azim: 0.62f32, haze: 1.18f32, dust: 1.35f32,
+            overcast: 0.0f32, wind: 0.65f32, wetness: 0.0f32, clouds: 0.60f32,
+            lava_glow: 1.75f32, fog_thick: 0.0085f32, rain: 0.0f32, bloom_strength: 0.48f32,
         }
     }
 }

@@ -1,0 +1,106 @@
+/// Shared Studio-Grade Matte-Glass Game HUD & Tactile Controls Kit (`pkg/game3d v0.4.0`).
+///
+/// Designed directly from our studio Art Direction & Look-Dev reference sheets:
+/// - Clean geometric sans typography (zero mixed serif/comic fonts, zero dark rounded pills).
+/// - Top frosted-glass hairline vernier compass bar (`hud_compass_bar`).
+/// - Subtle matte-glass HUD counters (`hud_counter`) with pure CSS/SVG vector glyphs (never emoji).
+/// - 360-degree frosted-glass concentric analog thumbstick (`hud_thumbstick`) with live floating nub.
+/// - Tactile depth-rimmed circular action buttons (`hud_action_ring`) with monoline icons.
+/// - Frosted-glass Stage Title & Level Clear overlays (`hud_title_card`, `hud_victory_card`).
+namespace game3d
+
+/// Top-center frosted-glass hairline vernier compass bar (e.g. `"CALDERA RIDGE"` + `"240M"`).
+pub fn hud_compass_bar<M>(mut v: web.View<M>, title: str, metric: str) {
+    v.el("div", .{ class: "g3-compass" }) { v =>
+        v.el("div", .{ class: "g3-compass-head" }) { v =>
+            v.el("span", .{ class: "g3-compass-title" }) { v => v.text(title) }
+            if !metric.is_empty() {
+                v.el("span", .{ class: "g3-compass-metric" }) { v => v.text(metric) }
+            }
+        }
+        v.el("div", .{ class: "g3-compass-scale" }) { v =>
+            v.el("span", .{ class: "g3-compass-ticks" }) { _ => () }
+            v.el("span", .{ class: "g3-compass-needle" }) { _ => () }
+        }
+    }
+}
+
+/// Subtle matte-glass HUD counter badge with a crisp CSS/SVG icon class (`"star"` or `"clock"`).
+pub fn hud_counter<M>(mut v: web.View<M>, icon: str, value: str) {
+    v.el("div", .{ class: "g3-counter" }) { v =>
+        let icls = "g3-ico g3-ico-${icon}"
+        v.el("span", .{ class: icls }) { _ => () }
+        v.el("span", .{ class: "g3-counter-val" }) { v => v.text(value) }
+    }
+}
+
+/// Renders the inner visual layers (concentric ring, cardinal ticks, live floating thumb nub)
+/// of a 360-degree frosted-glass analog thumbstick inside the caller's pointer-bound container.
+pub fn hud_thumbstick_inner<M>(mut v: web.View<M>, stick: Thumbstick) {
+    v.el("span", .{ class: "g3-stick-ring" }) { _ => () }
+    v.el("span", .{ class: "g3-stick-tick n" }) { _ => () }
+    v.el("span", .{ class: "g3-stick-tick s" }) { _ => () }
+    v.el("span", .{ class: "g3-stick-tick w" }) { _ => () }
+    v.el("span", .{ class: "g3-stick-tick e" }) { _ => () }
+    v.el("span", .{ class: "g3-stick-nub" }) { v =>
+        let nx = (stick.x * 32.0f32).to_i32()
+        let ny = (stick.y * 32.0f32).to_i32()
+        v.attr("style", "transform:translate(${nx}px,${ny}px)")
+    }
+}
+
+/// Renders the inner monoline icon + optional caption of a frosted-glass circular action ring.
+pub fn hud_ring_inner<M>(mut v: web.View<M>, icon: str, caption: str) {
+    let icls = "g3-ico g3-ico-${icon}"
+    v.el("span", .{ class: icls }) { _ => () }
+    if !caption.is_empty() {
+        v.el("span", .{ class: "g3-ring-cap" }) { v => v.text(caption) }
+    }
+}
+
+/// Renders 3 crisp victory star icons (`0..3` lit) for frosted-glass Level Clear modals.
+pub fn hud_victory_stars<M>(mut v: web.View<M>, stars: u32) {
+    if stars >= 3u32 {
+        v.el("div", .{ class: "g3-stars-row" }) { v =>
+            v.el("span", .{ class: "g3-ico g3-ico-star on" }) { _ => () }
+            v.el("span", .{ class: "g3-ico g3-ico-star on" }) { _ => () }
+            v.el("span", .{ class: "g3-ico g3-ico-star on" }) { _ => () }
+        }
+    } else if stars == 2u32 {
+        v.el("div", .{ class: "g3-stars-row" }) { v =>
+            v.el("span", .{ class: "g3-ico g3-ico-star on" }) { _ => () }
+            v.el("span", .{ class: "g3-ico g3-ico-star on" }) { _ => () }
+            v.el("span", .{ class: "g3-ico g3-ico-star dim" }) { _ => () }
+        }
+    } else if stars == 1u32 {
+        v.el("div", .{ class: "g3-stars-row" }) { v =>
+            v.el("span", .{ class: "g3-ico g3-ico-star on" }) { _ => () }
+            v.el("span", .{ class: "g3-ico g3-ico-star dim" }) { _ => () }
+            v.el("span", .{ class: "g3-ico g3-ico-star dim" }) { _ => () }
+        }
+    } else {
+        v.el("div", .{ class: "g3-stars-row" }) { v =>
+            v.el("span", .{ class: "g3-ico g3-ico-star dim" }) { _ => () }
+            v.el("span", .{ class: "g3-ico g3-ico-star dim" }) { _ => () }
+            v.el("span", .{ class: "g3-ico g3-ico-star dim" }) { _ => () }
+        }
+    }
+}
+
+/// Clean frosted-glass geometric-sans Stage Title Card (Reference Sheet #2).
+pub fn hud_title_card<M>(
+    mut v: web.View<M>, title: str, subtitle: str, cta: str, bind_cta: (mut web.View<M>) -> ()
+) {
+    v.el("section", .{ class: "g3-modal-wrap" }) { v =>
+        v.el("div", .{ class: "g3-modal-card" }) { v =>
+            v.el("h1", .{ class: "g3-modal-title" }) { v => v.text(title) }
+            if !subtitle.is_empty() {
+                v.el("p", .{ class: "g3-modal-sub" }) { v => v.text(subtitle) }
+            }
+            v.el("button", .{ class: "g3-modal-cta" }) { v =>
+                bind_cta(mut v)
+                v.text(cta)
+            }
+        }
+    }
+}

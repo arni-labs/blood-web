@@ -27,6 +27,10 @@ pub struct State {
     pub key_sprint: bool = false
     pub key_ql: bool = false
     pub key_qr: bool = false
+    pub stick: game3d.Thumbstick = game3d.Thumbstick {}
+    pub jump_btn: game3d.Held = game3d.Held {}
+    pub vw: f32 = 1280.0f32
+    pub vh: f32 = 720.0f32
     pub dragging: bool = false
     pub last_px: f32 = 0.0f32
     pub last_py: f32 = 0.0f32
@@ -55,7 +59,9 @@ impl Default for State {
 pub enum Msg {
     Start
     Key(u8, bool)
-    TouchDir(u8, bool)
+    StickDown(f32, f32)
+    StickMove(f32, f32)
+    StickUp
     TouchJump(bool)
     DragStart(f32, f32)
     DragMove(f32, f32)
@@ -132,15 +138,19 @@ priv fn make_atoll_world(seed: u32, title_mode: bool) -> game3d.World {
 
 priv fn build_atoll_mesh() -> game3d.MeshData {
     let mb = game3d.MeshBuilder.new()
-    // 1. Sculpted 54x54 volcanic-and-coral island terrain.
+    // 1. Sculpted volcanic-and-coral island terrain + beveled turf-rimmed stepping islands (Reference Sheet #2).
     mb.add_island_terrain(54u32, 34.0f32)
+    mb.add_turf_island(-4.8f32, -0.45f32, 18.2f32, 2.3f32, 1.15f32, 1.1f32)
+    mb.add_turf_island(4.6f32, -0.45f32, 17.5f32, 2.1f32, 1.10f32, 2.7f32)
+    mb.add_turf_island(-8.6f32, -0.45f32, 16.0f32, 2.6f32, 1.35f32, 4.3f32)
 
-    // 2. Wooden Coral Pier extending into the turquoise southern bay + moored Polynesian outrigger sailboat.
+    // 2. Wooden Coral Pier, Rustic Timber Stair Bridge & Outrigger Sailboat.
     mb.add_wooden_pier(0.0f32, 0.65f32, 16.8f32, 10u32)
-    mb.add_outrigger_boat(5.6f32, 0.02f32, 22.4f32)
+    mb.add_wooden_stair_bridge(game3d.vec3(-2.6f32, 0.72f32, 16.8f32), game3d.vec3(-4.2f32, 0.78f32, 17.8f32), 1.35f32)
+    mb.add_outrigger_boat(6.4f32, 0.02f32, 22.8f32)
 
-    // 3. Carved Ancient Temple Archways framing the ascent to Sunspire Summit.
-    mb.add_stone_arch(0.0f32, game3d.island_height(0.0f32, 5.2f32), 5.2f32, 4.8f32, 4.2f32, 0.0f32)
+    // 3. Bloodshot-SDF Carved Volcanic Sea Arch + Temple Archways framing Sunspire Summit.
+    mb.add_sdf_sea_arch(0.0f32, game3d.island_height(0.0f32, 5.2f32) - 0.1f32, 5.2f32, 5.6f32, 3.8f32, 2.8f32)
     mb.add_stone_arch(-7.2f32, game3d.island_height(-7.2f32, -4.6f32), -4.6f32, 4.2f32, 3.6f32, 0.55f32)
     mb.add_stone_arch(7.4f32, game3d.island_height(7.4f32, -3.8f32), -3.8f32, 4.2f32, 3.6f32, -0.50f32)
 
@@ -154,55 +164,54 @@ priv fn build_atoll_mesh() -> game3d.MeshData {
         mb.add_beacon_shrine(sx, game3d.island_height(sx, sz), sz)
     }
 
-    // 5. Swaying Curved Tropical Palm Trees along beaches, coves & headlands.
+    // 5. Slender Feathery Tropical Palms along beaches, coves & headlands.
     let palms: [(f32, f32, f32, f32, f32); 14] = [
-        (-5.2f32, 14.8f32, 5.8f32, -1.1f32, 1.3f32),
-        (5.4f32, 14.2f32, 6.2f32, 1.2f32, 1.1f32),
-        (-15.5f32, 12.8f32, 6.4f32, -1.6f32, 0.9f32),
-        (-11.0f32, 15.2f32, 5.4f32, -0.8f32, 1.4f32),
-        (-18.2f32, 4.5f32, 6.0f32, -1.5f32, -0.4f32),
-        (16.8f32, 12.0f32, 6.1f32, 1.4f32, 1.0f32),
-        (19.2f32, 3.2f32, 5.8f32, 1.6f32, -0.3f32),
-        (16.4f32, -12.0f32, 6.2f32, 1.2f32, -1.3f32),
-        (-16.0f32, -13.2f32, 5.9f32, -1.3f32, -1.2f32),
-        (-6.8f32, -18.5f32, 6.3f32, -0.6f32, -1.5f32),
-        (7.2f32, -17.8f32, 5.7f32, 0.9f32, -1.4f32),
-        (-8.6f32, 8.8f32, 5.5f32, -0.9f32, 0.7f32),
-        (9.2f32, 7.6f32, 5.9f32, 1.0f32, 0.8f32),
-        (3.8f32, -10.8f32, 6.0f32, 0.8f32, -1.1f32),
+        (-5.2f32, 14.8f32, 5.4f32, -1.1f32, 1.3f32),
+        (5.4f32, 14.2f32, 5.8f32, 1.2f32, 1.1f32),
+        (-15.5f32, 12.8f32, 6.0f32, -1.6f32, 0.9f32),
+        (-11.0f32, 15.2f32, 5.2f32, -0.8f32, 1.4f32),
+        (-18.2f32, 4.5f32, 5.6f32, -1.5f32, -0.4f32),
+        (16.8f32, 12.0f32, 5.7f32, 1.4f32, 1.0f32),
+        (19.2f32, 3.2f32, 5.4f32, 1.6f32, -0.3f32),
+        (16.4f32, -12.0f32, 5.8f32, 1.2f32, -1.3f32),
+        (-16.0f32, -13.2f32, 5.5f32, -1.3f32, -1.2f32),
+        (-6.8f32, -18.5f32, 5.9f32, -0.6f32, -1.5f32),
+        (7.2f32, -17.8f32, 5.3f32, 0.9f32, -1.4f32),
+        (-8.6f32, 8.8f32, 5.1f32, -0.9f32, 0.7f32),
+        (9.2f32, 7.6f32, 5.5f32, 1.0f32, 0.8f32),
+        (3.8f32, -10.8f32, 5.6f32, 0.8f32, -1.1f32),
     ]
     for i in 0u64..14u64 {
         let (px, pz, ph, lx, lz) = palms[i]
         let py = game3d.island_height(px, pz)
-        if py > 0.25f32 { mb.add_palm_tree(px, py, pz, ph, lx, lz, i.to_f32() * 1.9f32) }
+        if py > 0.25f32 { mb.add_sculpted_palm(px, py, pz, ph, lx, lz, i.to_f32() * 1.9f32) }
     }
 
-    // 6. Sculpted Lush Tropical Canopy Trees on the upland terraces.
+    // 6. Sculpted Branched Canopy Trees with Hanging Vines (ZERO lollipop spheres!).
     let trees: [(f32, f32, f32); 10] = [
-        (-8.5f32, 2.2f32, 4.4f32), (8.8f32, 1.8f32, 4.6f32),
-        (-15.2f32, -3.5f32, 4.8f32), (16.0f32, -1.2f32, 4.3f32),
-        (-5.8f32, -11.5f32, 4.7f32), (6.5f32, -12.2f32, 4.5f32),
-        (-11.2f32, -13.5f32, 4.2f32), (11.8f32, -11.5f32, 4.6f32),
-        (-4.5f32, 9.2f32, 3.8f32), (5.0f32, 9.0f32, 4.0f32),
+        (-8.5f32, 2.2f32, 4.0f32), (8.8f32, 1.8f32, 4.2f32),
+        (-15.2f32, -3.5f32, 4.4f32), (16.0f32, -1.2f32, 4.0f32),
+        (-5.8f32, -11.5f32, 4.3f32), (6.5f32, -12.2f32, 4.1f32),
+        (-11.2f32, -13.5f32, 3.8f32), (11.8f32, -11.5f32, 4.2f32),
+        (-4.5f32, 9.2f32, 3.5f32), (5.0f32, 9.0f32, 3.7f32),
     ]
     for i in 0u64..10u64 {
         let (tx, tz, th) = trees[i]
         let ty = game3d.island_height(tx, tz)
-        if ty > 0.6f32 { mb.add_tropical_tree(tx, ty, tz, th, i.to_f32() * 2.7f32) }
+        if ty > 0.6f32 { mb.add_sculpted_canopy_tree(tx, ty, tz, th, i.to_f32() * 2.7f32) }
     }
 
-    // 7. Mossy Volcanic Boulder Clusters along headlands & cliffs.
-    let rocks: [(f32, f32, f32); 12] = [
-        (-8.2f32, 15.8f32, 1.5f32), (9.8f32, 15.2f32, 1.4f32),
-        (-18.8f32, 9.2f32, 1.8f32), (19.6f32, 8.2f32, 1.7f32),
-        (-17.8f32, -8.8f32, 2.0f32), (18.2f32, -8.2f32, 1.9f32),
-        (-5.5f32, -1.5f32, 1.3f32), (5.8f32, -1.8f32, 1.3f32),
-        (-2.8f32, -16.8f32, 1.9f32), (2.5f32, -17.5f32, 1.6f32),
-        (-10.5f32, -2.5f32, 1.4f32), (10.5f32, -0.5f32, 1.4f32),
+    // 7. Jagged Columnar Basalt Cliffs along headlands & sea stacks.
+    let rocks: [(f32, f32, f32); 10] = [
+        (-18.8f32, 9.2f32, 2.2f32), (19.6f32, 8.2f32, 2.1f32),
+        (-17.8f32, -8.8f32, 2.4f32), (18.2f32, -8.2f32, 2.3f32),
+        (-5.5f32, -1.5f32, 1.4f32), (5.8f32, -1.8f32, 1.4f32),
+        (-2.8f32, -16.8f32, 2.2f32), (2.5f32, -17.5f32, 2.0f32),
+        (-10.5f32, -2.5f32, 1.5f32), (10.5f32, -0.5f32, 1.5f32),
     ]
-    for i in 0u64..12u64 {
+    for i in 0u64..10u64 {
         let (rx, rz, rs) = rocks[i]
-        mb.add_boulder_cluster(rx, game3d.island_height(rx, rz), rz, rs, i.to_f32() + 1.0f32)
+        mb.add_basalt_cliff_cluster(rx, game3d.island_height(rx, rz) - 0.25f32, rz, rs, rs * 1.15f32, i.to_f32() + 1.0f32)
     }
 
     // 8. Carved Stepping Stones leading from Coral Cove up through Mossy Arch to Sunspire Summit + Hibiscus Flower Bushes.
@@ -325,18 +334,17 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
             else if code == 8u8 { s.key_qr = down }
             c.skip_draw()
         },
-        .TouchDir(dir, down) => {
-            if down { ensure_audio(mut s, mut c) }
-            if dir == 1u8 { s.key_w = down }
-            else if dir == 2u8 { s.key_s = down }
-            else if dir == 3u8 { s.key_a = down }
-            else if dir == 4u8 { s.key_d = down }
-            c.skip_draw()
+        .StickDown(x, y) => {
+            ensure_audio(mut s, mut c)
+            s.stick.begin(0i32, x, y, 86.0f32, s.vh - 90.0f32, 46.0f32)
         },
+        .StickMove(x, y) => {
+            if s.stick.active { s.stick.update(x, y, 46.0f32) } else { c.skip_draw() }
+        },
+        .StickUp => { s.stick.end() },
         .TouchJump(down) => {
             if down { ensure_audio(mut s, mut c) }
-            s.key_jump = down
-            c.skip_draw()
+            s.jump_btn.press(down)
         },
         .DragStart(x, y) => {
             ensure_audio(mut s, mut c)
@@ -394,8 +402,8 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     if !s.gpu_ready {
         game3d.init_gpu_pipeline(mut g)
         let world_m = build_atoll_mesh()
-        let hero_m = game3d.build_sculpted_hero_mesh()
-        let crystal_m = game3d.build_sun_crystal_mesh()
+        let hero_m = game3d.build_sdf_red_panda_mesh()
+        let crystal_m = game3d.build_sdf_star_mesh()
         let ocean_m = game3d.build_ocean_mesh(64u32, 185.0f32)
         let beam_m = game3d.build_beam_mesh()
         let bird_m = game3d.build_seabird_mesh()
@@ -427,11 +435,14 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     if struck { s.feel.add_trauma(0.45f32) }
     let dt = s.feel.step(raw_dt, s.key_sprint || s.world.player.gliding)
 
-    let mx = (if s.key_d { 1.0f32 } else { 0.0f32 }) - (if s.key_a { 1.0f32 } else { 0.0f32 })
-    let mz = (if s.key_w { 1.0f32 } else { 0.0f32 }) - (if s.key_s { 1.0f32 } else { 0.0f32 })
+    let (sx, sz) = s.stick.take(raw_dt)
+    let kmx = (if s.key_d { 1.0f32 } else { 0.0f32 }) - (if s.key_a { 1.0f32 } else { 0.0f32 })
+    let kmz = (if s.key_w { 1.0f32 } else { 0.0f32 }) - (if s.key_s { 1.0f32 } else { 0.0f32 })
+    let mx = game3d.clampf(kmx + sx, -1.0f32, 1.0f32)
+    let mz = game3d.clampf(kmz + sz, -1.0f32, 1.0f32)
     let yaw_key = ((if s.key_ql { 1.0f32 } else { 0.0f32 }) - (if s.key_qr { 1.0f32 } else { 0.0f32 })) * 1.9f32 * raw_dt
     let inp = game3d.InputState {
-        move_x: mx, move_z: mz, jump: s.key_jump, sprint: s.key_sprint,
+        move_x: mx, move_z: mz, jump: s.key_jump || s.jump_btn.take(raw_dt), sprint: s.key_sprint,
         yaw_delta: s.pending_yaw + yaw_key, pitch_delta: s.pending_pitch,
     }
     s.pending_yaw = 0.0f32
@@ -477,6 +488,7 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
 
     let vw = if fi.width > 1.0f32 { fi.width } else { 1280.0f32 }
     let vh = if fi.height > 1.0f32 { fi.height } else { 720.0f32 }
+    s.vw = vw; s.vh = vh
     let dpr = if fi.dpr > 0.5f32 { fi.dpr } else { 1.0f32 }
     game3d.render_aaa_frame(mut g, s.world, s.loc, s.atmo, s.feel, s.counts, vw, vh, dpr)
     c.gpu("#stage", g.to_vec())
@@ -542,125 +554,97 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
             v.on(web.POINTER_CANCEL) { _ => .Some(.DragEnd) }
         }
 
-        // Live Panoramic Title Overlay
+        // Clean Frosted-Glass Geometric-Sans Stage Title Card (Reference Sheet #2)
         if !s.hud_started {
-            v.el("div", .{ class: "title-overlay" }) { v =>
-                v.el("div", .{ class: "title-hero" }) { v =>
-                    v.el("h1", .{ class: "title-wordmark" }) { v => v.text("Sunspire Atoll") }
-                    v.el("p", .{ class: "title-tagline" }) { v => v.text("Awaken the 7 ancient sun beacons across the island.") }
-                }
-                v.el("div", .{ class: "title-card" }) { v =>
-                    v.el("div", .{ class: "title-pillars" }) { v =>
-                        v.el("div", .{ class: "pillar" }) { v =>
-                            v.el("strong", .{}) { v => v.text("Explore") }
-                            v.el("span", .{}) { v => v.text("Roam coves, piers & cliffs") }
-                        }
-                        v.el("div", .{ class: "pillar" }) { v =>
-                            v.el("strong", .{}) { v => v.text("Glide") }
-                            v.el("span", .{}) { v => v.text("Hold Jump in air to soar") }
-                        }
-                        v.el("div", .{ class: "pillar" }) { v =>
-                            v.el("strong", .{}) { v => v.text("Awaken") }
-                            v.el("span", .{}) { v => v.text("Light all 7 sun shrines") }
-                        }
-                    }
-                    v.el("button", .{ class: "cta-btn" }) { v =>
+            v.el("section", .{ class: "g3-modal-wrap" }) { v =>
+                v.el("div", .{ class: "g3-modal-card" }) { v =>
+                    v.el("h1", .{ class: "g3-modal-title" }) { v => v.text("SUNSPIRE ATOLL") }
+                    v.el("p", .{ class: "g3-modal-sub" }) { v => v.text("WORLD 1-1 / AWAKEN 7 SUN STARS") }
+                    v.el("button", .{ class: "g3-modal-cta" }) { v =>
                         v.on(web.CLICK) { _ => .Some(.Start) }
-                        v.text("Step Ashore")
+                        v.text("PLAY")
                     }
                 }
             }
         } else {
-            // Clean Warm-Cream Gameplay HUD (Zero Debug Clutter)
+            // Minimalist Matte-Glass HUD (Reference Sheet #2: Star Counter + Vernier Compass + Monoline Rings)
             v.el("div", .{ class: "hud-top" }) { v =>
-                v.el("div", .{ class: "cream-pill beacons-pill" }) { v =>
-                    v.el("div", .{ class: "gem-row" }) { v =>
-                        for i in 0u64..7u64 {
-                            let cls = if s.world.pickups[i].taken { "gem gem-lit" } else { "gem" }
-                            v.el("span", .{ class: cls }) { _ => }
-                        }
-                    }
-                    v.el("span", .{ class: "beacon-count" }) { v => v.text("${s.hud_lit}/7") }
+                v.el("div", .{ class: "g3-counter" }) { v =>
+                    v.el("span", .{ class: "g3-ico g3-ico-star" }) { _ => () }
+                    v.el("span", .{ class: "g3-counter-val" }) { v => v.text("${s.hud_lit}/7") }
                 }
 
                 if !s.hud_finished && !s.hud_nearest_name.is_empty() {
-                    v.el("div", .{ class: "cream-pill compass-pill" }) { v =>
-                        v.el("span", .{ class: "compass-dot" }) { v => v.text("✦") }
-                        v.el("span", .{ class: "compass-name" }) { v => v.text(s.hud_nearest_name) }
-                        v.el("span", .{ class: "compass-dist" }) { v => v.text("${s.hud_nearest_dist}m") }
+                    v.el("div", .{ class: "g3-compass" }) { v =>
+                        v.el("div", .{ class: "g3-compass-head" }) { v =>
+                            v.el("span", .{ class: "g3-compass-title" }) { v => v.text(s.hud_nearest_name) }
+                            v.el("span", .{ class: "g3-compass-metric" }) { v => v.text("${s.hud_nearest_dist}M") }
+                        }
+                        v.el("div", .{ class: "g3-compass-scale" }) { v =>
+                            v.el("span", .{ class: "g3-compass-ticks" }) { _ => () }
+                            v.el("span", .{ class: "g3-compass-needle" }) { _ => () }
+                        }
                     }
                 }
 
                 v.el("div", .{ class: "hud-actions" }) { v =>
                     let w_lbl = weather_name(s.target_weather)
-                    v.el("button", .{ class: "icon-btn", label: w_lbl }) { v =>
+                    v.el("button", .{ class: "g3-ring g3-ring-sm", label: w_lbl }) { v =>
                         v.on(web.CLICK) { _ => .Some(.CycleWeather) }
-                        v.text(weather_icon(s.target_weather))
+                        v.el("span", .{ class: "g3-ico g3-ico-sun" }) { _ => () }
                     }
-                    v.el("button", .{ class: "icon-btn", label: "Toggle Sound" }) { v =>
+                    v.el("button", .{ class: "g3-ring g3-ring-sm", label: "Toggle Sound" }) { v =>
                         v.on(web.CLICK) { _ => .Some(.ToggleMute) }
-                        v.text(if s.muted { "🔇" } else { "🔊" })
+                        v.el("span", .{ class: if s.muted { "g3-ico g3-ico-mute" } else { "g3-ico g3-ico-sound" } }) { _ => () }
                     }
-                    v.el("button", .{ class: "icon-btn", label: "Restart" }) { v =>
+                    v.el("button", .{ class: "g3-ring g3-ring-sm", label: "Restart" }) { v =>
                         v.on(web.CLICK) { _ => .Some(.Reset) }
-                        v.text("↺")
+                        v.el("span", .{ class: "g3-ico g3-ico-reset" }) { _ => () }
                     }
                 }
             }
 
             if s.toast_age < 3.2f32 && !s.toast_text.is_empty() {
-                v.el("div", .{ class: "toast-banner" }) { v => v.text("✦ ${s.toast_text}") }
+                v.el("div", .{ class: "toast-banner" }) { v => v.text(s.toast_text) }
             }
 
             if s.hud_finished {
                 let secs = s.finish_time.to_i64()
-                v.el("div", .{ class: "victory-card" }) { v =>
-                    v.el("h2", .{ class: "victory-title" }) { v => v.text("Sunspire Awakened!") }
-                    v.el("p", .{ class: "victory-sub" }) { v => v.text("All 7 ancient sun beacons lit in ${secs}s.") }
-                    v.el("button", .{ class: "cta-btn" }) { v =>
-                        v.on(web.CLICK) { _ => .Some(.Reset) }
-                        v.text("Explore Again")
+                v.el("section", .{ class: "g3-modal-wrap" }) { v =>
+                    v.el("div", .{ class: "g3-modal-card" }) { v =>
+                        v.el("h2", .{ class: "g3-modal-title" }) { v => v.text("LEVEL CLEAR") }
+                        game3d.hud_victory_stars(mut v, 3u32)
+                        v.el("p", .{ class: "g3-modal-sub" }) { v => v.text("SCORE ${s.world.score} · ${secs}S") }
+                        v.el("button", .{ class: "g3-modal-cta" }) { v =>
+                            v.on(web.CLICK) { _ => .Some(.Reset) }
+                            v.text("PLAY AGAIN")
+                        }
                     }
                 }
             } else if !s.moved_once {
                 v.el("div", .{ class: "hint-pill" }) { v =>
-                    v.text("WASD Move · Space Jump (hold to Glide) · Drag to Orbit")
+                    v.text("WASD MOVE · SPACE JUMP / GLIDE · DRAG ORBIT")
                 }
             }
 
-            // Touch Controls (Phone / Tablet Only — JUMP sits 96px clear of UniKon's corner menu)
+            // Studio Touch Controls (Reference Sheet #2: 360° Concentric Analog Thumbstick + Tactile Depth-Rimmed ^ JUMP)
             v.el("div", .{ class: "touch-pad" }) { v =>
-                v.el("div", .{ class: "dpad" }) { v =>
-                    v.el("button", .{ class: "dpad-btn up" }) { v =>
-                        v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(1u8, true)) }
-                        v.on(web.POINTER_UP) { _ => .Some(.TouchDir(1u8, false)) }
-                        v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(1u8, false)) }
-                        v.text("▲")
-                    }
-                    v.el("button", .{ class: "dpad-btn left" }) { v =>
-                        v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(3u8, true)) }
-                        v.on(web.POINTER_UP) { _ => .Some(.TouchDir(3u8, false)) }
-                        v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(3u8, false)) }
-                        v.text("◀")
-                    }
-                    v.el("button", .{ class: "dpad-btn right" }) { v =>
-                        v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(4u8, true)) }
-                        v.on(web.POINTER_UP) { _ => .Some(.TouchDir(4u8, false)) }
-                        v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(4u8, false)) }
-                        v.text("▶")
-                    }
-                    v.el("button", .{ class: "dpad-btn down" }) { v =>
-                        v.on(web.POINTER_DOWN) { _ => .Some(.TouchDir(2u8, true)) }
-                        v.on(web.POINTER_UP) { _ => .Some(.TouchDir(2u8, false)) }
-                        v.on(web.POINTER_CANCEL) { _ => .Some(.TouchDir(2u8, false)) }
-                        v.text("▼")
-                    }
+                let stick_cls = if s.stick.active { "g3-stick on" } else { "g3-stick" }
+                v.el("div", .{ class: stick_cls, label: "Move" }) { v =>
+                    v.on(web.POINTER_DOWN) { e => .Some(.StickDown(e.x, e.y)) }
+                    v.on(web.POINTER_MOVE) { e => .Some(.StickMove(e.x, e.y)) }
+                    v.on(web.POINTER_UP) { _ => .Some(.StickUp) }
+                    v.on(web.POINTER_CANCEL) { _ => .Some(.StickUp) }
+                    game3d.hud_thumbstick_inner(mut v, s.stick)
                 }
-                v.el("button", .{ class: if s.hud_gliding { "jump-btn gliding" } else { "jump-btn" } }) { v =>
+                let jcls = if s.jump_btn.down { "g3-ring g3-ring-primary pressed" }
+                    else if s.hud_gliding { "g3-ring g3-ring-primary gliding" }
+                    else { "g3-ring g3-ring-primary" }
+                v.el("button", .{ class: jcls, label: "Jump" }) { v =>
                     v.on(web.POINTER_DOWN) { _ => .Some(.TouchJump(true)) }
                     v.on(web.POINTER_UP) { _ => .Some(.TouchJump(false)) }
                     v.on(web.POINTER_CANCEL) { _ => .Some(.TouchJump(false)) }
-                    v.text(if s.hud_gliding { "GLIDE" } else { "JUMP" })
+                    game3d.hud_ring_inner(mut v, "jump", if s.hud_gliding { "GLIDE" } else { "JUMP" })
                 }
             }
         }

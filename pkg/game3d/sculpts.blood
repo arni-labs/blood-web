@@ -1,0 +1,319 @@
+/// Studio-Grade Bloodshot-SDF Sculpted Characters, Geology & Props (`pkg/game3d v0.4.0`).
+///
+/// Built directly on `SdfSculpt` (smooth-blended SDF + watertight 256-case Marching Cubes + baked
+/// SDF ambient occlusion) so heroes, volcanic sea arches, columnar basalt cliffs, turf-rimmed
+/// stepping islands, canopy trees, and collectible stars have genuine sculpted silhouettes instead
+/// of primitive spheres and cylinders. Forward convention: characters face `-Z` at `yaw == 0`.
+namespace game3d
+
+/// Studio-proportioned sculpted Explorer hero (Reference Sheet #1 turnaround, 1.72 m tall, faces `-Z`).
+/// Smoothly blends sunhat, face, neck, collared khaki shirt, rolled sleeves, crossed straps,
+/// hip leather satchel, utility trousers, gaiters, and boots with baked SDF ambient occlusion.
+pub fn build_sdf_explorer_mesh() -> MeshData {
+    let s = SdfSculpt.new()
+    let skin = vec3(0.84f32, 0.64f32, 0.49f32)
+    let hair = vec3(0.18f32, 0.13f32, 0.10f32)
+    let hat = vec3(0.82f32, 0.69f32, 0.44f32)
+    let hat_band = vec3(0.28f32, 0.19f32, 0.12f32)
+    let shirt = vec3(0.76f32, 0.72f32, 0.56f32)
+    let leather = vec3(0.36f32, 0.23f32, 0.14f32)
+    let pants = vec3(0.28f32, 0.30f32, 0.24f32)
+    let gaiter = vec3(0.46f32, 0.40f32, 0.30f32)
+    let boot = vec3(0.26f32, 0.17f32, 0.11f32)
+
+    // Torso, waist, shoulders & collar (BONE_TORSO = 1, BONE_PELVIS = 0)
+    s.add_capsule(vec3(0.0f32, 0.96f32, 0.0f32), vec3(0.0f32, 1.32f32, 0.0f32), 0.16f32, 0.18f32, shirt, 0.06f32, 1u32, MAT_CLOTH)
+    s.add_ellipsoid(vec3(0.0f32, 1.30f32, 0.0f32), vec3(0.23f32, 0.11f32, 0.14f32), shirt, 0.07f32, 1u32, MAT_CLOTH)
+    s.add_ellipsoid(vec3(0.0f32, 0.88f32, 0.0f32), vec3(0.17f32, 0.11f32, 0.13f32), pants, 0.05f32, 0u32, MAT_CLOTH)
+    // Belt + crossed chest leather straps + hip satchel (BONE_PACK = 7)
+    s.add_torus(vec3(0.0f32, 0.93f32, 0.0f32), 0.165f32, 0.032f32, leather, 0.02f32, 0u32, MAT_WOOD)
+    s.add_capsule(vec3(-0.14f32, 1.34f32, -0.10f32), vec3(0.13f32, 0.95f32, -0.11f32), 0.024f32, 0.024f32, leather, 0.015f32, 1u32, MAT_WOOD)
+    s.add_capsule(vec3(0.14f32, 1.34f32, -0.10f32), vec3(-0.13f32, 0.95f32, -0.11f32), 0.024f32, 0.024f32, leather, 0.015f32, 1u32, MAT_WOOD)
+    s.add_round_box(vec3(0.17f32, 0.86f32, 0.09f32), vec3(0.085f32, 0.095f32, 0.055f32), 0.025f32, leather, 0.02f32, 7u32, MAT_WOOD)
+    s.add_round_box(vec3(-0.17f32, 0.88f32, -0.05f32), vec3(0.055f32, 0.065f32, 0.045f32), 0.02f32, leather, 0.02f32, 0u32, MAT_WOOD)
+
+    // Neck, sculpted head, hair & woven sunhat (BONE_HEAD = 2)
+    s.add_capsule(vec3(0.0f32, 1.36f32, 0.0f32), vec3(0.0f32, 1.48f32, 0.0f32), 0.062f32, 0.056f32, skin, 0.04f32, 2u32, MAT_CLOTH)
+    s.add_ellipsoid(vec3(0.0f32, 1.54f32, -0.01f32), vec3(0.105f32, 0.125f32, 0.115f32), skin, 0.04f32, 2u32, MAT_CLOTH)
+    s.add_ellipsoid(vec3(0.0f32, 1.56f32, 0.025f32), vec3(0.110f32, 0.115f32, 0.108f32), hair, 0.03f32, 2u32, MAT_CLOTH)
+    // Woven sunhat brim + dark band + crown
+    s.add_ellipsoid(vec3(0.0f32, 1.635f32, 0.0f32), vec3(0.28f32, 0.024f32, 0.27f32), hat, 0.02f32, 2u32, MAT_WOOD)
+    s.add_torus(vec3(0.0f32, 1.66f32, 0.0f32), 0.12f32, 0.022f32, hat_band, 0.012f32, 2u32, MAT_WOOD)
+    s.add_capsule(vec3(0.0f32, 1.66f32, 0.0f32), vec3(0.0f32, 1.74f32, 0.0f32), 0.125f32, 0.095f32, hat, 0.03f32, 2u32, MAT_WOOD)
+
+    // Arms: rolled shirt sleeves + bare forearms + leather gloves (BONE_ARM_L = 3, BONE_ARM_R = 4)
+    s.add_capsule(vec3(-0.22f32, 1.30f32, 0.0f32), vec3(-0.27f32, 1.07f32, 0.01f32), 0.068f32, 0.062f32, shirt, 0.045f32, 3u32, MAT_CLOTH)
+    s.add_capsule(vec3(-0.27f32, 1.06f32, 0.01f32), vec3(-0.29f32, 0.87f32, -0.02f32), 0.048f32, 0.042f32, skin, 0.03f32, 3u32, MAT_CLOTH)
+    s.add_ellipsoid(vec3(-0.29f32, 0.82f32, -0.03f32), vec3(0.044f32, 0.056f32, 0.046f32), leather, 0.02f32, 3u32, MAT_WOOD)
+
+    s.add_capsule(vec3(0.22f32, 1.30f32, 0.0f32), vec3(0.27f32, 1.07f32, 0.01f32), 0.068f32, 0.062f32, shirt, 0.045f32, 4u32, MAT_CLOTH)
+    s.add_capsule(vec3(0.27f32, 1.06f32, 0.01f32), vec3(0.29f32, 0.87f32, -0.02f32), 0.048f32, 0.042f32, skin, 0.03f32, 4u32, MAT_CLOTH)
+    s.add_ellipsoid(vec3(0.29f32, 0.82f32, -0.03f32), vec3(0.044f32, 0.056f32, 0.046f32), leather, 0.02f32, 4u32, MAT_WOOD)
+
+    // Legs: utility trousers + canvas gaiters + rugged boots facing -Z (BONE_LEG_L/R = 5/6, SHIN = 8/9)
+    s.add_capsule(vec3(-0.105f32, 0.84f32, 0.0f32), vec3(-0.115f32, 0.44f32, 0.0f32), 0.088f32, 0.072f32, pants, 0.045f32, 5u32, MAT_CLOTH)
+    s.add_capsule(vec3(-0.115f32, 0.43f32, 0.0f32), vec3(-0.115f32, 0.14f32, 0.0f32), 0.064f32, 0.056f32, gaiter, 0.035f32, 8u32, MAT_CLOTH)
+    s.add_capsule(vec3(-0.115f32, 0.08f32, 0.03f32), vec3(-0.115f32, 0.07f32, -0.10f32), 0.062f32, 0.056f32, boot, 0.03f32, 8u32, MAT_WOOD)
+
+    s.add_capsule(vec3(0.105f32, 0.84f32, 0.0f32), vec3(0.115f32, 0.44f32, 0.0f32), 0.088f32, 0.072f32, pants, 0.045f32, 6u32, MAT_CLOTH)
+    s.add_capsule(vec3(0.115f32, 0.43f32, 0.0f32), vec3(0.115f32, 0.14f32, 0.0f32), 0.064f32, 0.056f32, gaiter, 0.035f32, 9u32, MAT_CLOTH)
+    s.add_capsule(vec3(0.115f32, 0.08f32, 0.03f32), vec3(0.115f32, 0.07f32, -0.10f32), 0.062f32, 0.056f32, boot, 0.03f32, 9u32, MAT_WOOD)
+
+    let mb = MeshBuilder.new()
+    s.bake_into(mut mb, vec3(-0.38f32, -0.02f32, -0.34f32), vec3(0.38f32, 1.84f32, 0.34f32), 26u32, 46u32, 24u32)
+    mb.finish(true)
+}
+
+/// Expressive smooth-blended Red Panda Adventurer hero (Reference Sheet #2, ~1.45 m tall, faces `-Z`).
+/// Sculpted cheek tufts, white muzzle & brow patches, pointed cream-lined ears, teal neckerchief,
+/// woven backpack, dark paws, and curved striped fluffy tail with baked SDF ambient occlusion.
+pub fn build_sdf_red_panda_mesh() -> MeshData {
+    let s = SdfSculpt.new()
+    let fur = vec3(0.76f32, 0.31f32, 0.13f32)
+    let fur_hi = vec3(0.86f32, 0.42f32, 0.18f32)
+    let cream = vec3(0.96f32, 0.92f32, 0.84f32)
+    let dark = vec3(0.16f32, 0.10f32, 0.08f32)
+    let teal = vec3(0.14f32, 0.62f32, 0.64f32)
+    let pack = vec3(0.56f32, 0.38f32, 0.22f32)
+
+    // Plump smooth torso + warm chest + teal neckerchief scarf (BONE_TORSO = 1)
+    s.add_ellipsoid(vec3(0.0f32, 0.66f32, 0.02f32), vec3(0.24f32, 0.28f32, 0.22f32), fur, 0.08f32, 1u32, MAT_CLOTH)
+    s.add_ellipsoid(vec3(0.0f32, 0.63f32, -0.10f32), vec3(0.17f32, 0.20f32, 0.14f32), fur_hi, 0.08f32, 1u32, MAT_CLOTH)
+    s.add_torus(vec3(0.0f32, 0.90f32, 0.0f32), 0.17f32, 0.052f32, teal, 0.03f32, 1u32, MAT_CLOTH)
+    s.add_ellipsoid(vec3(0.0f32, 0.82f32, -0.17f32), vec3(0.11f32, 0.10f32, 0.05f32), teal, 0.03f32, 1u32, MAT_CLOTH)
+    // Woven adventure backpack (BONE_PACK = 7)
+    s.add_round_box(vec3(0.0f32, 0.68f32, 0.23f32), vec3(0.15f32, 0.17f32, 0.09f32), 0.045f32, pack, 0.03f32, 7u32, MAT_WOOD)
+
+    // Sculpted head + fluffy cheek tufts + cream muzzle + pointed ears (BONE_HEAD = 2)
+    s.add_ellipsoid(vec3(0.0f32, 1.15f32, -0.02f32), vec3(0.26f32, 0.23f32, 0.24f32), fur_hi, 0.07f32, 2u32, MAT_CLOTH)
+    s.add_ellipsoid(vec3(-0.18f32, 1.09f32, -0.06f32), vec3(0.13f32, 0.10f32, 0.12f32), cream, 0.07f32, 2u32, MAT_CLOTH)
+    s.add_ellipsoid(vec3(0.18f32, 1.09f32, -0.06f32), vec3(0.13f32, 0.10f32, 0.12f32), cream, 0.07f32, 2u32, MAT_CLOTH)
+    s.add_ellipsoid(vec3(0.0f32, 1.08f32, -0.21f32), vec3(0.13f32, 0.10f32, 0.11f32), cream, 0.05f32, 2u32, MAT_CLOTH)
+    // Pointed cream-edged ears
+    s.add_capsule(vec3(-0.17f32, 1.31f32, 0.0f32), vec3(-0.24f32, 1.44f32, -0.02f32), 0.085f32, 0.036f32, cream, 0.04f32, 2u32, MAT_CLOTH)
+    s.add_capsule(vec3(0.17f32, 1.31f32, 0.0f32), vec3(0.24f32, 1.44f32, -0.02f32), 0.085f32, 0.036f32, cream, 0.04f32, 2u32, MAT_CLOTH)
+    // Nose & expressive dark eyes facing -Z
+    s.add_sphere(vec3(0.0f32, 1.11f32, -0.30f32), 0.038f32, dark, 0.01f32, 2u32, MAT_CRYSTAL)
+    s.add_sphere(vec3(-0.10f32, 1.18f32, -0.24f32), 0.040f32, dark, 0.01f32, 2u32, MAT_CRYSTAL)
+    s.add_sphere(vec3(0.10f32, 1.18f32, -0.24f32), 0.040f32, dark, 0.01f32, 2u32, MAT_CRYSTAL)
+
+    // Arms + dark paws (BONE_ARM_L = 3, BONE_ARM_R = 4)
+    s.add_capsule(vec3(-0.22f32, 0.80f32, 0.0f32), vec3(-0.34f32, 0.58f32, -0.05f32), 0.082f32, 0.068f32, fur, 0.06f32, 3u32, MAT_CLOTH)
+    s.add_sphere(vec3(-0.36f32, 0.54f32, -0.06f32), 0.068f32, dark, 0.03f32, 3u32, MAT_CLOTH)
+    s.add_capsule(vec3(0.22f32, 0.80f32, 0.0f32), vec3(0.34f32, 0.58f32, -0.05f32), 0.082f32, 0.068f32, fur, 0.06f32, 4u32, MAT_CLOTH)
+    s.add_sphere(vec3(0.36f32, 0.54f32, -0.06f32), 0.068f32, dark, 0.03f32, 4u32, MAT_CLOTH)
+
+    // Sturdy legs + dark paw feet facing -Z (BONE_LEG_L/R = 5/6, SHIN = 8/9)
+    s.add_capsule(vec3(-0.12f32, 0.44f32, 0.0f32), vec3(-0.13f32, 0.14f32, 0.0f32), 0.095f32, 0.080f32, fur, 0.05f32, 5u32, MAT_CLOTH)
+    s.add_capsule(vec3(-0.13f32, 0.09f32, 0.02f32), vec3(-0.13f32, 0.08f32, -0.09f32), 0.075f32, 0.068f32, dark, 0.03f32, 8u32, MAT_CLOTH)
+    s.add_capsule(vec3(0.12f32, 0.44f32, 0.0f32), vec3(0.13f32, 0.14f32, 0.0f32), 0.095f32, 0.080f32, fur, 0.05f32, 6u32, MAT_CLOTH)
+    s.add_capsule(vec3(0.13f32, 0.09f32, 0.02f32), vec3(0.13f32, 0.08f32, -0.09f32), 0.075f32, 0.068f32, dark, 0.03f32, 9u32, MAT_CLOTH)
+
+    // Fluffy curved striped tail extending +Z (BONE_PELVIS = 0)
+    s.add_capsule(vec3(0.0f32, 0.44f32, 0.16f32), vec3(-0.08f32, 0.42f32, 0.36f32), 0.095f32, 0.115f32, fur, 0.06f32, 0u32, MAT_CLOTH)
+    s.add_capsule(vec3(-0.08f32, 0.42f32, 0.36f32), vec3(-0.18f32, 0.46f32, 0.54f32), 0.115f32, 0.105f32, cream, 0.05f32, 0u32, MAT_CLOTH)
+    s.add_capsule(vec3(-0.18f32, 0.46f32, 0.54f32), vec3(-0.24f32, 0.52f32, 0.68f32), 0.100f32, 0.065f32, dark, 0.05f32, 0u32, MAT_CLOTH)
+
+    let mb = MeshBuilder.new()
+    s.bake_into(mut mb, vec3(-0.48f32, -0.02f32, -0.40f32), vec3(0.48f32, 1.56f32, 0.78f32), 28u32, 36u32, 32u32)
+    mb.finish(true)
+}
+
+/// Plump smooth-beveled 5-pointed golden star collectible (Reference Sheet #2).
+pub fn build_sdf_star_mesh() -> MeshData {
+    let s = SdfSculpt.new()
+    let gold = vec3(1.0f32, 0.84f32, 0.24f32)
+    let core = vec3(1.0f32, 0.94f32, 0.55f32)
+    s.add_ellipsoid(vec3(0.0f32, 0.0f32, 0.0f32), vec3(0.24f32, 0.24f32, 0.16f32), core, 0.10f32, 0u32, MAT_CRYSTAL)
+    for i in 0u32..5u32 {
+        let ang = (i.to_f32() / 5.0f32) * TAU + PI * 0.5f32
+        let tip = vec3(std.f32.cos(ang) * 0.48f32, std.f32.sin(ang) * 0.48f32, 0.0f32)
+        s.add_capsule(Vec3.zero(), tip, 0.16f32, 0.065f32, gold, 0.11f32, 0u32, MAT_CRYSTAL)
+    }
+    let mb = MeshBuilder.new()
+    s.bake_into(mut mb, vec3(-0.62f32, -0.62f32, -0.28f32), vec3(0.62f32, 0.62f32, 0.28f32), 20u32, 20u32, 12u32)
+    mb.finish(false)
+}
+
+/// Bloodshot-SDF carved natural volcanic stone SEA ARCH with real 3D overhang & baked tunnel AO
+/// (matches Reference Sheet #1's iconic coastal basalt arch over sandy coves!).
+pub fn MeshBuilder.add_sdf_sea_arch(
+    mut mb: MeshBuilder, cx: f32, cy: f32, cz: f32, span: f32, height: f32, depth: f32
+) {
+    let s = SdfSculpt.new()
+    let rock = vec3(0.22f32, 0.21f32, 0.20f32)
+    let moss = vec3(0.24f32, 0.36f32, 0.17f32)
+    let hw = span * 0.5f32
+    // Left & right coastal basalt abutments + natural sculpted bridge crest (sharper rocky volcanic profile)
+    s.add_ellipsoid(vec3(cx - hw * 0.78f32, cy + height * 0.36f32, cz), vec3(hw * 0.36f32, height * 0.58f32, depth * 0.48f32), rock, 0.36f32, 0u32, MAT_STONE, 0.30f32, 1.35f32)
+    s.add_ellipsoid(vec3(cx + hw * 0.78f32, cy + height * 0.34f32, cz), vec3(hw * 0.36f32, height * 0.56f32, depth * 0.46f32), rock, 0.36f32, 0u32, MAT_STONE, 0.30f32, 1.35f32)
+    s.add_capsule(vec3(cx - hw * 0.72f32, cy + height * 0.78f32, cz), vec3(cx + hw * 0.72f32, cy + height * 0.76f32, cz), height * 0.20f32, height * 0.19f32, rock, 0.34f32, 0u32, MAT_STONE, 0.24f32, 1.45f32)
+    // Lush mossy trail cap on top of the sea arch
+    s.add_ellipsoid(vec3(cx, cy + height * 0.94f32, cz), vec3(hw * 0.68f32, height * 0.12f32, depth * 0.34f32), moss, 0.22f32, 0u32, MAT_TERRAIN, 0.10f32, 1.7f32)
+    // Smooth-carve the sea cave arch tunnel cleanly through the headland!
+    s.carve_capsule(vec3(cx, cy + height * 0.24f32, cz - depth * 1.1f32), vec3(cx, cy + height * 0.24f32, cz + depth * 1.1f32), hw * 0.52f32, hw * 0.52f32, 0.28f32, 0.18f32)
+    s.carve_ellipsoid(vec3(cx, cy + height * 0.08f32, cz), vec3(hw * 0.56f32, height * 0.52f32, depth * 1.2f32), 0.22f32, 0.12f32)
+
+    let pad = 0.65f32
+    s.bake_into(
+        mut mb,
+        vec3(cx - hw - pad, cy - 0.8f32, cz - depth * 0.85f32 - pad),
+        vec3(cx + hw + pad, cy + height * 1.18f32 + pad, cz + depth * 0.85f32 + pad),
+        24u32, 18u32, 16u32,
+    )
+}
+
+/// Stepped jagged columnar basalt sea cliff or offshore sea stack (Reference Sheet #1).
+pub fn MeshBuilder.add_basalt_cliff_cluster(
+    mut mb: MeshBuilder, cx: f32, cy: f32, cz: f32, radius: f32, height: f32, seed: f32
+) {
+    let dark = vec3(0.18f32, 0.18f32, 0.19f32)
+    let mid = vec3(0.28f32, 0.26f32, 0.24f32)
+    let top_moss = vec3(0.22f32, 0.34f32, 0.16f32)
+    // Central tall stepped columns + ringed perimeter basalt organ-pipes
+    for ci in 0u32..11u32 {
+        let fi = ci.to_f32()
+        let ring = if ci < 3u32 { 0.28f32 } else { 0.78f32 }
+        let ang = fi * 2.39996f32 + seed
+        let h1 = hash2(fi * 3.1f32 + seed, seed * 1.7f32)
+        let ox = std.f32.cos(ang) * radius * ring * (0.65f32 + h1 * 0.50f32)
+        let oz = std.f32.sin(ang) * radius * ring * (0.65f32 + h1 * 0.50f32)
+        let col_h = height * (if ci < 3u32 { 0.78f32 + h1 * 0.34f32 } else { 0.34f32 + h1 * 0.44f32 })
+        let col_r = radius * (0.24f32 + hash2(seed, fi * 2.7f32) * 0.14f32)
+        let top_c = if col_h > height * 0.65f32 && h1 > 0.55f32 { top_moss } else { mid }
+        mb.add_hex_tile(cx + ox, cz + oz, col_r, cy - 1.6f32, cy + col_h, top_c, dark, MAT_STONE)
+    }
+}
+
+/// Beveled stone stepping island with overhanging lush emerald grass turf rim (Reference Sheet #2).
+pub fn MeshBuilder.add_turf_island(
+    mut mb: MeshBuilder, cx: f32, cy: f32, cz: f32, radius: f32, height: f32, seed: f32
+) {
+    let s = SdfSculpt.new()
+    let rock = vec3(0.68f32, 0.50f32, 0.36f32)
+    let turf = vec3(0.32f32, 0.66f32, 0.22f32)
+    let turf_hi = vec3(0.46f32, 0.76f32, 0.26f32)
+    // Tapered carved sandstone base
+    s.add_hex_prism(vec3(cx, cy + height * 0.40f32, cz), radius * 0.94f32, height * 0.48f32, rock, 0.14f32, MAT_STONE, 0.14f32)
+    s.add_ellipsoid(vec3(cx + std.f32.cos(seed) * radius * 0.18f32, cy + height * 0.28f32, cz + std.f32.sin(seed) * radius * 0.18f32), vec3(radius * 0.86f32, height * 0.38f32, radius * 0.80f32), rock, 0.22f32, 0u32, MAT_STONE, 0.12f32, 1.4f32)
+    // Overhanging plump emerald grass turf cap
+    s.add_ellipsoid(vec3(cx, cy + height * 0.92f32, cz), vec3(radius * 1.04f32, height * 0.22f32, radius * 1.00f32), turf, 0.14f32, 0u32, MAT_TERRAIN, 0.06f32, 1.9f32)
+    s.add_ellipsoid(vec3(cx - radius * 0.16f32, cy + height * 0.98f32, cz + radius * 0.12f32), vec3(radius * 0.72f32, height * 0.14f32, radius * 0.68f32), turf_hi, 0.16f32, 0u32, MAT_TERRAIN, 0.04f32, 2.2f32)
+    let pad = 0.45f32
+    s.bake_into(
+        mut mb,
+        vec3(cx - radius * 1.15f32 - pad, cy - 0.5f32, cz - radius * 1.15f32 - pad),
+        vec3(cx + radius * 1.15f32 + pad, cy + height * 1.24f32 + pad, cz + radius * 1.15f32 + pad),
+        18u32, 14u32, 18u32,
+    )
+}
+
+/// Sculpted tropical canopy tree with curved branched trunk, stratified natural olive-emerald leaf
+/// lobes (NEVER neon lollipop spheres!), and hanging tropical vines (Reference Sheets #1 & #2).
+pub fn MeshBuilder.add_sculpted_canopy_tree(mut mb: MeshBuilder, x: f32, y: f32, z: f32, h: f32, seed: f32) {
+    let bark0 = vec3(0.32f32, 0.22f32, 0.14f32)
+    let bark1 = vec3(0.42f32, 0.30f32, 0.19f32)
+    let lean_x = (hash2(seed, 1.3f32) - 0.5f32) * h * 0.24f32
+    let lean_z = (hash2(2.7f32, seed) - 0.5f32) * h * 0.24f32
+    let mid = vec3(x + lean_x * 0.45f32, y + h * 0.42f32, z + lean_z * 0.45f32)
+    let fork = vec3(x + lean_x, y + h * 0.72f32, z + lean_z)
+    // Flared root buttress + curved trunk
+    mb.add_tube(vec3(x, y - 0.25f32, z), mid, 0.28f32, 0.18f32, 7u32, bark0, bark1, false, 0u32, MAT_WOOD, 0.0f32, 0.06f32)
+    mb.add_tube(mid, fork, 0.18f32, 0.13f32, 7u32, bark1, bark1, true, 0u32, MAT_WOOD, 0.06f32, 0.14f32)
+
+    // 3 spreading gnarled limbs each crowned by layered natural foliage clusters + hanging vines
+    for bi in 0u32..3u32 {
+        let ang = seed * 1.9f32 + bi.to_f32() * 2.094f32
+        let reach = h * (0.28f32 + hash2(seed + bi.to_f32(), 4.1f32) * 0.12f32)
+        let tip = fork.add(vec3(std.f32.cos(ang) * reach, h * (0.22f32 + (bi % 2u32).to_f32() * 0.08f32), std.f32.sin(ang) * reach))
+        mb.add_tube(fork, tip, 0.10f32, 0.05f32, 6u32, bark1, bark0, true, 0u32, MAT_WOOD, 0.14f32, 0.24f32)
+        let r = h * 0.25f32
+        // Deep volcanic-tropical olive under-tier + varied mottled foliage tufts (matte leafy, NEVER glossy spheres!)
+        mb.add_ellipsoid(tip.add(vec3(0.0f32, -r * 0.12f32, 0.0f32)), vec3(r * 1.18f32, r * 0.44f32, r * 1.12f32), 7u32, 4u32, 0.11f32, 0.24f32, 0.09f32, 0.50f32, 0u32, MAT_FOLIAGE, 0.38f32)
+        for li in 0u32..5u32 {
+            let la = ang + li.to_f32() * 1.2566f32 + 0.3f32
+            let spread = r * (0.42f32 + (li % 2u32).to_f32() * 0.34f32)
+            let lpos = tip.add(vec3(std.f32.cos(la) * spread, r * (0.10f32 + (li % 3u32).to_f32() * 0.13f32), std.f32.sin(la) * spread))
+            let lr = r * (0.46f32 + (li % 2u32).to_f32() * 0.14f32)
+            let tone = (li % 3u32).to_f32() * 0.04f32
+            mb.add_ellipsoid(lpos, vec3(lr * 1.18f32, lr * 0.48f32, lr * 0.96f32), 6u32, 4u32, 0.14f32 + tone, 0.30f32 + tone * 1.3f32, 0.10f32 + tone * 0.4f32, 0.62f32, 0u32, MAT_FOLIAGE, 0.52f32)
+        }
+        // Delicate hanging vine strand
+        let v_top = tip.add(vec3(std.f32.cos(ang + 0.6f32) * r * 0.72f32, -r * 0.15f32, std.f32.sin(ang + 0.6f32) * r * 0.72f32))
+        mb.add_tube(v_top, v_top.add(vec3(0.06f32, -h * 0.26f32, 0.04f32)), 0.025f32, 0.014f32, 4u32, vec3(0.18f32, 0.42f32, 0.14f32), vec3(0.28f32, 0.52f32, 0.18f32), true, 0u32, MAT_FOLIAGE, 0.32f32, 0.78f32)
+    }
+}
+
+/// Slender Hawaiian coastal palm with arched ring-bark trunk & 10 feathery natural olive-green fronds
+/// (replaces chunky neon wedges with Reference Sheet #1's crisp tropical silhouette!).
+pub fn MeshBuilder.add_sculpted_palm(
+    mut mb: MeshBuilder, x: f32, y: f32, z: f32, h: f32, lean_x: f32, lean_z: f32, seed: f32
+) {
+    let segs: u32 = 6u32
+    let prev = vec3(x, y - 0.18f32, z)
+    let prev_r = 0.20f32
+    let bark_lo = vec3(0.36f32, 0.28f32, 0.20f32)
+    let bark_hi = vec3(0.48f32, 0.38f32, 0.27f32)
+    for si in 1u32..(segs + 1u32) {
+        let t = si.to_f32() / segs.to_f32()
+        let curve = t * t
+        let nx = x + lean_x * curve
+        let ny = y + h * t
+        let nz = z + lean_z * curve
+        let nr = lerpf(0.20f32, 0.09f32, t)
+        let w0 = ((si - 1u32).to_f32() / segs.to_f32()) * 0.22f32
+        let w1 = t * 0.22f32
+        mb.add_tube(prev, vec3(nx, ny, nz), prev_r, nr, 6u32, bark_lo.lerp(bark_hi, t * 0.6f32), bark_lo.lerp(bark_hi, t), si == segs, 0u32, MAT_WOOD, w0, w1)
+        prev = vec3(nx, ny, nz)
+        prev_r = nr
+    }
+    // 10 slender layered arching fronds in natural dark-olive to sunlit tropical green
+    let crown = prev
+    for fi in 0u32..10u32 {
+        let upper = fi >= 6u32
+        let ang = seed + fi.to_f32() * (TAU / 10.0f32) + (if upper { 0.32f32 } else { 0.0f32 })
+        let dir = vec3(std.f32.cos(ang), 0.0f32, std.f32.sin(ang))
+        let side = vec3(-dir.z, 0.0f32, dir.x)
+        let flen = h * (if upper { 0.36f32 } else { 0.48f32 })
+        let rise = if upper { 0.68f32 } else { 0.36f32 }
+        let droop = if upper { 0.28f32 } else { 0.92f32 }
+        let p0 = crown
+        let p1 = crown.add(dir.scale(flen * 0.34f32)).add(vec3(0.0f32, rise, 0.0f32))
+        let p2 = crown.add(dir.scale(flen * 0.72f32)).add(vec3(0.0f32, rise * 0.45f32 - droop * 0.35f32, 0.0f32))
+        let p3 = crown.add(dir.scale(flen)).add(vec3(0.0f32, -droop, 0.0f32))
+        let w1 = flen * 0.14f32
+        let w2 = flen * 0.11f32
+        let g_r = if upper { 0.22f32 } else { 0.15f32 }
+        let g_g = if upper { 0.44f32 } else { 0.34f32 }
+        let g_b = if upper { 0.14f32 } else { 0.11f32 }
+        // Arching V-folded double-sided feathery frond blades
+        mb.quad_ex(p0, p1.add(side.scale(w1)).add(vec3(0.0f32, -0.06f32, 0.0f32)), p2.add(side.scale(w2)).add(vec3(0.0f32, -0.10f32, 0.0f32)), p2, g_r, g_g, g_b, 0.92f32, 0u32, MAT_FOLIAGE, 0.55f32)
+        mb.quad_ex(p0, p2, p2.sub(side.scale(w2)).add(vec3(0.0f32, -0.10f32, 0.0f32)), p1.sub(side.scale(w1)).add(vec3(0.0f32, -0.06f32, 0.0f32)), g_r * 0.92f32, g_g * 0.94f32, g_b, 0.88f32, 0u32, MAT_FOLIAGE, 0.55f32)
+        mb.quad_ex(p2, p2.add(side.scale(w2)).add(vec3(0.0f32, -0.10f32, 0.0f32)), p3, p2.sub(side.scale(w2)).add(vec3(0.0f32, -0.10f32, 0.0f32)), g_r * 1.1f32, g_g * 1.08f32, g_b * 1.05f32, 0.96f32, 0u32, MAT_FOLIAGE, 0.82f32)
+    }
+}
+
+/// Rustic stepped timber plank bridge with side stringer rails between `p0` and `p1` (Reference Sheet #2).
+pub fn MeshBuilder.add_wooden_stair_bridge(mut mb: MeshBuilder, p0: Vec3, p1: Vec3, width: f32) {
+    let span = p1.sub(p0)
+    let flat_len = std.f32.sqrt(span.x * span.x + span.z * span.z)
+    if flat_len < 0.2f32 { return }
+    let fwd = vec3(span.x / flat_len, 0.0f32, span.z / flat_len)
+    let right = vec3(-fwd.z, 0.0f32, fwd.x)
+    let hw = width * 0.5f32
+    let wood0 = vec3(0.46f32, 0.30f32, 0.17f32)
+    let wood1 = vec3(0.56f32, 0.37f32, 0.21f32)
+    // Two angled side stringer rails
+    mb.add_tube(p0.sub(right.scale(hw)).add(vec3(0.0f32, -0.06f32, 0.0f32)), p1.sub(right.scale(hw)).add(vec3(0.0f32, -0.06f32, 0.0f32)), 0.07f32, 0.07f32, 5u32, wood0, wood0, true, 0u32, MAT_WOOD, 0.0f32, 0.0f32)
+    mb.add_tube(p0.add(right.scale(hw)).add(vec3(0.0f32, -0.06f32, 0.0f32)), p1.add(right.scale(hw)).add(vec3(0.0f32, -0.06f32, 0.0f32)), 0.07f32, 0.07f32, 5u32, wood0, wood0, true, 0u32, MAT_WOOD, 0.0f32, 0.0f32)
+    // Stepped wooden tread planks
+    let steps: u32 = 6u32
+    for i in 0u32..steps {
+        let t = (i.to_f32() + 0.5f32) / steps.to_f32()
+        let c = p0.lerp(p1, t)
+        let col = if i % 2u32 == 0u32 { wood1 } else { wood0 }
+        let p_l = c.sub(right.scale(hw + 0.06f32))
+        let p_r = c.add(right.scale(hw + 0.06f32))
+        mb.add_tube(p_l, p_r, 0.095f32, 0.095f32, 4u32, col, col, true, 0u32, MAT_WOOD, 0.0f32, 0.0f32)
+    }
+}
