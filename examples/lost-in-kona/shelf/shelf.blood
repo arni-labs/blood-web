@@ -31,7 +31,7 @@ pub fn on(mut s: State, move m: Msg, mut c: web.Cmds<Msg>) {
 priv fn num(note: str, n: u64, other: i64) -> i64 {
     let parts = note.split("|")
     if n >= parts.len() { return other }
-    std.text.parse_i64(parts[n]) catch { _ => return other }
+    std.text.parse_i64(parts[n]) ?? other
 }
 
 pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {

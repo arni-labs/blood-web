@@ -352,7 +352,7 @@ priv fn hale(d: u64) -> Clay {
     done(mut s, 0.6)
 }
 
-/// The white obelisk at Kaʻawaloa, 8.2 m, with its chain. 
+/// The white obelisk at Kaʻawaloa, 8.2 m, with its chain.
 priv fn obelisk(d: u64) -> Clay {
     let s = site(d)
     let pale = v(0.94, 0.92, 0.88)

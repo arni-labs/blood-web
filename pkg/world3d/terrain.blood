@@ -79,14 +79,22 @@ pub struct Weather {
     pub haze: game3d.Vec3
     pub haze_per_m: f32
     pub cloud_shade: f32
+    /// 0 for a fair sky, 1 under a closed deck of storm cloud.
+    pub storm: f32
+    /// Where molten rock lies open: metres on the map, and how far its seams reach (0 for none).
+    pub vent_x: f64
+    pub vent_y: f64
+    pub vent_reach: f32
+    pub vent_floor: f32
 }
 
-/// Late morning on the Kona coast: high sun from the south-east, light sea haze.
+/// Golden morning on the Kona coast: a warm sun in the south-east, light sea haze.
 pub fn Weather.morning() -> Weather {
     Weather {
-        sun: game3d.vec3(0.50f32, 0.56f32, 0.60f32).norm(), sun_col: game3d.vec3(2.86f32, 2.36f32, 1.70f32),
-        sky_col: game3d.vec3(0.66f32, 0.76f32, 1.00f32), haze: game3d.vec3(0.62f32, 0.73f32, 0.92f32),
-        haze_per_m: 0.000034f32, cloud_shade: 0.8f32,
+        sun: game3d.vec3(0.50f32, 0.44f32, 0.60f32).norm(), sun_col: game3d.vec3(3.20f32, 2.42f32, 1.50f32),
+        sky_col: game3d.vec3(0.66f32, 0.76f32, 1.00f32), haze: game3d.vec3(0.68f32, 0.73f32, 0.86f32),
+        haze_per_m: 0.000034f32, cloud_shade: 0.8f32, storm: 0.0f32,
+        vent_x: 0.0, vent_y: 0.0, vent_reach: 0.0f32, vent_floor: 0.0f32,
     }
 }
 
@@ -255,20 +263,20 @@ pub fn Terrain.unpack_one(mut t: Terrain, grid: Grid, mut g: web.GpuBuf) {
     } else { t.parcels[0].next = c + 1u32 }
 }
 
-priv fn drop_first(mut list: Vec<Parcel>) { let _ = list.remove(0u64) catch { _ => return } }
+priv fn drop_first(mut list: Vec<Parcel>) { let _ = list.remove(0u64) catch { std.NotFound { .. } => return } }
 
 priv fn tile_of_group(b: [u8], n: u64) -> Option<Tile> {
-    let part = group_tile(b, n) catch { _ => return .None }
+    let part = group_tile(b, n) catch { TileError.NotATile => return .None, TileError.Damaged => return .None }
     if part.is_empty() { .None } else { whole_tile(part) }
 }
 
 priv fn whole_tile(b: [u8]) -> Option<Tile> {
-    let tile = Tile.decode(b) catch { _ => return .None }
+    let tile = Tile.decode(b) catch { TileError.NotATile => return .None, TileError.Damaged => return .None }
     .Some(move tile)
 }
 
 priv fn Terrain.seat_tile(mut t: Terrain, grid: Grid, key: u64, move tile: Tile, mut g: web.GpuBuf) {
-    let seat = t.free.pop() catch { _ => return }
+    let seat = t.free.pop() catch { std.NotFound { .. } => return }
     let hi = tile.low
     let sea = false
     let land = false
@@ -336,12 +344,12 @@ priv fn Terrain.drop_least(mut t: Terrain, rank: f32) -> bool {
         if !inner { worst = .Some((i, w.rank)) }
     }
     let .Some(w) = worst else { return false }
-    let gone = t.whole.remove(w.0) catch { _ => return false }
+    let gone = t.whole.remove(w.0) catch { std.NotFound { .. } => return false }
     t.asked.retain { k => k != gone.key }
     let p = key_from(gone.key)
     for c in 0..4u32 {
         if t.slot_of(key_of(child_of(p, c))) is .Some(s) {
-            let old = t.slots.remove(s) catch { _ => return false }
+            let old = t.slots.remove(s) catch { std.NotFound { .. } => return false }
             t.free.push(old.seat)
         }
     }

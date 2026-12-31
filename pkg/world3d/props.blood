@@ -144,7 +144,7 @@ pub fn Props.next_cell(mut p: Props, n: u64, t: Terrain, grid: Grid, e: Eye, loo
         if !look { return .None }
         p.survey(n, t, grid, e)
     }
-    let last = p.layers[n].todo.pop() catch { _ => return .None }
+    let last = p.layers[n].todo.pop() catch { std.NotFound { .. } => return .None }
     .Some(last)
 }
 

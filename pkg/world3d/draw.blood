@@ -140,6 +140,7 @@ pub fn Shot.sky(s: Shot, mut g: web.GpuBuf) {
     g.use_program(PROG_SKY)
     s.light(mut g)
     g.uniform_mat4("u_ray", game3d.Mat4.perspective(s.eye.fov, s.eye.aspect, 1.0f32, 100.0f32).mul(s.view).invert().m)
+    g.uniform_1f("u_storm", s.weather.storm)
     g.bind_texture(0u32, TEX_TURF, "u_turf")
     g.draw_fullscreen()
 }
@@ -153,6 +154,8 @@ pub fn Terrain.ground(t: Terrain, mut g: web.GpuBuf, s: Shot, patches: [Patch], 
     g.bind_texture(3u32, TEX_LAVA, "u_lava")
     g.bind_texture(4u32, TEX_TURF, "u_turf")
     g.bind_texture(5u32, TEX_CROWN, "u_crown")
+    let w = s.weather
+    g.uniform_4f("u_ember", (w.vent_x - s.eye.x).to_f32(), (s.eye.y - w.vent_y).to_f32(), w.vent_reach, w.vent_floor)
     let grid = 9u32
     for p in patches {
         if !p.in_half(s, distant) { continue }

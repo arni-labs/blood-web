@@ -176,7 +176,13 @@ pub fn Travel.recall(mut v: Travel, note: str) {
     let parts = note.split("|")
     if parts.len() < 6u64 { return }
     let n: Vec<f64> = Vec.new()
-    for p in parts { n.push((std.text.parse_i64(p) catch { _ => return }).to_f64()) }
+    let odd = -999999999i64
+    for p in parts {
+        let v = std.text.parse_i64(p) ?? odd
+        // A note this game did not write is no note.
+        if v == odd { return }
+        n.push(v.to_f64())
+    }
     v.eye.x = std.f64.clamp(n[0], 0.0, ISLAND.size)
     v.eye.y = std.f64.clamp(n[1], 0.0, ISLAND.size)
     v.eye.h = (n[2] / 10.0).to_f32()

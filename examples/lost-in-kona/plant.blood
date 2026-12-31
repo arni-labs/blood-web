@@ -78,6 +78,9 @@ pub fn plant_cell(s: Seeds, town: Town, land: world3d.Terrain, n: u64, i: i32, j
     let x0 = i.to_f64() * size
     let y0 = j.to_f64() * size
     let c = world3d.Cell { i: i, j: j, grain: 0u32, top: 0.0f32, low: 0.0f32, stands: Vec.new() }
+    // Nothing grows on the molten floor.
+    let (ex, ey) = ((x0 + size * 0.5 - VENT.0).to_f32(), (y0 + size * 0.5 - VENT.1).to_f32())
+    if n != STONES && ex * ex + ey * ey < VENT_REACH * VENT_REACH { return c }
     let .Some(f) = land.finest(ISLAND, x0 + size * 0.5, y0 + size * 0.5) else { return c }
     let slot: view world3d.Slot = land.slots[f.0]
     let k = world3d.key_from(slot.key)

@@ -9,7 +9,8 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     s.view_w = if fi.width > 1.0f32 { fi.width } else { 1280.0f32 }
     s.view_h = if fi.height > 1.0f32 { fi.height } else { 720.0f32 }
     let small = std.f32.min(s.view_w, s.view_h) < 520.0f32
-    let dpr = std.f32.clamp(fi.dpr, 0.75f32, 2.0f32) * keep_pace(mut s, fi.dt)
+    let dpr = std.f32.clamp(fi.dpr, 0.75f32, 2.0f32)
+    let share = keep_pace(mut s, fi.dt)
     s.travel.eye.aspect = s.view_w / s.view_h
     // A tall phone sees less to the sides, so it gets a wider lens.
     s.travel.eye.fov = if s.view_w < s.view_h { 1.22f32 } else { 1.02f32 }
@@ -17,6 +18,7 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     let g = web.GpuBuf.new()
     if !s.gpu_ready {
         s.land.upload_basics(mut g)
+        world3d.film_programs(mut g)
         // A phone holds less and shows less, so real trees and houses end nearer.
         if small {
             s.land.limit(112u64)
@@ -33,6 +35,12 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     // A storm dims the sun and thickens the air; it comes and goes over some seconds.
     s.gloom += ((if s.island.status == "Storming" { 1.0f32 } else if s.island.status == "Brewing" { 0.35f32 } else { 0.0f32 }) - s.gloom) * std.f32.min(dt * 0.35f32, 1.0f32)
     s.weather = world3d.Weather.morning()
+    s.weather.vent_x = VENT.0
+    s.weather.vent_y = VENT.1
+    s.weather.vent_reach = VENT_REACH
+    s.weather.vent_floor = VENT_FLOOR
+    // The storm lies below the high summits: from there you see over it.
+    s.weather.storm = std.f32.smoothstep(0.2f32, 0.95f32, s.gloom) * (1.0f32 - std.f32.smoothstep(1400.0f32, 2200.0f32, s.travel.eye.h))
     s.weather.sun_col = s.weather.sun_col.scale(1.0f32 - 0.55f32 * s.gloom)
     s.weather.sky_col = s.weather.sky_col.scale(1.0f32 - 0.22f32 * s.gloom)
     s.weather.haze = s.weather.haze.scale(1.0f32 - 0.25f32 * s.gloom)
@@ -42,7 +50,7 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
         plant_more(mut s)
         if s.ashore && s.frame_seq % 8u64 == 0u64 { s.props.put_cell(MARKERS, marks_cell(s)) }
     }
-    draw_world(mut s, mut g, dpr)
+    draw_world(mut s, mut g, dpr, share)
     c.gpu("#stage", g.to_vec())
 
     for n in 0..LOADERS {
@@ -110,7 +118,8 @@ priv fn plant_more(mut s: State) {
     }
 }
 
-priv fn draw_world(mut s: State, mut g: web.GpuBuf, dpr: f32) {
+/// Draws the world at `share` of the full resolution and develops it onto the canvas.
+priv fn draw_world(mut s: State, mut g: web.GpuBuf, dpr: f32, pace: f32) {
     let shot = world3d.Shot.new(s.travel.eye, s.weather, s.elapsed)
     let patches = s.land.pick(ISLAND, shot, if s.props.layers[TREES].reach < 900.0f32 { 0.8f32 } else { 1.0f32 })
     shot.trees_on = s.props.loaded
@@ -118,7 +127,12 @@ priv fn draw_world(mut s: State, mut g: web.GpuBuf, dpr: f32) {
     s.props.arrange(mut g, shot, 120.0f32)
     if above_ground(s) < 260.0f32 { s.props.cast(mut g, mut shot, 76.0f32) }
     g.bind_fbo(0u32)
-    g.resize(s.view_w, s.view_h, dpr)
+    // Edges are smoothed four times over already, so more than 3 million pixels cost more than they show.
+    let share = std.f32.min(pace, std.f32.sqrt(3.0e6f32 / (s.view_w * s.view_h * dpr * dpr)))
+    g.resize(s.view_w, s.view_h, dpr * share)
+    let w = pixels(s.view_w * dpr * share)
+    let h = pixels(s.view_h * dpr * share)
+    world3d.open_film(mut g, w, h)
     g.set_depth(true, true, false)
     g.clear_color(0.35f32, 0.55f32, 0.80f32, 1.0f32)
     shot.sky(mut g)
@@ -129,7 +143,11 @@ priv fn draw_world(mut s: State, mut g: web.GpuBuf, dpr: f32) {
         g.set_cull(web.GPU_CULL_NONE)
         s.land.sea(mut g, shot, patches, distant)
     }
+    let lens = world3d.Lens { rain: s.weather.storm * s.weather.storm, yaw: s.travel.eye.yaw, pitch: s.travel.eye.pitch, time: s.elapsed }
+    world3d.develop(mut g, lens, w, h)
 }
+
+priv fn pixels(v: f32) -> u32 { std.f32.max(std.f32.floor(v + 0.5f32), 1.0f32).to_u32() }
 
 /// Keeps the words over the view true: names appear when the view holds still, and the place line follows you.
 priv fn refresh_words(mut s: State, dt: f32) -> bool {
