@@ -43,6 +43,16 @@ const OP_UNIFORM_MAT4V = 38;
 const OP_CREATE_DEPTH_FBO = 39;
 const OP_POLYGON_OFFSET = 40;
 const OP_CREATE_SCENE_FBO = 41;
+const OP_BIND_ATTRIB_TYPED = 42;
+const OP_TEXTURE_MIPS = 43;
+const OP_DISABLE_ATTRIB = 44;
+const OP_BIND_VAO = 45;
+const OP_CREATE_TEXTURE_R8 = 46;
+const OP_CREATE_TEXTURE_F32 = 47;
+const OP_UNIFORM_3FV = 48;
+const OP_DELETE_VAO = 49;
+
+const ATTRIB_TYPES = [0x1406, 0x1401, 0x1400, 0x1403, 0x1402]; // FLOAT, UNSIGNED_BYTE, BYTE, UNSIGNED_SHORT, SHORT
 
 const BLEND_NONE = 0;
 const BLEND_ALPHA = 1;
@@ -74,8 +84,10 @@ function createGpuState(canvas, gl, onContextEvent) {
     textures: new Map(),
     textures3d: new Map(),
     fbos: new Map(),
+    vaos: new Map(),
     currentProgram: null,
     currentFbo: 0,
+    currentVao: 0,
     depthEnabled: false,
     emptyVAO: null,
   };
@@ -88,8 +100,10 @@ function createGpuState(canvas, gl, onContextEvent) {
     st.textures.clear();
     st.textures3d.clear();
     st.fbos.clear();
+    st.vaos.clear();
     st.currentProgram = null;
     st.currentFbo = 0;
+    st.currentVao = 0;
     st.depthEnabled = false;
     st.emptyVAO = null;
     st.onContextEvent?.(true);
@@ -110,29 +124,43 @@ function resetObjects(st) {
   st.textures.clear();
   st.textures3d.clear();
   st.fbos.clear();
+  st.vaos.clear();
   st.currentProgram = null;
   st.currentFbo = 0;
+  st.currentVao = 0;
   st.depthEnabled = false;
   st.emptyVAO = st.gl ? st.gl.createVertexArray() : null;
 }
 
-function compileShader(gl, type, src) {
+function formatShaderSource(src, log) {
+  const lines = src.split("\n");
+  const m = /ERROR:\s*\d+:(\d+)/i.exec(log || "");
+  if (m) {
+    const ln = Math.max(1, parseInt(m[1], 10));
+    const lo = Math.max(1, ln - 3), hi = Math.min(lines.length, ln + 3);
+    return lines.slice(lo - 1, hi).map((l, idx) => `${lo + idx === ln ? ">" : " "} ${lo + idx}: ${l}`).join("\n");
+  }
+  return lines.slice(0, 12).map((l, idx) => `  ${idx + 1}: ${l}`).join("\n");
+}
+
+function compileShader(gl, type, src, progId) {
   const sh = gl.createShader(type);
   gl.shaderSource(sh, src);
   gl.compileShader(sh);
   if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
     const log = gl.getShaderInfoLog(sh) || "unknown shader compile error";
-    console.error("blood-gpu: shader compile failed:\n" + log);
+    const stage = type === gl.VERTEX_SHADER ? "VERTEX" : "FRAGMENT";
+    console.error(`blood-gpu: ${stage} shader compile failed (program ${progId}):\n${log}\n${formatShaderSource(src, log)}`);
     gl.deleteShader(sh);
     return null;
   }
   return sh;
 }
 
-function linkProgram(gl, vertSrc, fragSrc) {
-  const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc);
+function linkProgram(gl, vertSrc, fragSrc, progId) {
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc, progId);
   if (!vs) return null;
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc, progId);
   if (!fs) { gl.deleteShader(vs); return null; }
   const prog = gl.createProgram();
   gl.attachShader(prog, vs);
@@ -142,7 +170,7 @@ function linkProgram(gl, vertSrc, fragSrc) {
   gl.deleteShader(fs);
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
     const log = gl.getProgramInfoLog(prog) || "unknown program link error";
-    console.error("blood-gpu: program link failed:\n" + log);
+    console.error(`blood-gpu: program ${progId} link failed:\n${log}`);
     gl.deleteProgram(prog);
     return null;
   }
@@ -238,7 +266,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       const frag = strRef();
       const old = st.programs.get(id);
       if (old) gl.deleteProgram(old.prog);
-      const prog = linkProgram(gl, vert, frag);
+      const prog = linkProgram(gl, vert, frag, id);
       if (prog) {
         st.programs.set(id, { gl, prog, uniforms: new Map() });
         if (st.currentProgram === id) gl.useProgram(prog);
@@ -260,8 +288,8 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       const dataBytes = blobRef();
       const dynamic = bytes[p++] === 1;
       const old = st.buffers.get(id);
-      if (old) gl.deleteBuffer(old.buf);
-      const buf = gl.createBuffer();
+      // Refilled in place: attributes that point at this buffer stay bound.
+      const buf = old ? old.buf : gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.bufferData(gl.ARRAY_BUFFER, dataBytes, dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
       st.buffers.set(id, { buf, dynamic, size: dataBytes.byteLength });
@@ -401,7 +429,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       const bufId = u(), loc = u(), size = u(), stride = u(), offset = u();
       const entry = st.buffers.get(bufId);
       if (entry) {
-        gl.bindVertexArray(null);
+        if (!st.currentVao) gl.bindVertexArray(null);
         gl.bindBuffer(gl.ARRAY_BUFFER, entry.buf);
         gl.enableVertexAttribArray(loc);
         gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset);
@@ -411,26 +439,123 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       const bufId = u(), loc = u(), size = u(), stride = u(), offset = u(), divisor = u();
       const entry = st.buffers.get(bufId);
       if (entry) {
-        gl.bindVertexArray(null);
+        if (!st.currentVao) gl.bindVertexArray(null);
         gl.bindBuffer(gl.ARRAY_BUFFER, entry.buf);
         gl.enableVertexAttribArray(loc);
         gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset);
         gl.vertexAttribDivisor(loc, divisor);
       }
+    } else if (op === OP_BIND_ATTRIB_TYPED) {
+      const bufId = u(), loc = u(), size = u();
+      const type = ATTRIB_TYPES[bytes[p++]] ?? gl.FLOAT, normalized = bytes[p++] === 1;
+      const stride = u(), offset = u(), divisor = u();
+      const entry = st.buffers.get(bufId);
+      if (entry) {
+        if (!st.currentVao) gl.bindVertexArray(null);
+        gl.bindBuffer(gl.ARRAY_BUFFER, entry.buf);
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, size, type, normalized, stride, offset);
+        gl.vertexAttribDivisor(loc, divisor);
+      }
+    } else if (op === OP_DISABLE_ATTRIB) {
+      const loc = u();
+      if (!st.currentVao) gl.bindVertexArray(null);
+      gl.disableVertexAttribArray(loc);
+      gl.vertexAttribDivisor(loc, 0);
+    } else if (op === OP_BIND_VAO) {
+      const id = u();
+      if (id === 0) {
+        gl.bindVertexArray(null);
+        st.currentVao = 0;
+      } else {
+        let vao = st.vaos.get(id);
+        if (!vao) {
+          vao = gl.createVertexArray();
+          st.vaos.set(id, vao);
+        }
+        gl.bindVertexArray(vao);
+        st.currentVao = id;
+      }
+    } else if (op === OP_DELETE_VAO) {
+      const id = u();
+      const vao = st.vaos.get(id);
+      if (vao) {
+        if (st.currentVao === id) { gl.bindVertexArray(null); st.currentVao = 0; }
+        gl.deleteVertexArray(vao);
+        st.vaos.delete(id);
+      }
+    } else if (op === OP_TEXTURE_MIPS) {
+      const entry = st.textures.get(u());
+      if (entry) {
+        gl.bindTexture(gl.TEXTURE_2D, entry.tex);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
+        if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+      }
+    } else if (op === OP_CREATE_TEXTURE_R8) {
+      const id = u(), w = u(), h = u();
+      const raw = blobRef();
+      const linear = bytes[p++] === 1;
+      const repeat = bytes[p++] === 1;
+      const old = st.textures.get(id);
+      if (old) gl.deleteTexture(old.tex);
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w, h, 0, gl.RED, gl.UNSIGNED_BYTE, raw.byteLength === 0 ? null : raw);
+      const filt = linear ? gl.LINEAR : gl.NEAREST;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filt);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filt);
+      const wrap = repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+      st.textures.set(id, { tex, w, h });
+    } else if (op === OP_CREATE_TEXTURE_F32) {
+      const id = u(), w = u(), h = u();
+      const ch = bytes[p++];
+      const raw = blobRef();
+      const linear = bytes[p++] === 1;
+      const repeat = bytes[p++] === 1;
+      const old = st.textures.get(id);
+      if (old) gl.deleteTexture(old.tex);
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      const canLinear = linear && !!gl.getExtension("OES_texture_float_linear");
+      const ifmt = ch === 4 ? gl.RGBA32F : ch === 2 ? gl.RG32F : gl.R32F;
+      const fmt = ch === 4 ? gl.RGBA : ch === 2 ? gl.RG : gl.RED;
+      let f32 = null;
+      if (raw.byteLength > 0) {
+        const aligned = (raw.byteOffset & 3) === 0 ? raw : raw.slice();
+        f32 = new Float32Array(aligned.buffer, aligned.byteOffset, aligned.byteLength >> 2);
+      }
+      gl.texImage2D(gl.TEXTURE_2D, 0, ifmt, w, h, 0, fmt, gl.FLOAT, f32);
+      const filt = canLinear ? gl.LINEAR : gl.NEAREST;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filt);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filt);
+      const wrap = repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+      st.textures.set(id, { tex, w, h });
+    } else if (op === OP_UNIFORM_3FV) {
+      const name = strRef(), n = u(), vals = new Float32Array(n);
+      for (let k = 0; k < n; k++) vals[k] = f();
+      const e = currentEntry(st);
+      if (e) gl.uniform3fv(uniformLoc(e, name), vals);
     } else if (op === OP_DRAW_ARRAYS) {
       const mode = MODES[bytes[p++]] ?? gl.TRIANGLES;
       const first = u(), cnt = u();
-      gl.bindVertexArray(null);
+      if (!st.currentVao) gl.bindVertexArray(null);
       gl.drawArrays(mode, first, cnt);
     } else if (op === OP_DRAW_ARRAYS_INSTANCED) {
       const mode = MODES[bytes[p++]] ?? gl.TRIANGLES;
       const first = u(), cnt = u(), instances = u();
-      gl.bindVertexArray(null);
+      if (!st.currentVao) gl.bindVertexArray(null);
       gl.drawArraysInstanced(mode, first, cnt, instances);
     } else if (op === OP_DRAW_FULLSCREEN) {
       gl.bindVertexArray(st.emptyVAO);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      gl.bindVertexArray(null);
+      gl.bindVertexArray(st.currentVao ? (st.vaos.get(st.currentVao) ?? null) : null);
     } else if (op === OP_DELETE_PROGRAM) {
       const id = u();
       const entry = st.programs.get(id);
@@ -476,8 +601,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       const dataBytes = blobRef();
       const dynamic = bytes[p++] === 1;
       const old = st.indexBuffers.get(id);
-      if (old) gl.deleteBuffer(old.buf);
-      const buf = gl.createBuffer();
+      const buf = old ? old.buf : gl.createBuffer();
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buf);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, dataBytes, dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
       st.indexBuffers.set(id, { buf, dynamic, size: dataBytes.byteLength });
@@ -486,7 +610,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       const idxId = u(), cnt = u(), isU32 = bytes[p++] === 1, off = u();
       const ientry = st.indexBuffers.get(idxId);
       if (ientry) {
-        gl.bindVertexArray(null);
+        if (!st.currentVao) gl.bindVertexArray(null);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ientry.buf);
         gl.drawElements(mode, cnt, isU32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, off);
       }
@@ -495,7 +619,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       const idxId = u(), cnt = u(), isU32 = bytes[p++] === 1, off = u(), instances = u();
       const ientry = st.indexBuffers.get(idxId);
       if (ientry) {
-        gl.bindVertexArray(null);
+        if (!st.currentVao) gl.bindVertexArray(null);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ientry.buf);
         gl.drawElementsInstanced(mode, cnt, isU32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, off, instances);
       }
