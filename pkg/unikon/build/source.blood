@@ -48,7 +48,7 @@ pub struct Source {
     pub tests: Vec<str>
     /// The other sites the interface links to, by name, from `ui/links.json`. Its source has them as `LINKS.<name>`.
     pub links: Vec<(str, str)>
-    /// The address of each file sent in `media`, by name. Its source has them as `MEDIA.<name>`.
+    /// The address of each file sent in `media`, and of each `.svg`, by name. Its source has them as `MEDIA.<name>`.
     pub media: Vec<(str, str)>
 }
 
@@ -74,7 +74,7 @@ pub fn Source.of(r: Request) -> Result<Source, Vec<str>> {
             continue
         }
         let key = word_of(name)
-        for (k, _) in media { if k == key { wrong.push("$path: another file has the same name in Blood, MEDIA.$key. Rename one of them.") } }
+        if named(media, key) { wrong.push(same_name(path, key)) }
         match value {
             .Str { value: text } => {
                 size += text.len()
@@ -118,6 +118,11 @@ pub fn Source.of(r: Request) -> Result<Source, Vec<str>> {
         }
         if path == "ui/links.blood" { wrong.push("$path: the builder writes this file, from $LINKS."); continue }
         if path == "ui/media.blood" { wrong.push("$path: the builder writes this file, from what is sent in media."); continue }
+        if name.ends_with(".svg") {
+            let key = word_of(name)
+            if named(media, key) { wrong.push(same_name(path, key)) }
+            media.push((key, "data:image/svg+xml;base64,${web.base64_encode(std.bytes.of_str(text))}"))
+        }
         if name.ends_with("_tests.blood") { tests.push(name.clone()) }
         files.push(File { path: move name, bytes: std.bytes.of_str(text) })
     }
@@ -139,6 +144,13 @@ pub fn Source.of(r: Request) -> Result<Source, Vec<str>> {
     }
     if wrong.is_empty() { .Ok(Source { name, files: move files, css: move css, tests: move tests, links: move links, media: move media }) } else { .Err(move wrong) }
 }
+
+priv fn named(media: [(str, str)], key: str) -> bool {
+    for (k, _) in media { if k == key { return true } }
+    false
+}
+
+priv fn same_name(path: str, key: str) -> str { "$path: another file has the same name in Blood, MEDIA.$key. Rename one of them." }
 
 priv fn where_files_go() -> str { "a file is ui/<path>, with letters, digits, - and _ in its names." }
 
