@@ -453,7 +453,7 @@ pub fn Canvas2d.put_rgba(mut c: Canvas2d, x: u32, y: u32, w: u32, h: u32, rgba: 
     c.count += 1u32
 }
 
-/// `read: true` for a canvas whose colours `web.browser.ask_pixels` asks for: it is kept where reading it back is quick. It
+/// `read` (a last `true`) for a canvas whose colours `web.browser.ask_pixels` asks for: it is kept where reading it back is quick. It
 /// counts when the slot is first drawn in.
 pub fn Canvas2d.offscreen_begin(mut c: Canvas2d, slot: u32, w: u32, h: u32, read: bool = false) {
     c.ops.push_byte(if read { C2D_OP_OFFSCREEN_BEGIN_READ } else { C2D_OP_OFFSCREEN_BEGIN })
@@ -529,7 +529,8 @@ pub fn Canvas2d.radial_grad_stops(
     c.count += 1u32
 }
 
-/// Whether pictures drawn larger or smaller are smoothed. `high: true` takes more care, for a large picture drawn small.
+/// Whether pictures drawn larger or smaller are smoothed. `high` (`smoothing(true, true)`) takes more care, for a large
+/// picture drawn small.
 pub fn Canvas2d.smoothing(mut c: Canvas2d, on: bool, high: bool = false) {
     c.ops.push_byte(C2D_OP_SMOOTHING)
     c.ops.push_byte(if !on { 0u8 } else if high { 2u8 } else { 1u8 })
