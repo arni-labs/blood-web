@@ -16,6 +16,7 @@ const kit = {
   label: (...a) => a.join(" "), reach: (el, at) => did.push(["reach", at]),
   records: (thing) => (thing === "note" ? notes : come ? [rec] : []), more: (thing) => thing === "note" && notes.length < 5,
   next: () => { asks += 1; }, record: (_, id) => (id === "s1" ? rec : null), coming: () => !come,
+  can: (r) => { did.push(["can", r.id]); return false; },
   count: () => tally, who: (p) => p.name, history: async () => ({ ok: true, moves: [{ at: "2026-12-31T00:00:00Z", move: "book", from: "", to: "open", by: [{ id: "p", name: "Ana" }] }], whole: true, gap: "" }),
   waiting: (thing, id) => thing === "slot" && id === "s1", why: (thing, r, name) => (name === "book" ? "" : `${name} is not possible while this ${thing} is ${r.place}.`),
   run: () => null, busy: (on) => did.push(["busy", on]), howItWorks: () => did.push(["how"]), route: (...a) => did.push(["route", ...a]),
@@ -47,6 +48,11 @@ const ask = async (path, body, type = "") => {
   assert.equal(await count, 7);
   assert.equal((await ask("/list/slot?q=%7B%7D&id=s1")).rows.length, 1);
   assert.equal((await ask("/list/slot?q=%7B%7D&id=gone")).rows.length, 0);
+  assert.deepEqual(did, []);
+  // Only a list that says so has the kit ask for each row's moves.
+  await ask("/list/slot?q=%7B%7D&can=1");
+  await ask("/list/slot?q=%7B%7D&id=s1&can=1");
+  assert.deepEqual(did.splice(0), [["can", "s1"], ["can", "s1"]]);
 }
 // A list with room for more than a page is read on until it is full or at its end, once for each page.
 {

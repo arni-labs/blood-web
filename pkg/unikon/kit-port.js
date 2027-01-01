@@ -46,6 +46,8 @@
     title: r.title ?? "", created: at(r.created_at), by: who(r.made_by), moved_by: who(r.moved_by), via: r.moved_via ?? "", fresh: !!r.fresh,
     asked: !!r.asked, waiting: kit.waiting(thing, r.id),
   });
+  // The kit asks UniKon for the moves of a record once `can` is asked about it, and tells of a change when they come.
+  const rowsOf = (thing, all, params) => { if (params.get("can")) for (const r of all) kit.can(r, ""); return all.map(row(thing)); };
   const asked = (params) => JSON.parse(params.get("q") || "{}");
 
   // What the app calls its things, and all that is theirs: [["slot", "Slot"], ["slot/place/open", "Open"]].
@@ -87,7 +89,7 @@
         kit.record(thing, id);
         await until(() => !kit.coming(thing, { id }));
         const one = kit.record(thing, id);
-        return json({ rows: one ? [row(thing)(one)] : [] });
+        return json({ rows: rowsOf(thing, one ? [one] : [], params) });
       }
       kit.records(thing, query);
       const room = +params.get("room");
@@ -100,7 +102,7 @@
         }
         return true;
       });
-      return json({ rows: kit.records(thing, query).map(row(thing)), more: kit.more(thing, query) });
+      return json({ rows: rowsOf(thing, kit.records(thing, query), params), more: kit.more(thing, query) });
     },
     async count([thing], params) {
       const { places, where, find } = asked(params);

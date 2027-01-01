@@ -43,6 +43,9 @@ pub struct Query {
     /// At most this many, 1 to 1,000. `Feed.grow` reads on from there. 0: a page of them, and in UniKon the next page by
     /// itself each time the person comes to the end of the screen.
     pub limit: u64 = 0
+    /// Fills `Row.can`: UniKon is asked, for each row, which moves the person may make. Set it on a list whose page reads
+    /// `can`, and on no other: each row is a decision that the app's rules take.
+    pub can: bool = false
 }
 
 /// `Query.by` for the order in which the records were made. Only UniKon knows it.
@@ -50,14 +53,14 @@ pub const CREATED: str = "@created"
 
 /// The name of this query's request. Two lists that ask the same share it.
 priv fn query_key(q: Query) -> str {
-    let h = web.wire_hash(web.wire_hash(web.FNV_OFFSET, q.for_kit()), q.id)
+    let h = web.wire_hash(web.wire_hash(web.FNV_OFFSET, "${q.for_kit()}${if q.can { "?" } else { "" }}"), q.id)
     "unikon:${snake(q.thing)}:$h"
 }
 
 /// The address that answers this query with `wanted` rows. `after` is where the page before ended.
 priv fn query_url(q: Query, h: Host, wanted: u64, after: str) -> str {
     match h {
-        .Kit => "$PORT/list/${snake(q.thing)}?q=${web.percent_encode(q.for_kit())}${if q.id == "" { "" } else { "&id=${web.percent_encode(q.id)}" }}${if wanted > q.limit && q.id == "" { "&room=$wanted" } else { "" }}",
+        .Kit => "$PORT/list/${snake(q.thing)}?q=${web.percent_encode(q.for_kit())}${if q.id == "" { "" } else { "&id=${web.percent_encode(q.id)}" }}${if wanted > q.limit && q.id == "" { "&room=$wanted" } else { "" }}${if q.can { "&can=1" } else { "" }}",
         // A machine filters by nothing yet, so `Feed.take` does.
         .Metal { .. } => "${base(h)}/${web.percent_encode(q.thing)}?top=200&after=${web.percent_encode(after)}",
         .Node { .. } => {

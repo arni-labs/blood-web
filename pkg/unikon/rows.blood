@@ -14,7 +14,8 @@ pub struct Row<T> {
     pub place: str
     /// When it moved last, in milliseconds. 0 if the host did not say.
     pub moved: i64
-    /// The moves the person may make on it now. Only UniKon says so, after a moment: elsewhere it is empty.
+    /// The moves the person may make on it now, where the list's query says `can: true`: UniKon is asked, and says so after
+    /// a moment (`more.asked`). Until then, without `can: true`, and elsewhere than in UniKon it is empty.
     pub can: Vec<str>
     pub fields: T
     /// What the rest is only UniKon says.
@@ -33,7 +34,7 @@ pub struct More {
     pub via: str = ""
     /// It moved a moment ago, and not by this person's press.
     pub fresh: bool = false
-    /// UniKon has said what `can` holds. It asks once the record is on the screen: until then `can` is empty.
+    /// UniKon has said what `can` holds.
     pub asked: bool = false
     /// UniKon is asking the person about a move on it, over the page.
     pub waiting: bool = false
