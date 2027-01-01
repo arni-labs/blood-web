@@ -934,7 +934,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
           pushCmd(() => {
             const name = CAP_NAMES[kind];
             const fn = typeof window !== "undefined" && window.__bw_caps?.[name];
-            if (!fn) return;
+            if (!fn) return typeof window !== "undefined" ? console.error(`blood-web: this page has no script for ${name}`) : undefined;
             if (kind === 3) fn(data);
             else {
               const el = sel ? (root.querySelector?.(sel) || document.querySelector?.(sel)) : null;

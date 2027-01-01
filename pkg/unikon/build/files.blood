@@ -51,7 +51,7 @@ priv const PAGE_PACKAGE: str = r#"Package {
 /// The program that writes the page. It opens the interface as a browser would first: one that stops, or shows nothing, is
 /// not published. `title`, `summary` and `css` are Blood literals, put in once and never searched, because this package may
 /// write files and the author's words must not become its code.
-priv fn page_module(name: str, title: str, summary: str, css: str, links: str, media: str) -> str {
+priv fn page_module(name: str, title: str, summary: str, css: str, links: str, media: str, scripts: str) -> str {
     let top = r#"namespace NAME_page
 
 pub fn main() -> u8 {
@@ -64,7 +64,7 @@ pub fn main() -> u8 {
             return 3
         }
         unikon_page.write(.{ title: "#.replace("NAME", name)
-    let end = r#"], browser: true, gpu: true, wgpu: true, audio: true, canvas2d: true, links: ["#
+    let end = "], browser: true, ${scripts}links: ["
     let files = r#"], media: ["#
     let draw = r#"] }) { host, at, v =>
             v.island(NAME.app().with(NAME.Props { host: host.clone() }), at)
@@ -73,6 +73,18 @@ pub fn main() -> u8 {
 }
 "#.replace("NAME", name)
     std.text.join([top, title.clone(), ", description: ", summary.clone(), ", css: [", css.clone(), end, links.clone(), files, media.clone(), draw], "")
+}
+
+/// The scripts for drawing and sound that the source has a use for, so that a page of words carries none. What draws or
+/// sounds has the word for it in the source: `web.Canvas2d.new()`, `c.audio(…)`, `game3d.Stage`.
+priv fn scripts_of(files: [File]) -> str {
+    let all = std.text.join([std.text.from_utf8_lossy(f.bytes) for f in files if f.path.ends_with(".blood")], "\n")
+    let out = ""
+    if all.contains("gpu") || all.contains("Gpu") || all.contains("game3d") { out.push("gpu: true, ") }
+    if all.contains("wgpu") || all.contains("Wgpu") { out.push("wgpu: true, ") }
+    if all.contains("audio") || all.contains("Audio") { out.push("audio: true, ") }
+    if all.contains("canvas2d") || all.contains("Canvas2d") { out.push("canvas2d: true, ") }
+    out
 }
 
 /// `LINKS.menu` in an author's source is the address that `ui/links.json` gives as `menu`.

@@ -54,7 +54,7 @@ test "an app's name stays a word in the program that writes its page" {
     assert literal("Trips") == "\"Trips\""
     assert literal("a\"b\\c\nd") == "\"a\\\"b\\\\c d\""
     assert literal("$$x") == "\"$$$$x\""
-    let page = page_module("trips", literal("SUMMARY NAME"), literal("\" + evil() + \""), "", "", "")
+    let page = page_module("trips", literal("SUMMARY NAME"), literal("\" + evil() + \""), "", "", "", "")
     assert page.contains("title: \"SUMMARY NAME\", description: \"\\\" + evil() + \\\"\", css: []")
 }
 
@@ -74,6 +74,15 @@ test "a file sent in media has its address in the source by name" {
     assert module.contains("f_7_png: \"data:image/png;base64,QUJD\"")
     assert wrong([("ui/main.blood", TRIPS)], r#"{"ui/a-b.png":"QUJD","ui/a_b.png":"QUJD"}"#).contains("MEDIA.a_b_png")
     assert wrong([("ui/main.blood", TRIPS), ("ui/media.blood", "")]).contains("the builder writes this file")
+}
+
+priv fn needs_of(text: str) -> str { scripts_of([File { path: "main.blood", bytes: std.bytes.of_str(text) }, File { path: "gpu.css", bytes: std.bytes.of_str(".audio {}") }]) }
+
+test "a page carries the scripts that its source has a use for" {
+    assert needs_of("v.p { v => v.text(\"Trips\") }") == ""
+    assert needs_of("let k = web.Canvas2d.new()") == "canvas2d: true, "
+    assert needs_of("let s = game3d.Stage.new()") == "gpu: true, "
+    assert needs_of("c.wgpu(\"#sky\", b)") == "gpu: true, wgpu: true, "
 }
 
 test "links to other sites come from ui/links.json" {
