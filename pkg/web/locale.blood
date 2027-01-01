@@ -29,8 +29,9 @@ pub struct Times {
     pub stamp: str = "{n}/{d}/{y}, {h}:{i}:{s} {p}"
     /// A date beside a time, where the month is a number, short and whole, each without the weekday and with it.
     pub beside: Vec<str> = ["{D}, {T}", "{D}, {T}", "{D}, {T}", "{D}, {T}", "{D} at {T}", "{D} at {T}"]
-    /// How each of the 24 hours is said, also with two digits, and which part of the day it is in.
+    /// How each of the 24 hours is said, where seconds follow, and with two digits, and which part of the day it is in.
     pub hours: Vec<str> = []
+    pub timed: Vec<str> = []
     pub padded: Vec<str> = []
     pub periods: Vec<str> = []
 }
@@ -140,8 +141,8 @@ priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 priv fn Locale.filled(l: Locale, text: str, t: Civil, second: i64, pad: bool) -> str {
     let at = t.hour.to_u64()
     let twelve = if t.hour % 12 == 0 { 12 } else { t.hour % 12 }
-    let heard = l.times.hours.len() == 24 && l.times.padded.len() == 24 && l.times.periods.len() == 24
-    let hour = if heard { if pad { l.times.padded[at].clone() } else { l.times.hours[at].clone() } } else if pad { two(twelve) } else { "$twelve" }
+    let heard = l.times.hours.len() == 24 && l.times.timed.len() == 24 && l.times.padded.len() == 24 && l.times.periods.len() == 24
+    let hour = if heard { if pad { l.times.padded[at].clone() } else if text.contains("{s}") { l.times.timed[at].clone() } else { l.times.hours[at].clone() } } else if pad { two(twelve) } else { "$twelve" }
     let period = if heard { l.times.periods[at].clone() } else if t.hour < 12 { "AM" } else { "PM" }
     text.replace("{nn}", l.numbers.plain(two(t.month))).replace("{n}", l.numbers.plain("${t.month}"))
         .replace("{dd}", l.numbers.plain(two(t.day))).replace("{d}", l.numbers.plain("${t.day}")).replace("{y}", l.numbers.plain("${t.year}"))

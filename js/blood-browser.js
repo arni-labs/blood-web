@@ -63,7 +63,7 @@
   // How a time of day is written, and how it stands beside a date.
   function times(lang, plain) {
     const show = (o, h = 9) => new Intl.DateTimeFormat(lang, { calendar: "gregory", timeZone: "UTC", ...o }).formatToParts(Date.UTC(YEAR, 1, 3, h, 5, 7));
-    const time = { hour: "numeric", minute: "2-digit" }, full = { ...time, second: "2-digit" }, date = { year: "numeric", month: "numeric", day: "numeric" };
+    const time = { hour: "numeric", minute: "2-digit" }, full = { hour: "numeric", minute: "numeric", second: "numeric" }, date = { year: "numeric", month: "numeric", day: "numeric" };
     const one = (n, name) => (v) => (plain.format(n) === v ? `{${name}}` : `{${name}${name}}`);
     const put = { year: () => "{y}", month: one(2, "n"), day: one(3, "d"), hour: () => "{h}", minute: () => "{i}", second: () => "{s}", dayPeriod: () => "{p}" };
     const text = (parts) => parts.map((p) => put[p.type]?.(p.value) ?? p.value).join("");
@@ -72,8 +72,8 @@
       const date = { weekday, month, day: "numeric" }, both = words({ ...date, ...time }).replace(words(date), "{D}").replace(words(time), "{T}");
       return both.includes("{D}") && both.includes("{T}") ? both : "{D}, {T}";
     };
-    const day = [...Array(24).keys()], said = (type, hour) => day.map((h) => show({ ...time, hour }, h).find((p) => p.type === type)?.value ?? "");
-    return { day: text(show(date)), minutes: text(show(time)), seconds: text(show(full)), stamp: text(show({ ...date, ...full })), beside: ["numeric", "short", "long"].flatMap((m) => [beside(m), beside(m, "long")]), hours: said("hour", "numeric"), padded: said("hour", "2-digit"), periods: said("dayPeriod", "numeric") };
+    const day = [...Array(24).keys()], said = (type, o) => day.map((h) => show(o, h).find((p) => p.type === type)?.value ?? "");
+    return { day: text(show(date)), minutes: text(show(time)), seconds: text(show(full)), stamp: text(show({ ...date, ...full })), beside: ["numeric", "short", "long"].flatMap((m) => [beside(m), beside(m, "long")]), hours: said("hour", time), timed: said("hour", full), padded: said("hour", { ...time, hour: "2-digit" }), periods: said("dayPeriod", time) };
   }
   function locale(asked, currency) {
     let lang = asked || navigator.language || "en-US";
@@ -161,7 +161,12 @@
           if (seen.some((x) => x.isIntersecting)) stream.dispatchEvent(new MessageEvent("near", { data: "" }));
         }, { rootMargin: `${q.get("px") || 0}px 0px` });
         // The patch that brings the element may not be on the page yet.
-        const wait = requestAnimationFrame(() => { const el = foot || document.getElementById(decodeURIComponent(pathname.slice(6))); if (el) look.observe(el); });
+        let wait;
+        const find = () => {
+          const el = foot || document.getElementById(decodeURIComponent(pathname.slice(6)));
+          if (el) look.observe(el); else wait = requestAnimationFrame(find);
+        };
+        find();
         stream.close = () => { cancelAnimationFrame(wait); look.disconnect(); if (foot) foot.remove(); };
         return stream;
       }
