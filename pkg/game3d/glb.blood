@@ -1,26 +1,26 @@
-/// Pure-Blood binary `.glb` (glTF 2.0) parser for models & rigged characters exported by
-/// `anomalyco/bloodshot`. Zero JavaScript, zero FFI, `caps: []`.
+/// Pure-Blood binary `.glb` (glTF 2.0) loader for static PBR scenes, embedded PNG/JPEG/WebP textures,
+/// node hierarchy transforms, tangent-space normal maps, and rigged characters.
+/// Zero JavaScript parser, zero Three.js, `caps: []`.
 ///
-/// Forward convention: `game3d` characters face `-Z` at `yaw == 0` (`+Z` is behind, `+X` is right,
-/// `+Y` is up). Export or orient `.glb` heroes facing `-Z` so locomotion moves them forward rather than backwards.
+/// Forward convention: `game3d` characters face `-Z` at `yaw == 0` (`+Z` is behind, `+X` is right, `+Y` is up).
 namespace game3d
 
 pub const GLB_MAGIC: u32 = 0x46546c67u32       // "glTF"
 pub const GLB_CHUNK_JSON: u32 = 0x4e4f534au32  // "JSON"
 pub const GLB_CHUNK_BIN: u32 = 0x004e4942u32   // "BIN\0"
 
-/// Unified vertex layout (16 floats = 64 bytes/vertex):
-///   loc 0: position (vec3)
-///   loc 1: normal   (vec3)
-///   loc 2: color    (vec4 RGBA)
-///   loc 3: joints   (vec4 bone indices as f32)
-///   loc 4: weights  (vec2 bone weights w0, w1 — w0 + w1 = 1.0)
+/// Unified vertex layout for procedural + skinned `MeshData` (16 floats = 64 bytes/vertex):
+///   loc 0: position (vec3), loc 1: normal (vec3), loc 2: color (vec4 RGBA),
+///   loc 3: joints (vec4),   loc 4: weights (vec2)
 pub const VERTEX_STRIDE_BYTES: u32 = 64u32
 
+/// Unified textured PBR vertex layout for `GlbPbrMesh` (12 floats = 48 bytes/vertex):
+///   loc 0: position (vec3, off 0), loc 1: normal (vec3, off 12),
+///   loc 2: texcoord (vec2, off 24), loc 3: tangent (vec4 xyz+handedness, off 32)
+pub const PBR_VERTEX_STRIDE_BYTES: u32 = 48u32
+
 pub struct MeshData {
-    /// Interleaved 64-byte vertices.
     pub verts: Vec<u8>
-    /// Triangle indices (`u16` LE when `is_u32 == false`, `u32` LE when `true`).
     pub indices: Vec<u8>
     pub index_count: u32
     pub is_u32: bool
@@ -36,7 +36,76 @@ pub struct GlbSummary {
     pub triangle_count: u32
     pub skin_count: u32
     pub anim_count: u32
+    pub image_count: u32 = 0u32
+    pub material_count: u32 = 0u32
 }
+
+/// Embedded compressed image extracted from a `.glb` `images[]` bufferView (PNG, JPEG, WebP).
+pub struct GlbImage {
+    pub mime: str
+    pub bytes: Vec<u8>
+    pub srgb: bool = true
+}
+
+/// Standard glTF 2.0 metallic-roughness PBR material. Texture indices point into `GlbScene.images` (`-1` = none).
+@derive(Copy, Eq, Show, web.Wire)
+pub struct GlbMaterialData {
+    pub base_color: Vec3 = Vec3 { x: 1.0f32, y: 1.0f32, z: 1.0f32 }
+    pub base_alpha: f32 = 1.0f32
+    pub metallic: f32 = 0.0f32
+    pub roughness: f32 = 0.75f32
+    pub emissive: Vec3 = Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+    pub normal_scale: f32 = 1.0f32
+    pub occlusion_strength: f32 = 1.0f32
+    pub alpha_cutoff: f32 = 0.0f32
+    pub double_sided: bool = false
+    pub base_color_tex: i32 = -1i32
+    pub normal_tex: i32 = -1i32
+    pub mr_tex: i32 = -1i32
+    pub occlusion_tex: i32 = -1i32
+    pub emissive_tex: i32 = -1i32
+}
+
+/// One PBR mesh primitive parsed from `.glb` with 48-byte `pos/norm/uv/tangent` vertices and composed node transform.
+pub struct GlbPbrMesh {
+    pub name: str
+    pub verts: Vec<u8>
+    pub indices: Vec<u8>
+    pub index_count: u32
+    pub material: i32
+    pub world_mat: Mat4
+}
+
+/// Complete parsed glTF 2.0 `.glb` scene ready for `upload_glb_scene`.
+pub struct GlbScene {
+    pub meshes: Vec<GlbPbrMesh>
+    pub materials: Vec<GlbMaterialData>
+    pub images: Vec<GlbImage>
+    pub summary: GlbSummary
+}
+
+/// GPU handle for one uploaded `.glb` primitive VAO (storable inside `State` via `web.Wire`).
+@derive(Copy, Eq, Show, web.Wire)
+pub struct GlbGpuPart {
+    pub vao_id: u32
+    pub ibo_id: u32
+    pub index_count: u32
+    pub world_mat: Mat4
+    pub mat: GlbMaterialData
+    pub base_tex_id: u32
+    pub normal_tex_id: u32
+    pub mr_tex_id: u32
+    pub emissive_tex_id: u32
+}
+
+/// GPU handle for a complete uploaded `.glb` scene (storable directly in `State`).
+@derive(Eq, Show, Default, web.Wire)
+pub struct GlbGpuAsset {
+    pub parts: Vec<GlbGpuPart> = []
+    pub loaded: bool = false
+}
+
+// ── glTF 2.0 JSON Schema ────────────────────────────────────────────────────
 
 @derive(std.Json)
 priv struct GlbBufferView {
@@ -55,15 +124,45 @@ priv struct GlbAccessor {
 }
 
 @derive(std.Json)
+priv struct GlbTexInfo {
+    pub index: i64 = -1i64
+    pub scale: f32 = 1.0f32
+    pub strength: f32 = 1.0f32
+}
+
+@derive(std.Json)
 priv struct GlbPbr {
     pub baseColorFactor: Vec<f32> = []
-    pub metallicFactor: f32 = 0.0f32
-    pub roughnessFactor: f32 = 0.75f32
+    pub metallicFactor: Option<f32> = .None
+    pub roughnessFactor: Option<f32> = .None
+    pub baseColorTexture: Option<GlbTexInfo> = .None
+    pub metallicRoughnessTexture: Option<GlbTexInfo> = .None
 }
 
 @derive(std.Json)
 priv struct GlbMaterial {
+    pub name: str = ""
     pub pbrMetallicRoughness: Option<GlbPbr> = .None
+    pub normalTexture: Option<GlbTexInfo> = .None
+    pub occlusionTexture: Option<GlbTexInfo> = .None
+    pub emissiveTexture: Option<GlbTexInfo> = .None
+    pub emissiveFactor: Vec<f32> = []
+    pub alphaMode: str = "OPAQUE"
+    pub alphaCutoff: f32 = 0.5f32
+    pub doubleSided: bool = false
+}
+
+@derive(std.Json)
+priv struct GlbTextureJson {
+    pub source: i64 = -1i64
+    pub sampler: i64 = -1i64
+}
+
+@derive(std.Json)
+priv struct GlbImageJson {
+    pub bufferView: i64 = -1i64
+    pub mimeType: str = "image/png"
+    pub uri: str = ""
 }
 
 @derive(std.Json)
@@ -75,7 +174,24 @@ priv struct GlbPrimitive {
 
 @derive(std.Json)
 priv struct GlbMeshJson {
+    pub name: str = ""
     pub primitives: Vec<GlbPrimitive> = []
+}
+
+@derive(std.Json)
+priv struct GlbNodeJson {
+    pub name: str = ""
+    pub mesh: i64 = -1i64
+    pub children: Vec<i64> = []
+    pub matrix: Vec<f32> = []
+    pub translation: Vec<f32> = []
+    pub rotation: Vec<f32> = []
+    pub scale: Vec<f32> = []
+}
+
+@derive(std.Json)
+priv struct GlbSceneJson {
+    pub nodes: Vec<i64> = []
 }
 
 @derive(std.Json)
@@ -93,13 +209,17 @@ priv struct GlbDoc {
     pub bufferViews: Vec<GlbBufferView> = []
     pub accessors: Vec<GlbAccessor> = []
     pub materials: Vec<GlbMaterial> = []
+    pub textures: Vec<GlbTextureJson> = []
+    pub images: Vec<GlbImageJson> = []
     pub meshes: Vec<GlbMeshJson> = []
+    pub nodes: Vec<GlbNodeJson> = []
+    pub scenes: Vec<GlbSceneJson> = []
+    pub scene: i64 = 0i64
     pub skins: Vec<GlbSkinJson> = []
     pub animations: Vec<GlbAnimJson> = []
 }
 
-/// Parses a binary `.glb` buffer (glTF 2.0) into GPU-ready `MeshData` primitives plus summary counts.
-pub fn parse_glb(bytes: [u8]) -> Result<(Vec<MeshData>, GlbSummary), str> {
+priv fn decode_glb_chunks(bytes: [u8]) -> Result<(GlbDoc, u64, u64), str> {
     if bytes.len() < 20u64 { return .Err("glb too short") }
     if read_u32_le(bytes, 0u64) != GLB_MAGIC { return .Err("bad glTF magic") }
     let ver = read_u32_le(bytes, 4u64)
@@ -124,10 +244,14 @@ pub fn parse_glb(bytes: [u8]) -> Result<(Vec<MeshData>, GlbSummary), str> {
         pos = data_off + clen
     }
     if json_text.is_empty() { return .Err("missing JSON chunk") }
-
     let doc_res: Result<GlbDoc, std.json.Bad> = try { std.json.decode<GlbDoc>(json_text)? }
     let .Ok(doc) = doc_res else { return .Err("invalid glTF JSON") }
+    .Ok((move doc, bin_start, bin_len))
+}
 
+/// Backward-compatible `.glb` parser into 64-byte `MeshData` primitives for `game3d`'s vertex-colored/skinned pipeline.
+pub fn parse_glb(bytes: [u8]) -> Result<(Vec<MeshData>, GlbSummary), str> {
+    let (doc, bin_start, bin_len) = decode_glb_chunks(bytes)?
     let bin = if bin_len > 0u64 { bytes[bin_start..bin_start + bin_len] } else { bytes[0u64..0u64] }
     let out: Vec<MeshData> = []
     let total_verts: u32 = 0u32
@@ -139,8 +263,7 @@ pub fn parse_glb(bytes: [u8]) -> Result<(Vec<MeshData>, GlbSummary), str> {
             let prim = mesh.primitives[pi]
             let pos_idx = prim.attributes.get("POSITION") ?? -1i64
             if pos_idx < 0i64 || pos_idx.to_u64() >= doc.accessors.len() { continue }
-            let pos_acc = doc.accessors[pos_idx.to_u64()]
-            let vcount = pos_acc.count
+            let vcount = doc.accessors[pos_idx.to_u64()].count
             if vcount == 0u64 { continue }
 
             let norm_idx = prim.attributes.get("NORMAL") ?? -1i64
@@ -156,8 +279,8 @@ pub fn parse_glb(bytes: [u8]) -> Result<(Vec<MeshData>, GlbSummary), str> {
                     if pbr.baseColorFactor.len() >= 4u64 {
                         base_color = [pbr.baseColorFactor[0], pbr.baseColorFactor[1], pbr.baseColorFactor[2], pbr.baseColorFactor[3]]
                     }
-                    roughness = pbr.roughnessFactor
-                    metallic = pbr.metallicFactor
+                    roughness = pbr.roughnessFactor ?? 0.75f32
+                    metallic = pbr.metallicFactor ?? 0.0f32
                 }
             }
 
@@ -176,31 +299,14 @@ pub fn parse_glb(bytes: [u8]) -> Result<(Vec<MeshData>, GlbSummary), str> {
                 push_f32_le(mut vbuf, w[0]); push_f32_le(mut vbuf, w[1])
             }
 
-            let ibuf = std.bytes.Bytes.new()
-            let icount: u32 = 0u32
-            // Always emit u32 indices (`UNSIGNED_INT`) so procedural and GLB meshes share one uniform format with no 65,535-vertex ceiling.
-            let is_u32 = true
-            if prim.indices >= 0i64 && prim.indices.to_u64() < doc.accessors.len() {
-                let iacc = doc.accessors[prim.indices.to_u64()]
-                icount = iacc.count.to_u32()
-                for ii in 0u64..iacc.count {
-                    let idx_val = read_acc_index(doc, bin, prim.indices, ii)
-                    ibuf.push_u32_le(idx_val)
-                }
-            } else {
-                icount = vcount.to_u32()
-                for ii in 0u64..vcount {
-                    ibuf.push_u32_le(ii.to_u32())
-                }
-            }
-
+            let (ibuf_vec, icount) = read_primitive_indices(doc, bin, prim.indices, vcount)
             total_verts += vcount.to_u32()
             total_tris += icount / 3u32
             out.push(MeshData {
                 verts: std.bytes.Bytes.into_vec(move vbuf),
-                indices: std.bytes.Bytes.into_vec(move ibuf),
+                indices: move ibuf_vec,
                 index_count: icount,
-                is_u32,
+                is_u32: true,
                 skinned,
                 base_color,
                 roughness,
@@ -215,8 +321,347 @@ pub fn parse_glb(bytes: [u8]) -> Result<(Vec<MeshData>, GlbSummary), str> {
         triangle_count: total_tris,
         skin_count: doc.skins.len().to_u32(),
         anim_count: doc.animations.len().to_u32(),
+        image_count: doc.images.len().to_u32(),
+        material_count: doc.materials.len().to_u32(),
     }
     .Ok((move out, summary))
+}
+
+/// Full glTF 2.0 `.glb` parser with positions, normals (auto-generated if absent), UVs, tangents
+/// (auto-computed for normal mapping when absent), node hierarchy transforms, PBR materials, and
+/// embedded PNG/JPEG/WebP textures. Pair with `upload_glb_scene` + `draw_glb_scene_pbr`.
+pub fn parse_glb_scene(bytes: [u8]) -> Result<GlbScene, str> {
+    let (doc, bin_start, bin_len) = decode_glb_chunks(bytes)?
+    let bin = if bin_len > 0u64 { bytes[bin_start..bin_start + bin_len] } else { bytes[0u64..0u64] }
+
+    // 1. Extract embedded images from bufferViews.
+    let images: Vec<GlbImage> = []
+    for ii in 0u64..doc.images.len() {
+        let img = doc.images[ii]
+        let raw = Vec.new<u8>()
+        if img.bufferView >= 0i64 && img.bufferView.to_u64() < doc.bufferViews.len() {
+            let bv = doc.bufferViews[img.bufferView.to_u64()]
+            if bv.byteOffset + bv.byteLength <= bin.len() {
+                let slice = bin[bv.byteOffset..bv.byteOffset + bv.byteLength]
+                let b = std.bytes.Bytes.with_capacity(slice.len())
+                b.push_bytes(slice)
+                raw = std.bytes.Bytes.into_vec(move b)
+            }
+        }
+        images.push(GlbImage { mime: img.mimeType.clone(), bytes: move raw, srgb: true })
+    }
+
+    // 2. Parse metallic-roughness PBR materials and mark linear vs sRGB image color spaces.
+    let materials: Vec<GlbMaterialData> = []
+    for mi in 0u64..doc.materials.len() {
+        let m = doc.materials[mi]
+        let md = GlbMaterialData {}
+        md.double_sided = m.doubleSided
+        if m.alphaMode == "MASK" { md.alpha_cutoff = m.alphaCutoff }
+        if m.emissiveFactor.len() >= 3u64 {
+            md.emissive = vec3(m.emissiveFactor[0], m.emissiveFactor[1], m.emissiveFactor[2])
+        }
+        if m.pbrMetallicRoughness is .Some(pbr) {
+            if pbr.baseColorFactor.len() >= 4u64 {
+                md.base_color = vec3(pbr.baseColorFactor[0], pbr.baseColorFactor[1], pbr.baseColorFactor[2])
+                md.base_alpha = pbr.baseColorFactor[3]
+            }
+            if pbr.baseColorTexture is .Some(ti) {
+                md.base_color_tex = resolve_tex_image(doc, ti.index)
+            }
+            let has_mr = pbr.metallicRoughnessTexture.is_some()
+            md.metallic = pbr.metallicFactor ?? (if has_mr { 1.0f32 } else { 0.0f32 })
+            md.roughness = pbr.roughnessFactor ?? (if has_mr { 1.0f32 } else { 0.75f32 })
+            if pbr.metallicRoughnessTexture is .Some(ti) {
+                let idx = resolve_tex_image(doc, ti.index)
+                md.mr_tex = idx
+                if idx >= 0i32 && idx.to_u64() < images.len() { images[idx.to_u64()].srgb = false }
+            }
+        }
+        if m.normalTexture is .Some(ti) {
+            let idx = resolve_tex_image(doc, ti.index)
+            md.normal_tex = idx
+            md.normal_scale = ti.scale
+            if idx >= 0i32 && idx.to_u64() < images.len() { images[idx.to_u64()].srgb = false }
+        }
+        if m.occlusionTexture is .Some(ti) {
+            let idx = resolve_tex_image(doc, ti.index)
+            md.occlusion_tex = idx
+            md.occlusion_strength = ti.strength
+            if idx >= 0i32 && idx.to_u64() < images.len() { images[idx.to_u64()].srgb = false }
+        }
+        if m.emissiveTexture is .Some(ti) {
+            md.emissive_tex = resolve_tex_image(doc, ti.index)
+        }
+        materials.push(md)
+    }
+
+    // 3. Walk scene node hierarchy to compute world transforms for each mesh instance.
+    let instances: Vec<(u64, Mat4, str)> = []
+    if doc.nodes.len() > 0u64 {
+        let roots: Vec<i64> = []
+        if doc.scenes.len() > 0u64 {
+            let si = if doc.scene >= 0i64 && doc.scene.to_u64() < doc.scenes.len() { doc.scene.to_u64() } else { 0u64 }
+            for ri in 0u64..doc.scenes[si].nodes.len() { roots.push(doc.scenes[si].nodes[ri]) }
+        } else {
+            let is_child = Vec.with_capacity<bool>(doc.nodes.len())
+            for _ in 0u64..doc.nodes.len() { is_child.push(false) }
+            for ni in 0u64..doc.nodes.len() {
+                for ci in 0u64..doc.nodes[ni].children.len() {
+                    let ch = doc.nodes[ni].children[ci]
+                    if ch >= 0i64 && ch.to_u64() < is_child.len() { is_child[ch.to_u64()] = true }
+                }
+            }
+            for ni in 0u64..doc.nodes.len() {
+                if !is_child[ni] { roots.push(ni.to_i64()) }
+            }
+        }
+        for ri in 0u64..roots.len() {
+            walk_node(doc, roots[ri], Mat4.ident(), 0u32, mut instances)
+        }
+    }
+    if instances.len() == 0u64 {
+        for mi in 0u64..doc.meshes.len() {
+            instances.push((mi, Mat4.ident(), doc.meshes[mi].name.clone()))
+        }
+    }
+
+    // 4. Build 48-byte PBR vertex buffers (with auto-normals & auto-tangents when missing).
+    let meshes: Vec<GlbPbrMesh> = []
+    let total_verts: u32 = 0u32
+    let total_tris: u32 = 0u32
+
+    for ii in 0u64..instances.len() {
+        let (mi, world_mat, node_name) = instances[ii]
+        if mi >= doc.meshes.len() { continue }
+        let mesh = doc.meshes[mi]
+        for pi in 0u64..mesh.primitives.len() {
+            let prim = mesh.primitives[pi]
+            let pos_idx = prim.attributes.get("POSITION") ?? -1i64
+            if pos_idx < 0i64 || pos_idx.to_u64() >= doc.accessors.len() { continue }
+            let vcount = doc.accessors[pos_idx.to_u64()].count
+            if vcount == 0u64 { continue }
+
+            let norm_idx = prim.attributes.get("NORMAL") ?? -1i64
+            let uv_idx = prim.attributes.get("TEXCOORD_0") ?? -1i64
+            let tan_idx = prim.attributes.get("TANGENT") ?? -1i64
+            let (ibuf_vec, icount) = read_primitive_indices(doc, bin, prim.indices, vcount)
+
+            let positions = Vec.with_capacity<Vec3>(vcount)
+            let normals = Vec.with_capacity<Vec3>(vcount)
+            let uvs = Vec.with_capacity<(f32, f32)>(vcount)
+            let tangents = Vec.with_capacity<(Vec3, f32)>(vcount)
+            for vi in 0u64..vcount {
+                positions.push(read_acc_vec3(doc, bin, pos_idx, vi, Vec3.zero()))
+                normals.push(if norm_idx >= 0i64 { read_acc_vec3(doc, bin, norm_idx, vi, Vec3.up()).norm() } else { Vec3.zero() })
+                uvs.push(read_acc_uv(doc, bin, uv_idx, vi))
+                if tan_idx >= 0i64 {
+                    tangents.push(read_acc_vec4_tan(doc, bin, tan_idx, vi))
+                } else {
+                    tangents.push((Vec3.zero(), 1.0f32))
+                }
+            }
+
+            if norm_idx < 0i64 {
+                compute_smooth_normals(positions, ibuf_vec, icount, mut normals)
+            }
+            if tan_idx < 0i64 {
+                compute_tangents(positions, normals, uvs, ibuf_vec, icount, mut tangents)
+            }
+
+            let vbuf = std.bytes.Bytes.with_capacity(vcount * 48u64)
+            for vi in 0u64..vcount {
+                let p = positions[vi]
+                let n = normals[vi]
+                let (u, v) = uvs[vi]
+                let (t, tw) = tangents[vi]
+                push_f32_le(mut vbuf, p.x); push_f32_le(mut vbuf, p.y); push_f32_le(mut vbuf, p.z)
+                push_f32_le(mut vbuf, n.x); push_f32_le(mut vbuf, n.y); push_f32_le(mut vbuf, n.z)
+                push_f32_le(mut vbuf, u);   push_f32_le(mut vbuf, v)
+                push_f32_le(mut vbuf, t.x); push_f32_le(mut vbuf, t.y); push_f32_le(mut vbuf, t.z); push_f32_le(mut vbuf, tw)
+            }
+
+            total_verts += vcount.to_u32()
+            total_tris += icount / 3u32
+            meshes.push(GlbPbrMesh {
+                name: if node_name.is_empty() { mesh.name.clone() } else { node_name.clone() },
+                verts: std.bytes.Bytes.into_vec(move vbuf),
+                indices: move ibuf_vec,
+                index_count: icount,
+                material: prim.material.to_i32(),
+                world_mat,
+            })
+        }
+    }
+
+    let summary = GlbSummary {
+        mesh_count: meshes.len().to_u32(),
+        vertex_count: total_verts,
+        triangle_count: total_tris,
+        skin_count: doc.skins.len().to_u32(),
+        anim_count: doc.animations.len().to_u32(),
+        image_count: images.len().to_u32(),
+        material_count: materials.len().to_u32(),
+    }
+    .Ok(GlbScene { meshes: move meshes, materials: move materials, images: move images, summary })
+}
+
+/// Uploads a parsed `GlbScene` (VAOs, VBOs, IBOs, embedded PNG/JPEG textures, and neutral fallbacks)
+/// starting at GPU ID `base_id` (recommend `>= USER_GPU_BASE`, e.g. `200u32`).
+pub fn upload_glb_scene(mut g: web.GpuBuf, scene: GlbScene, base_id: u32) -> GlbGpuAsset {
+    // 3 shared 1x1 neutral fallback textures at base_id..base_id+2
+    let tex_white = base_id
+    let tex_flat_norm = base_id + 1u32
+    let tex_black = base_id + 2u32
+    g.create_texture_rgba(tex_white, 1u32, 1u32, [255u8, 255u8, 255u8, 255u8], true, true)
+    g.create_texture_rgba(tex_flat_norm, 1u32, 1u32, [128u8, 128u8, 255u8, 255u8], true, true)
+    g.create_texture_rgba(tex_black, 1u32, 1u32, [0u8, 0u8, 0u8, 255u8], true, true)
+
+    let img_base = base_id + 3u32
+    for ii in 0u64..scene.images.len() {
+        let img = scene.images[ii]
+        let tid = img_base + ii.to_u32()
+        if img.bytes.len() > 0u64 {
+            g.create_texture_encoded(tid, img.mime, img.bytes, img.srgb, true, true, true)
+        } else {
+            g.create_texture_rgba(tid, 1u32, 1u32, [255u8, 255u8, 255u8, 255u8], true, true)
+        }
+    }
+
+    let geo_base = img_base + scene.images.len().to_u32() + 1u32
+    let parts: Vec<GlbGpuPart> = []
+    for mi in 0u64..scene.meshes.len() {
+        let m = scene.meshes[mi]
+        let slot = geo_base + mi.to_u32()
+        g.bind_vao(slot)
+        g.create_buffer(slot, m.verts, false)
+        g.create_index_buffer(slot, m.indices, false)
+        g.bind_attrib(slot, 0u32, 3u32, PBR_VERTEX_STRIDE_BYTES, 0u32)
+        g.bind_attrib(slot, 1u32, 3u32, PBR_VERTEX_STRIDE_BYTES, 12u32)
+        g.bind_attrib(slot, 2u32, 2u32, PBR_VERTEX_STRIDE_BYTES, 24u32)
+        g.bind_attrib(slot, 3u32, 4u32, PBR_VERTEX_STRIDE_BYTES, 32u32)
+        g.bind_vao(0u32)
+
+        let mat = if m.material >= 0i32 && m.material.to_u64() < scene.materials.len() {
+            scene.materials[m.material.to_u64()]
+        } else {
+            GlbMaterialData {}
+        }
+        let base_tex_id = if mat.base_color_tex >= 0i32 { img_base + mat.base_color_tex.to_u32() } else { tex_white }
+        let normal_tex_id = if mat.normal_tex >= 0i32 { img_base + mat.normal_tex.to_u32() } else { tex_flat_norm }
+        let mr_tex_id = if mat.mr_tex >= 0i32 { img_base + mat.mr_tex.to_u32() } else { tex_white }
+        let emissive_tex_id = if mat.emissive_tex >= 0i32 { img_base + mat.emissive_tex.to_u32() } else { tex_black }
+        parts.push(GlbGpuPart {
+            vao_id: slot, ibo_id: slot, index_count: m.index_count,
+            world_mat: m.world_mat, mat,
+            base_tex_id, normal_tex_id, mr_tex_id, emissive_tex_id,
+        })
+    }
+    GlbGpuAsset { parts: move parts, loaded: true }
+}
+
+// ── Private Helpers ─────────────────────────────────────────────────────────
+
+priv fn resolve_tex_image(doc: GlbDoc, tex_idx: i64) -> i32 {
+    if tex_idx < 0i64 || tex_idx.to_u64() >= doc.textures.len() { return -1i32 }
+    let src = doc.textures[tex_idx.to_u64()].source
+    if src < 0i64 || src.to_u64() >= doc.images.len() { -1i32 } else { src.to_i32() }
+}
+
+priv fn node_local_mat(node: GlbNodeJson) -> Mat4 {
+    if node.matrix.len() == 16u64 {
+        let m: [f32; 16] = [0.0f32; 16]
+        for k in 0u64..16u64 { m[k] = node.matrix[k] }
+        return Mat4 { m }
+    }
+    let t = if node.translation.len() >= 3u64 { vec3(node.translation[0], node.translation[1], node.translation[2]) } else { Vec3.zero() }
+    let r = if node.rotation.len() >= 4u64 { Quat { x: node.rotation[0], y: node.rotation[1], z: node.rotation[2], w: node.rotation[3] }.norm() } else { Quat.ident() }
+    let s = if node.scale.len() >= 3u64 { vec3(node.scale[0], node.scale[1], node.scale[2]) } else { Vec3.one() }
+    Mat4.from_trs(t, r, s)
+}
+
+priv fn walk_node(doc: GlbDoc, node_idx: i64, parent: Mat4, depth: u32, mut out: Vec<(u64, Mat4, str)>) {
+    if depth > 32u32 || node_idx < 0i64 || node_idx.to_u64() >= doc.nodes.len() { return }
+    let node = doc.nodes[node_idx.to_u64()]
+    let world = parent.mul(node_local_mat(node))
+    if node.mesh >= 0i64 && node.mesh.to_u64() < doc.meshes.len() {
+        out.push((node.mesh.to_u64(), world, node.name.clone()))
+    }
+    for ci in 0u64..node.children.len() {
+        walk_node(doc, node.children[ci], world, depth + 1u32, mut out)
+    }
+}
+
+priv fn read_primitive_indices(doc: GlbDoc, bin: [u8], acc_idx: i64, vcount: u64) -> (Vec<u8>, u32) {
+    let ibuf = std.bytes.Bytes.new()
+    let icount: u32 = 0u32
+    if acc_idx >= 0i64 && acc_idx.to_u64() < doc.accessors.len() {
+        let iacc = doc.accessors[acc_idx.to_u64()]
+        icount = iacc.count.to_u32()
+        for ii in 0u64..iacc.count {
+            ibuf.push_u32_le(read_acc_index(doc, bin, acc_idx, ii))
+        }
+    } else {
+        icount = vcount.to_u32()
+        for ii in 0u64..vcount { ibuf.push_u32_le(ii.to_u32()) }
+    }
+    (std.bytes.Bytes.into_vec(move ibuf), icount)
+}
+
+priv fn compute_smooth_normals(pos: [Vec3], idx_bytes: [u8], icount: u32, mut norms: Vec<Vec3>) {
+    let tris = (icount / 3u32).to_u64()
+    for t in 0u64..tris {
+        let i0 = read_u32_le(idx_bytes, t * 12u64).to_u64()
+        let i1 = read_u32_le(idx_bytes, t * 12u64 + 4u64).to_u64()
+        let i2 = read_u32_le(idx_bytes, t * 12u64 + 8u64).to_u64()
+        if i0 >= pos.len() || i1 >= pos.len() || i2 >= pos.len() { continue }
+        let fn_ = pos[i1].sub(pos[i0]).cross(pos[i2].sub(pos[i0]))
+        norms[i0] = norms[i0].add(fn_)
+        norms[i1] = norms[i1].add(fn_)
+        norms[i2] = norms[i2].add(fn_)
+    }
+    for i in 0u64..norms.len() {
+        let n = norms[i]
+        norms[i] = if n.len_sq() > 0.000001f32 { n.norm() } else { Vec3.up() }
+    }
+}
+
+priv fn compute_tangents(pos: [Vec3], norms: [Vec3], uvs: [(f32, f32)], idx_bytes: [u8], icount: u32, mut tans: Vec<(Vec3, f32)>) {
+    let tan1 = Vec.with_capacity<Vec3>(pos.len())
+    let tan2 = Vec.with_capacity<Vec3>(pos.len())
+    for _ in 0u64..pos.len() { tan1.push(Vec3.zero()); tan2.push(Vec3.zero()) }
+    let tris = (icount / 3u32).to_u64()
+    for t in 0u64..tris {
+        let i0 = read_u32_le(idx_bytes, t * 12u64).to_u64()
+        let i1 = read_u32_le(idx_bytes, t * 12u64 + 4u64).to_u64()
+        let i2 = read_u32_le(idx_bytes, t * 12u64 + 8u64).to_u64()
+        if i0 >= pos.len() || i1 >= pos.len() || i2 >= pos.len() { continue }
+        let e1 = pos[i1].sub(pos[i0])
+        let e2 = pos[i2].sub(pos[i0])
+        let (u0, v0) = uvs[i0]; let (u1, v1) = uvs[i1]; let (u2, v2) = uvs[i2]
+        let du1 = u1 - u0; let dv1 = v1 - v0
+        let du2 = u2 - u0; let dv2 = v2 - v0
+        let det = du1 * dv2 - du2 * dv1
+        if absf(det) < 0.000001f32 { continue }
+        let r = 1.0f32 / det
+        let sdir = vec3((dv2 * e1.x - dv1 * e2.x) * r, (dv2 * e1.y - dv1 * e2.y) * r, (dv2 * e1.z - dv1 * e2.z) * r)
+        let tdir = vec3((du1 * e2.x - du2 * e1.x) * r, (du1 * e2.y - du2 * e1.y) * r, (du1 * e2.z - du2 * e1.z) * r)
+        tan1[i0] = tan1[i0].add(sdir); tan1[i1] = tan1[i1].add(sdir); tan1[i2] = tan1[i2].add(sdir)
+        tan2[i0] = tan2[i0].add(tdir); tan2[i1] = tan2[i1].add(tdir); tan2[i2] = tan2[i2].add(tdir)
+    }
+    for i in 0u64..pos.len() {
+        let n = norms[i]
+        let t = tan1[i]
+        let ortho = t.sub(n.scale(n.dot(t)))
+        if ortho.len_sq() > 0.000001f32 {
+            let tn = ortho.norm()
+            let w = if n.cross(t).dot(tan2[i]) < 0.0f32 { -1.0f32 } else { 1.0f32 }
+            tans[i] = (tn, w)
+        } else {
+            let up = if absf(n.y) < 0.99f32 { Vec3.up() } else { vec3(1.0f32, 0.0f32, 0.0f32) }
+            tans[i] = (up.cross(n).norm(), 1.0f32)
+        }
+    }
 }
 
 priv fn acc_offset(doc: GlbDoc, acc_idx: i64, elem_idx: u64, default_stride: u64) -> Option<u64> {
@@ -232,6 +677,25 @@ priv fn read_acc_vec3(doc: GlbDoc, bin: [u8], acc_idx: i64, elem_idx: u64, fallb
     let .Some(off) = acc_offset(doc, acc_idx, elem_idx, 12u64) else { return fallback }
     if off + 12u64 > bin.len() { return fallback }
     vec3(read_f32_le(bin, off), read_f32_le(bin, off + 4u64), read_f32_le(bin, off + 8u64))
+}
+
+priv fn read_acc_uv(doc: GlbDoc, bin: [u8], acc_idx: i64, elem_idx: u64) -> (f32, f32) {
+    if acc_idx < 0i64 || acc_idx.to_u64() >= doc.accessors.len() { return (0.0f32, 0.0f32) }
+    let comp = doc.accessors[acc_idx.to_u64()].componentType
+    let sz: u64 = if comp == 5126u32 { 8u64 } else if comp == 5123u32 { 4u64 } else { 2u64 }
+    let .Some(off) = acc_offset(doc, acc_idx, elem_idx, sz) else { return (0.0f32, 0.0f32) }
+    if off + sz > bin.len() { return (0.0f32, 0.0f32) }
+    if comp == 5126u32 { (read_f32_le(bin, off), read_f32_le(bin, off + 4u64)) }
+    else if comp == 5123u32 { (read_u16_le(bin, off).to_f32() / 65535.0f32, read_u16_le(bin, off + 2u64).to_f32() / 65535.0f32) }
+    else { (bin[off].to_f32() / 255.0f32, bin[off + 1u64].to_f32() / 255.0f32) }
+}
+
+priv fn read_acc_vec4_tan(doc: GlbDoc, bin: [u8], acc_idx: i64, elem_idx: u64) -> (Vec3, f32) {
+    let .Some(off) = acc_offset(doc, acc_idx, elem_idx, 16u64) else { return (vec3(1.0f32, 0.0f32, 0.0f32), 1.0f32) }
+    if off + 16u64 > bin.len() { return (vec3(1.0f32, 0.0f32, 0.0f32), 1.0f32) }
+    let v = vec3(read_f32_le(bin, off), read_f32_le(bin, off + 4u64), read_f32_le(bin, off + 8u64)).norm()
+    let w = read_f32_le(bin, off + 12u64)
+    (v, if w < 0.0f32 { -1.0f32 } else { 1.0f32 })
 }
 
 priv fn read_acc_joints(doc: GlbDoc, bin: [u8], acc_idx: i64, elem_idx: u64) -> [f32; 4] {

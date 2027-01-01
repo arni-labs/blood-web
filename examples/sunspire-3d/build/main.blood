@@ -41,7 +41,7 @@ pub fn main() -> u8 {
             return 1u8
         }
 
-        // 2. Verify Pure-Blood binary `.glb` parser
+        // 2. Verify Pure-Blood binary `.glb` parser (both legacy MeshData + full PBR GlbScene with PNGs & node hierarchy)
         let glb_res = game3d.parse_glb(sample_glb_bytes())
         match move glb_res {
             .Ok((meshes, sum)) => {
@@ -49,6 +49,22 @@ pub fn main() -> u8 {
             },
             .Err(err) => {
                 std.sys.Stdio.eprintln("GLB_PARSE_FAIL: $err")
+                return 2u8
+            },
+        }
+        let scene_res = game3d.parse_glb_scene(sunspire3d.sun_waystone_glb_bytes())
+        match move scene_res {
+            .Ok(sc) => {
+                let child_y = if sc.meshes.len() >= 2u64 { sc.meshes[1u64].world_mat.m[13] } else { 0.0f32 }
+                let png_ok = sc.images.len() == 3u64 && sc.images[0u64].bytes.len() > 100u64 && sc.images[0u64].bytes[0u64] == 0x89u8 && sc.images[0u64].bytes[1u64] == 0x50u8
+                if sc.meshes.len() != 2u64 || sc.materials.len() != 2u64 || !png_ok || game3d.absf(child_y - 3.15f32) > 0.01f32 {
+                    std.sys.Stdio.eprintln("GLB_SCENE_FAIL: meshes=${sc.meshes.len()} mats=${sc.materials.len()} imgs=${sc.images.len()} png_ok=$png_ok child_y=$child_y")
+                    return 2u8
+                }
+                let _ = try { std.sys.Stdio.write_out("GLB_SCENE_OK: meshes=${sc.meshes.len()} mats=${sc.materials.len()} imgs=${sc.images.len()} child_y=$child_y verts=${sc.summary.vertex_count} tris=${sc.summary.triangle_count}\n")? }
+            },
+            .Err(err) => {
+                std.sys.Stdio.eprintln("GLB_SCENE_FAIL: $err")
                 return 2u8
             },
         }

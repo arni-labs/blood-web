@@ -389,7 +389,7 @@ pub fn MeshBuilder.add_beacon_shrine(mut mb: MeshBuilder, x: f32, y: f32, z: f32
     let warm = vec3(0.86f32, 0.81f32, 0.70f32)
     let shade = vec3(0.60f32, 0.56f32, 0.48f32)
     let gold = vec3(0.92f32, 0.76f32, 0.34f32)
-    mb.add_hex_tile(x, z, 2.15f32, y - 0.9f32, y + 0.24f32, warm, shade, MAT_STONE)
+    mb.add_hex_tile(x, z, 2.15f32, y - 1.55f32, y + 0.24f32, warm, shade, MAT_STONE)
     mb.add_hex_tile(x, z, 1.35f32, y + 0.20f32, y + 0.48f32, gold.lerp(warm, 0.55f32), shade, MAT_STONE)
     for i in 0u32..3u32 {
         let a = i.to_f32() * 2.094395f32 + 0.4f32

@@ -53,6 +53,8 @@ pub struct State {
     pub grass_insts: u32 = 0u32
     pub flower_icount: u32 = 0u32
     pub flower_insts: u32 = 0u32
+    pub waystone: game3d.GlbGpuAsset = game3d.GlbGpuAsset {}
+    pub glb_shadow: game3d.ShadowMap = game3d.ShadowMap.new(120u32, 120u32, 1024u32, 24.0f32)
 }
 
 priv const PROG_FOLIAGE_INST: u32 = 101u32
@@ -314,14 +316,18 @@ priv fn build_atoll_mesh() -> game3d.MeshData {
         mb.add_basalt_cliff_cluster(rx, game3d.island_height(rx, rz) - 0.25f32, rz, rs, rs * 1.15f32, i.to_f32() + 1.0f32)
     }
 
-    // 8. Carved Stepping Stones leading from Coral Cove up through Mossy Arch to Sunspire Summit + Hibiscus Flower Bushes.
-    let path_z: [f32; 6] = [10.6f32, 8.8f32, 7.0f32, 3.0f32, 1.2f32, -0.4f32]
-    for i in 0u64..6u64 {
+    // 8. Grounded Carved Stepping Stones + Terraced Approach Steps up into Mossy Arch + Hibiscus Bushes.
+    let path_z: [f32; 5] = [10.8f32, 9.2f32, 3.0f32, 1.2f32, -0.4f32]
+    for i in 0u64..5u64 {
         let pz = path_z[i]
-        let px = if i % 2u64 == 0u64 { -0.45f32 } else { 0.45f32 }
-        let py = game3d.island_height(px, pz)
-        mb.add_hex_tile(px, pz, 0.72f32, py - 0.35f32, py + 0.09f32, game3d.vec3(0.86f32, 0.81f32, 0.70f32), game3d.vec3(0.62f32, 0.58f32, 0.50f32), game3d.MAT_STONE)
+        let px = if i % 2u64 == 0u64 { -0.42f32 } else { 0.42f32 }
+        let py_lo = game3d.minf(game3d.island_height(px, pz - 0.55f32), game3d.island_height(px, pz + 0.55f32))
+        let py_top = game3d.island_height(px, pz)
+        mb.add_hex_tile(px, pz, 0.76f32, py_lo - 0.75f32, py_top + 0.05f32, game3d.vec3(0.86f32, 0.81f32, 0.70f32), game3d.vec3(0.62f32, 0.58f32, 0.50f32), game3d.MAT_STONE)
     }
+    let st_y = game3d.island_height(0.0f32, 5.2f32)
+    mb.add_box(game3d.vec3(-1.35f32, st_y - 1.55f32, 6.75f32), game3d.vec3(1.35f32, st_y - 0.28f32, 7.75f32), 0.78f32, 0.74f32, 0.65f32, 0u32)
+    mb.add_box(game3d.vec3(-1.55f32, st_y - 1.55f32, 6.10f32), game3d.vec3(1.55f32, st_y + 0.02f32, 6.95f32), 0.83f32, 0.79f32, 0.69f32, 0u32)
     let blooms: [(f32, f32); 10] = [
         (-3.2f32, 11.2f32), (3.4f32, 10.8f32), (-3.8f32, 5.8f32), (3.8f32, 5.6f32),
         (-9.6f32, 12.2f32), (10.2f32, 11.0f32), (-10.0f32, -6.5f32), (10.2f32, -5.0f32),
@@ -540,6 +546,7 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
         s.flower_insts = f_cnt
         game3d.upload_instanced_mesh(mut g, VAO_GRASS, VBO_GRASS, IBO_GRASS, INST_GRASS, grass_m, g_bytes, false)
         game3d.upload_instanced_mesh(mut g, VAO_FLOWER, VBO_FLOWER, IBO_FLOWER, INST_FLOWER, flower_m, f_bytes, false)
+        s.waystone = init_waystone_glb(mut g)
         s.gpu_ready = true
     }
 
@@ -604,6 +611,8 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     s.vw = vw; s.vh = vh
     let dpr = if fi.dpr > 0.5f32 { fi.dpr } else { 1.0f32 }
     let fm = game3d.begin_aaa_scene(mut g, s.world, s.loc, s.atmo, s.feel, s.counts, vw, vh, dpr)
+    // v0.6.0 real binary glTF 2.0 .glb waystones (embedded PNG PBR + normal maps + real PCF shadows)
+    draw_waystones_v6(mut g, mut s.glb_shadow, s.waystone, s.world, s.atmo, fm)
     // Inject custom GLSL ES 3.00 GPU-instanced swaying grass & wildflowers directly into HDR FBO_SCENE!
     g.set_cull(web.GPU_CULL_NONE)
     g.use_program(PROG_FOLIAGE_INST)

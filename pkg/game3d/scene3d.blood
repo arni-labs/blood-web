@@ -15,7 +15,7 @@ pub const PROG_POST: u32 = 9u32
 
 pub const FBO_SHADOW: u32 = 1u32
 pub const TEX_SHADOW: u32 = 1u32
-pub const SHADOW_RES: u32 = 1024u32
+pub const SHADOW_RES: u32 = 2048u32
 
 pub const FBO_SCENE: u32 = 2u32
 pub const TEX_SCENE_COL: u32 = 2u32
@@ -196,10 +196,15 @@ pub fn begin_aaa_scene(
     let glow = clampf(w.collected.to_f32() / total, 0.0f32, 1.0f32)
     let sun_dir = atmo.sun_dir()
     let focus = if w.title_mode { vec3(0.0f32, 2.5f32, -2.0f32) } else { w.player.pos }
-    let span = if w.title_mode { 38.0f32 } else { 28.0f32 }
-    let light_eye = focus.add(sun_dir.scale(44.0f32))
-    let light_vp = Mat4.ortho(0.0f32 - span, span, 0.0f32 - span, span, 2.0f32, 102.0f32)
-        .mul(Mat4.look_at(light_eye, focus, Vec3.up()))
+    let span = if w.title_mode { 36.0f32 } else { 24.0f32 }
+    let light_view = Mat4.look_at(focus.add(sun_dir.scale(48.0f32)), focus, Vec3.up())
+    let ltex = (span * 2.0f32) / SHADOW_RES.to_f32()
+    let fx = light_view.m[0] * focus.x + light_view.m[4] * focus.y + light_view.m[8] * focus.z + light_view.m[12]
+    let fy = light_view.m[1] * focus.x + light_view.m[5] * focus.y + light_view.m[9] * focus.z + light_view.m[13]
+    let sx = std.f32.floor(fx / ltex) * ltex - fx
+    let sy = std.f32.floor(fy / ltex) * ltex - fy
+    let light_vp = Mat4.ortho(0.0f32 - span + sx, span + sx, 0.0f32 - span + sy, span + sy, 2.0f32, 110.0f32)
+        .mul(light_view)
 
     let hero_model = Mat4.from_trs(w.player.pos, Quat.from_axis_angle(Vec3.up(), w.player.yaw), Vec3.one())
     let skin_palette = eval_hero_skin_palette(loc, w.player)
@@ -280,6 +285,25 @@ pub fn begin_aaa_scene(
     let p_str = if w.pulse_age < 2.2f32 { (1.0f32 - w.pulse_age / 2.2f32) * 1.4f32 } else { 0.0f32 }
     g.uniform_4f("u_pulse", w.pulse_x, w.pulse_z, w.pulse_age * 11.5f32, p_str)
     g.bind_texture(0u32, TEX_SHADOW, "u_shadow")
+    // Upload up to 8 dynamic practical point lights from world beacons / lanterns (warm golden shrine glow)
+    let pt_pos = Vec.with_capacity<f32>(32u64)
+    let pt_col = Vec.with_capacity<f32>(32u64)
+    let pt_n: i32 = 0i32
+    for pi in 0u64..w.pickups.len() {
+        if pt_n >= 8i32 { break }
+        let pk = w.pickups[pi]
+        if pk.taken && !pk.stay_lit { continue }
+        let rad = if pk.taken { 11.5f32 } else { 6.2f32 }
+        let inten = if pk.taken { 3.2f32 } else { 1.35f32 }
+        pt_pos.push(pk.pos.x); pt_pos.push(pk.pos.y + 0.35f32); pt_pos.push(pk.pos.z); pt_pos.push(rad)
+        pt_col.push(1.00f32 * inten); pt_col.push(0.72f32 * inten); pt_col.push(0.26f32 * inten); pt_col.push(1.0f32)
+        pt_n += 1i32
+    }
+    g.uniform_1i("u_pt_count", pt_n)
+    if pt_n > 0i32 {
+        g.uniform_4fv("u_pt_pos[0]", pt_pos)
+        g.uniform_4fv("u_pt_col[0]", pt_col)
+    }
 
     g.uniform_1i("u_skinned", 0i32)
     g.uniform_mat4("u_model", ident.m)
@@ -456,6 +480,7 @@ pub fn finish_aaa_frame(
     g.set_depth(false, false, false)
     g.set_cull(web.GPU_CULL_NONE)
     g.use_program(PROG_POST)
+    g.uniform_mat4("u_vp", fm.vp.m)
     g.uniform_mat4("u_inv_vp", inv_vp.m)
     g.uniform_3f("u_cam_pos", cam_eye.x, cam_eye.y, cam_eye.z)
     g.uniform_3f("u_sun_dir", sun_dir.x, sun_dir.y, sun_dir.z)

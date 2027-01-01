@@ -74,6 +74,7 @@ pub const GPU_OP_UNIFORM_3FV: u8 = 48u8
 pub const GPU_OP_DELETE_VAO: u8 = 49u8
 pub const GPU_OP_CREATE_SCENE_FBO_MS: u8 = 50u8
 pub const GPU_OP_RESOLVE_FBO: u8 = 51u8
+pub const GPU_OP_CREATE_TEXTURE_ENCODED: u8 = 52u8
 
 pub const GPU_F32: u8 = 0u8
 pub const GPU_U8: u8 = 1u8
@@ -634,5 +635,23 @@ pub fn GpuBuf.create_scene_fbo_ms(
 pub fn GpuBuf.resolve_fbo(mut b: GpuBuf, fbo_id: u32) {
     b.ops.push_byte(GPU_OP_RESOLVE_FBO)
     b.push_var(fbo_id)
+    b.count += 1u32
+}
+
+/// Creates a 2D texture from encoded image bytes (PNG, JPEG, WebP — e.g. embedded `.glb` textures).
+/// Uses browser `createImageBitmap` asynchronously; immediately installs a 1x1 texture so frame 0
+/// never warns or stalls, then uploads decoded pixels + optional mipmaps/8x anisotropy in place.
+pub fn GpuBuf.create_texture_encoded(
+    mut b: GpuBuf, id: u32, mime: str, bytes: [u8], srgb: bool, linear: bool, repeat: bool, mips: bool
+) {
+    let flags: u8 = (if srgb { 1u8 } else { 0u8 })
+        | (if linear { 2u8 } else { 0u8 })
+        | (if repeat { 4u8 } else { 0u8 })
+        | (if mips { 8u8 } else { 0u8 })
+    b.ops.push_byte(GPU_OP_CREATE_TEXTURE_ENCODED)
+    b.push_var(id)
+    b.push_str_ref(mime)
+    b.push_bytes_ref(bytes)
+    b.ops.push_byte(flags)
     b.count += 1u32
 }
