@@ -81,6 +81,12 @@ pub fn on_near<M>(mut v: web.View<M>, id: str, px: i64, send: () -> M) {
     web.net.events(mut v, "browser:near:$id", "port:browser/near/$at?px=$px", events: ["near"]) { move _ev => send() }
 }
 
+/// Says that the person is at the end of the page, while `draw` mentions it. It says so once for each `shown`: give it how
+/// many rows there are now, and read on.
+pub fn on_foot<M>(mut v: web.View<M>, shown: u64, send: () -> M) {
+    web.net.events(mut v, "browser:foot:$shown", "port:browser/foot", events: ["near"]) { move _ev => send() }
+}
+
 /// Goes back to the address before this one, as the browser's own button does.
 pub fn back<M>(mut c: web.Cmds<M>) { c.fetch("browser:back", "port:browser/back") }
 

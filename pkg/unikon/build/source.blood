@@ -137,7 +137,7 @@ pub fn Source.of(r: Request) -> Result<Source, Vec<str>> {
         .Some(text) => match package_of(text) {
             .Some(n) => n,
             .None => {
-                wrong.push("$ENTRY: begin it with a namespace of one lowercase word, such as: namespace trips")
+                wrong.push("$ENTRY: begin it with a namespace of one lowercase word, such as: namespace app")
                 ""
             },
         },

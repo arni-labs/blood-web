@@ -153,13 +153,16 @@
     events(path) {
       const stream = new EventTarget();
       const { pathname, searchParams: q } = new URL(path, "port:/");
-      if (pathname.startsWith("/near/")) {
+      if (pathname.startsWith("/near/") || pathname === "/foot") {
+        // The foot stands after all that the page draws.
+        const foot = pathname === "/foot" && document.createElement("i");
+        if (foot) { foot.ariaHidden = "true"; foot.style.cssText = "display:block;height:1px;margin-top:-1px;visibility:hidden"; document.body.append(foot); }
         const look = new IntersectionObserver((seen) => {
           if (seen.some((x) => x.isIntersecting)) stream.dispatchEvent(new MessageEvent("near", { data: "" }));
-        }, { rootMargin: `${q.get("px")}px 0px` });
+        }, { rootMargin: `${q.get("px") || 0}px 0px` });
         // The patch that brings the element may not be on the page yet.
-        const wait = requestAnimationFrame(() => { const el = document.getElementById(decodeURIComponent(pathname.slice(6))); if (el) look.observe(el); });
-        stream.close = () => { cancelAnimationFrame(wait); look.disconnect(); };
+        const wait = requestAnimationFrame(() => { const el = foot || document.getElementById(decodeURIComponent(pathname.slice(6))); if (el) look.observe(el); });
+        stream.close = () => { cancelAnimationFrame(wait); look.disconnect(); if (foot) foot.remove(); };
         return stream;
       }
       if (path !== "/screen") { stream.close = () => {}; return stream; }

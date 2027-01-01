@@ -91,7 +91,7 @@ pub fn build(t: Tools, n: u64, source: Source, app: About, place: Place, until: 
     if (try write_source(dir, source, app)) is .Err(e) { return Answer.refused("build", "The builder could not write the source: $e", steps) }
     steps.write_ms = (std.sys.Clock.now() - started) / 1_000_000
 
-    let checked = run(t, dir, ["check", "--all-errors"], left(until))
+    let checked = run(t, dir, ["check", "ui", "--all-errors"], left(until))
     steps.check_ms = checked.ms
     if !checked.ok { return Answer.refused("build", checked.said, steps) }
 

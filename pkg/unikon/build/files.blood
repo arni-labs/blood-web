@@ -88,7 +88,7 @@ priv fn names_module(name: str, kind: str, all: str, given: [(str, str)]) -> str
 }
 
 /// What `prepare` builds, so that the first author does not wait for the framework.
-priv const FIRST_APP: str = r#"namespace first
+priv const FIRST_APP: str = r#"namespace app
 
 @derive(Eq, Show, Default, web.Wire)
 pub struct Props { pub host: unikon.Host = .Kit }
@@ -105,7 +105,7 @@ priv fn draw(s: State, mut v: web.View<Msg>) { v.button("more", "${s.n}", .More)
 priv fn on(mut s: State, move _m: Msg, mut _c: web.Cmds<Msg>) { s.n += 1 }
 "#
 
-priv const FIRST_TEST: str = r#"namespace first
+priv const FIRST_TEST: str = r#"namespace app
 
 test "it opens" {
     let p = web.Probe.open(app())?

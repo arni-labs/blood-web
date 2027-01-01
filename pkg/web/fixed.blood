@@ -1,0 +1,31 @@
+namespace web
+
+/// `x.toFixed(places)`, for a number below 2^53 and up to 18 places: the nearest, and of two as near the one further from
+/// nought.
+pub fn fixed(x: f64, places: u64) -> str {
+    let size = std.f64.abs(x)
+    if !(size < 9_007_199_254_740_992.0) { return "$x" }
+    let scale: u64 = 1
+    for _ in 0..std.num.min(places, 18) { scale *= 10 }
+    let sign = if x < 0.0 { "-" } else { "" }
+    let whole = std.f64.floor(size)
+    let n = whole.to_u64()
+    let part = nearest(size - whole, scale)
+    if part == scale { n += 1; part = 0 }
+    if scale == 1 { return "$sign$n" }
+    let digits = "${scale + part}"
+    "$sign$n.${digits[1..digits.len()]}"
+}
+
+/// `f * scale`, where `f` is below 1, to the nearest whole number. The product is exact: it has two words.
+priv fn nearest(f: f64, scale: u64) -> u64 {
+    if f == 0.0 { return 0 }
+    let bits = std.f64.to_bits(f)
+    let mant = (bits & 0xf_ffff_ffff_ffff) | (1 << 52)
+    let down = 1075 - (bits >> 52)
+    let w = std.u64.mul_wide(mant, scale)
+    if down > 117 { return 0 }
+    let at = down - 1
+    let twice = if at >= 64 { w.hi >> (at - 64) } else { (w.lo >> at) | (w.hi << (64 - at)) }
+    (twice + 1) >> 1
+}

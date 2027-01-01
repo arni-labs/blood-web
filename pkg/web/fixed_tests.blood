@@ -1,0 +1,12 @@
+namespace web
+
+test "a number with so many digits after the point" {
+    assert fixed(1.005, 2) == "1.00"
+    assert fixed(2.5, 0) == "3"
+    assert fixed(-2.5, 0) == "-3"
+    assert fixed(0.045, 2) == "0.04"
+    assert fixed(1234.5678, 1) == "1234.6"
+    assert fixed(0.000001, 7) == "0.0000010"
+    assert fixed(10.235, 2) == "10.23"
+    assert fixed(0.1, 18) == "0.100000000000000006"
+}
