@@ -77,6 +77,7 @@ pub const GPU_OP_RESOLVE_FBO: u8 = 51u8
 pub const GPU_OP_CREATE_TEXTURE_ENCODED: u8 = 52u8
 pub const GPU_OP_CREATE_PICTURE: u8 = 53u8
 pub const GPU_OP_DEPTH_COMPARE: u8 = 54u8
+pub const GPU_OP_CREATE_DRAWN: u8 = 55u8
 
 pub const GPU_F32: u8 = 0u8
 pub const GPU_U8: u8 = 1u8
@@ -668,6 +669,16 @@ pub fn GpuBuf.create_picture(
     b.push_var(w)
     b.push_var(h)
     b.push_bytes_ref(rgba)
+    b.ops.push_byte((if srgb { 1u8 } else { 0u8 }) | (if linear { 2u8 } else { 0u8 }) | (if repeat { 4u8 } else { 0u8 }) | (if mips { 8u8 } else { 0u8 }))
+    b.count += 1u32
+}
+
+/// Creates a 2D texture from what a `Canvas2d` draws (its `to_vec`), words and all: its first command is `size`. Its top is the texture's top.
+/// The other parts are those of `create_picture`.
+pub fn GpuBuf.create_drawn(mut b: GpuBuf, id: u32, drawn: [u8], srgb: bool, linear: bool, repeat: bool, mips: bool) {
+    b.ops.push_byte(GPU_OP_CREATE_DRAWN)
+    b.push_var(id)
+    b.push_bytes_ref(drawn)
     b.ops.push_byte((if srgb { 1u8 } else { 0u8 }) | (if linear { 2u8 } else { 0u8 }) | (if repeat { 4u8 } else { 0u8 }) | (if mips { 8u8 } else { 0u8 }))
     b.count += 1u32
 }

@@ -42,6 +42,8 @@ pub struct Node {
     /// Used in place of `turn` when it is there.
     pub spin: Option<Spin> = .None
     pub size: Spot = Spot { x: 1.0, y: 1.0, z: 1.0 }
+    /// It always faces the camera, whatever its own turn and those of its groups: a sign, a name over a head.
+    pub faces: bool = false
     /// Off for a whole group, all in it is gone.
     pub seen: bool = true
     /// -1 in a group.
@@ -63,7 +65,7 @@ struct Crowd {
 }
 
 @derive(Eq, Show, Default, web.Wire)
-struct Picture { size: u32 = 0, rgba: Vec<u8> = [], smooth: bool = false, height: u32 = 0 }
+struct Picture { size: u32 = 0, rgba: Vec<u8> = [], drawn: Vec<u8> = [] }
 
 @derive(Eq, Show, Default, web.Wire)
 struct Bit { at: Spot = Spot {}, v: Spot = Spot {}, life: f64 = 0.0, size: f64 = 0.0, color: Hue = Hue {} }
@@ -165,7 +167,13 @@ pub fn Stage.paint(mut s: Stage, move p: Paint) -> u64 {
 
 /// A square picture of `size` by `size` from the colours that `pixels` made, top row first. It stays crisp.
 pub fn Stage.picture(mut s: Stage, size: u32, move rgba: Vec<u8>) -> i64 {
-    s.pictures.push(Picture { size, height: size, rgba: move rgba })
+    s.pictures.push(Picture { size, rgba: move rgba })
+    s.pictures.len().to_i64() - 1
+}
+
+/// A picture that `c` draws, words and all. Its first command is `size`. It is smooth up close.
+pub fn Stage.drawing(mut s: Stage, move c: web.Canvas2d) -> i64 {
+    s.pictures.push(Picture { drawn: c.to_vec() })
     s.pictures.len().to_i64() - 1
 }
 
@@ -302,7 +310,14 @@ pub fn Stage.ray(s: Stage, x: f64, y: f64, aspect: f64) -> Spot {
 pub fn Stage.pose(s: Stage, node: u64) -> Pose {
     let n: view Node = s.nodes[node]
     let own = if n.spin is .Some(q) { Pose.spun(n.at, q, n.size) } else { Pose.of(n.at, n.turn, n.size) }
-    if node == 0 || n.parent == 0 { own } else { s.pose(n.parent).mul(own) }
+    let p = if node == 0 || n.parent == 0 { own } else { s.pose(n.parent).mul(own) }
+    if n.faces { s.facing(p) } else { p }
+}
+
+priv fn Stage.facing(s: Stage, p: Pose) -> Pose {
+    let l = s.lens.m
+    let (x, y, z) = (p.column(0).len(), p.column(1).len(), p.column(2).len())
+    Pose { m: [l[0] * x, l[1] * y, l[2] * z, p.m[3], l[4] * x, l[5] * y, l[6] * z, p.m[7], l[8] * x, l[9] * y, l[10] * z, p.m[11]] }
 }
 
 priv fn Stage.settle(mut s: Stage, node: u64) {
@@ -317,6 +332,7 @@ priv fn Stage.settle(mut s: Stage, node: u64) {
     } else {
         s.poses[node] = own
     }
+    if s.nodes[node].faces { s.poses[node] = s.facing(s.poses[node]) }
 }
 
 priv fn Stage.in_sight(s: Stage, node: u64) -> bool {
@@ -394,14 +410,17 @@ priv fn Stage.upload(mut s: Stage, mut g: web.GpuBuf) {
     }
     while s.shown_pictures < s.pictures.len() {
         let p: view Picture = s.pictures[s.shown_pictures]
-        // A picture's place counts from below.
-        let rows = std.bytes.Bytes.with_capacity(p.rgba.len())
-        let wide = p.size.to_u64() * 4
-        for y in 0..p.height.to_u64() {
-            let from = (p.height.to_u64() - 1 - y) * wide
-            rows.push_bytes(p.rgba[from..from + wide])
+        let id = STAGE_PICTURES + s.shown_pictures.to_u32()
+        if !p.drawn.is_empty() { g.create_drawn(id, p.drawn, true, true, true, true) } else {
+            // A picture's place counts from below.
+            let rows = std.bytes.Bytes.with_capacity(p.rgba.len())
+            let wide = p.size.to_u64() * 4
+            for y in 0..p.size.to_u64() {
+                let from = (p.size.to_u64() - 1 - y) * wide
+                rows.push_bytes(p.rgba[from..from + wide])
+            }
+            g.create_picture(id, p.size, p.size, rows.view_of(), true, false, true, true)
         }
-        g.create_picture(STAGE_PICTURES + s.shown_pictures.to_u32(), p.size, p.height, rows.view_of(), true, p.smooth, true, true)
         s.shown_pictures += 1
     }
     g.bind_vao(0)

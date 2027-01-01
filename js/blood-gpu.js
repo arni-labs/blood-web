@@ -56,6 +56,7 @@ const OP_RESOLVE_FBO = 51;
 const OP_CREATE_TEXTURE_ENCODED = 52;
 const OP_CREATE_PICTURE = 53;
 const OP_DEPTH_COMPARE = 54;
+const OP_CREATE_DRAWN = 55;
 
 const ATTRIB_TYPES = [0x1406, 0x1401, 0x1400, 0x1403, 0x1402]; // FLOAT, UNSIGNED_BYTE, BYTE, UNSIGNED_SHORT, SHORT
 
@@ -497,15 +498,25 @@ export function applyGpu(canvas, bytes, onContextEvent) {
         gl.deleteVertexArray(vao);
         st.vaos.delete(id);
       }
-    } else if (op === OP_CREATE_PICTURE) {
-      const id = u(), w = u(), h = u();
-      const rgba = blobRef();
+    } else if (op === OP_CREATE_PICTURE || op === OP_CREATE_DRAWN) {
+      const id = u(), drawn = op === OP_CREATE_DRAWN ? document.createElement("canvas") : null;
+      let w = drawn ? 0 : u(), h = drawn ? 0 : u();
+      const raw = blobRef();
       const flags = bytes[p++], linear = (flags & 2) !== 0, mips = (flags & 8) !== 0;
+      if (drawn) {
+        window.__bw_caps.canvas2d(drawn, raw);
+        w = drawn.width;
+        h = drawn.height;
+      }
       const old = st.textures.get(id);
       if (old) gl.deleteTexture(old.tex);
-      const tex = gl.createTexture();
+      const tex = gl.createTexture(), inner = flags & 1 ? gl.SRGB8_ALPHA8 : gl.RGBA8;
       gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, flags & 1 ? gl.SRGB8_ALPHA8 : gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+      if (drawn) {
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.texImage2D(gl.TEXTURE_2D, 0, inner, gl.RGBA, gl.UNSIGNED_BYTE, drawn);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      } else gl.texImage2D(gl.TEXTURE_2D, 0, inner, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, raw);
       if (mips) gl.generateMipmap(gl.TEXTURE_2D);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, linear ? gl.LINEAR : gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mips ? (linear ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST_MIPMAP_LINEAR) : (linear ? gl.LINEAR : gl.NEAREST));

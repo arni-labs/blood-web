@@ -77,3 +77,14 @@ test "a finger points where three's ray goes" {
     s.look(0.8, -0.3)
     assert near3(s.ray(0.3, -0.4, 1.6), -0.3466875991295934, -0.5218985185799447, -0.7793777292903725)
 }
+
+priv fn volume(s: Solid) -> f64 {
+    let all = 0.0
+    for i in 0..s.index.len() / 3 { all += s.place(s.index[i * 3].to_u64()).dot(s.place(s.index[i * 3 + 1].to_u64()).cross(s.place(s.index[i * 3 + 2].to_u64()))) / 6.0 }
+    all
+}
+
+test "a slab is closed, and its cut edges stand out" {
+    assert near(volume(Solid.slab([(0.0, 0.0), (3.0, 0.0), (3.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0)], 2.0)), 8.0)
+    assert near(volume(Solid.slab([(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0)], 1.0, 0.5, 0.5)), 46.0 / 3.0)
+}

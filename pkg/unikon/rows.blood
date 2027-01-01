@@ -89,13 +89,39 @@ fn read_page(body: str, q: Query) -> Page fails { std.json.Bad } {
     Page { rows: move rows, next: root.opt_str("next")? ?? "", more: root.bool_or("more", false)? }
 }
 
+/// One pass over the record: a host may send hundreds, and most of each is its fields.
 priv fn read_row(r: std.json.Cursor, q: Query) -> (Raw, bool) fails { std.json.Bad } {
-    let fields = r.opt_field("fields")? ?? r.field("row")?
-    let status = r.opt_str("place")? ?? r.opt_str("status")? ?? fields.opt_str("status")? ?? ""
-    let place = snake(status)
-    let can = if r.opt_field("can")? is .Some(c) { c.decode<Vec<str>>()? } else { [] }
-    let moved = r.opt_i64("moved")? ?? r.opt_i64("updated")? ?? fields.opt_i64("updated")? ?? 0
-    let id = r.field("id")?.as_str()?
+    let (id, place, status, can, more): (Option<str>, str, str, Vec<str>, More) = (.None, "", "", [], More {})
+    let (moved, updated, held, row): (Option<i64>, Option<i64>, Option<std.json.Cursor>, Option<std.json.Cursor>) = (.None, .None, .None, .None)
+    let all = r
+    while all.next_field()? is .Some(f) {
+        let c = f.value
+        if c.kind()? is .Null { continue }
+        match f.key_str()? {
+            "id" => id = .Some(c.as_str()?),
+            "place" => place = c.as_str()?,
+            "status" => status = c.as_str()?,
+            "fields" => held = .Some(c),
+            "row" => row = .Some(c),
+            "can" => can = c.decode<Vec<str>>()?,
+            "moved" => moved = .Some(c.as_i64()?),
+            "updated" => updated = .Some(c.as_i64()?),
+            "title" => more.title = c.as_str()?,
+            "created" => more.created = c.as_i64()?,
+            "by" => more.made_by = read_who(c)?,
+            "moved_by" => more.moved_by = read_who(c)?,
+            "via" => more.via = c.as_str()?,
+            "fresh" => more.fresh = c.as_bool()?,
+            "asked" => more.asked = c.as_bool()?,
+            "waiting" => more.waiting = c.as_bool()?,
+            _ => (),
+        }
+    }
+    let fields = held ?? row ?? r.field("fields")?
+    let id = id ?? r.field("id")?.as_str()?
+    if place == "" { place = if status != "" { status } else { fields.opt_str("status")? ?? "" } }
+    let place = snake(place)
+    let moved = moved ?? updated ?? fields.opt_i64("updated")? ?? 0
     let wanted = (q.id == "" || q.id == id) && (q.places.is_empty() || q.places.contains(place)) && passes(fields, q.tests)?
     let key = if q.by == "" {
         SortKey { num: moved, text: "" }
@@ -104,13 +130,7 @@ priv fn read_row(r: std.json.Cursor, q: Query) -> (Raw, bool) fails { std.json.B
     } else {
         SortKey { num: 0, text: "" }
     }
-    (Raw { key, id, place, moved, can, fields: std.text.from_utf8_lossy(fields.raw()?), more: read_more(r)? }, wanted)
-}
-
-priv fn read_more(r: std.json.Cursor) -> More fails { std.json.Bad } {
-    let made_by = if r.opt_field("by")? is .Some(w) { read_who(w)? } else { Who {} }
-    let moved_by = if r.opt_field("moved_by")? is .Some(w) { read_who(w)? } else { Who {} }
-    More { title: r.str_or("title", "")?, created: r.i64_or("created", 0)?, made_by, moved_by, via: r.str_or("via", "")?, fresh: r.bool_or("fresh", false)?, asked: r.bool_or("asked", false)?, waiting: r.bool_or("waiting", false)? }
+    (Raw { key, id, place, moved, can: move can, fields: std.text.from_utf8_lossy(fields.raw()?), more: move more }, wanted)
 }
 
 priv fn passes(fields: std.json.Cursor, tests: Vec<Test>) -> bool fails { std.json.Bad } {

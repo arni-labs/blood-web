@@ -72,6 +72,70 @@ pub fn Solid.flat(places: [f64]) -> Solid {
     (move s).done()
 }
 
+/// How far a corner of an outline moves out when each of its sides moves out by 1. The outline runs clockwise.
+priv fn outward(before: (f64, f64), at: (f64, f64), after: (f64, f64)) -> (f64, f64) {
+    let (ax, ay, bx, by) = (at.0 - before.0, at.1 - before.1, after.0 - at.0, after.1 - at.1)
+    let (a, b) = (std.f64.sqrt(ax * ax + ay * ay), std.f64.sqrt(bx * bx + by * by))
+    let bend = ax * by - ay * bx
+    if bend.abs() < 0.000001 { return (-ay / a, ax / a) }
+    let (px, py, qx, qy) = (-ay / a, ax / a, -by / b, bx / b)
+    let far = ((qx - px) * by - (qy - py) * bx) / bend
+    let (x, y) = (px + ax * far, py + ay * far)
+    // A sharp corner would reach out without end.
+    let less = std.f64.max(1.0, std.f64.sqrt((x * x + y * y) / 2.0))
+    (x / less, y / less)
+}
+
+priv fn turn_of(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 { (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) }
+
+/// The clockwise triangles that fill a clockwise outline.
+priv fn filled(p: [(f64, f64)]) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let left = [i for i in 0..p.len()]
+    while left.len() > 2 {
+        let n = left.len()
+        let ear = 0u64
+        for i in 0..n {
+            let (a, b, c) = (left[(i + n - 1) % n], left[i], left[(i + 1) % n])
+            if turn_of(p[a], p[b], p[c]) >= 0.0 { continue }
+            let free = true
+            for k in left { if k != a && k != b && k != c && turn_of(p[a], p[b], p[k]) <= 0.0 && turn_of(p[b], p[c], p[k]) <= 0.0 && turn_of(p[c], p[a], p[k]) <= 0.0 { free = false } }
+            if free {
+                ear = i
+                break
+            }
+        }
+        out.push((left[(ear + n - 1) % n], left[ear], left[(ear + 1) % n]))
+        left = [left[i] for i in 0..n if i != ear]
+    }
+    out
+}
+
+/// A flat shape made `depth` thick, from z 0 on. Its edges are cut: the middle is `wider` than the outline on each side, and both faces stand out by `rim`.
+pub fn Solid.slab(outline: [(f64, f64)], depth: f64, rim: f64 = 0.0, wider: f64 = 0.0) -> Solid {
+    let n = outline.len()
+    let area = 0.0
+    for i in 0..n { area += outline[i].0 * outline[(i + 1) % n].1 - outline[(i + 1) % n].0 * outline[i].1 }
+    let p = [outline[if area > 0.0 { n - 1 - i } else { i }] for i in 0..n]
+    let out = [outward(p[(i + n - 1) % n], p[i], p[(i + 1) % n]) for i in 0..n]
+    let layers: [(f64, f64)] = if rim == 0.0 && wider == 0.0 { [(0.0, 0.0), (depth, 0.0)] } else { [(-rim, 0.0), (0.0, wider), (depth, wider), (depth + rim, 0.0)] }
+    let places: Vec<f64> = []
+    for t in filled(p) {
+        for i in [t.0, t.1, t.2] { for x in [p[i].0, p[i].1, layers[0].0] { places.push(x) } }
+        for i in [t.2, t.1, t.0] { for x in [p[i].0, p[i].1, layers[layers.len() - 1].0] { places.push(x) } }
+    }
+    for l in 1..layers.len() {
+        for i in 0..n {
+            let k = (i + n - 1) % n
+            for (j, m) in [(i, l - 1), (k, l - 1), (i, l), (k, l - 1), (k, l), (i, l)] {
+                let (z, by) = layers[m]
+                for x in [p[j].0 + out[j].0 * by, p[j].1 + out[j].1 * by, z] { places.push(x) }
+            }
+        }
+    }
+    Solid.flat(places)
+}
+
 /// Every normal anew from the sides around its corner.
 pub fn Solid.smoothed(move s: Solid) -> Solid {
     let n = s.count().to_u64()
@@ -203,13 +267,13 @@ pub fn Solid.cylinder(top: f64 = 1.0, bottom: f64 = 1.0, height: f64 = 1.0, arou
 
 pub fn Solid.cone(radius: f64 = 1.0, height: f64 = 1.0, around: u32 = 32, open: bool = false) -> Solid { Solid.cylinder(0.0, radius, height, around, open) }
 
-/// A hoop around z: `radius` to the middle of a tube that is `tube` thick from its middle.
-pub fn Solid.torus(radius: f64, tube: f64, thick: u32 = 12, around: u32 = 48) -> Solid {
+/// A hoop around z: `radius` to the middle of a tube that is `tube` thick from its middle. `arc` is how far around it goes.
+pub fn Solid.torus(radius: f64, tube: f64, thick: u32 = 12, around: u32 = 48, arc: f64 = 6.283185307179586) -> Solid {
     let s = Solid {}
     for j in 0..thick + 1 {
         let v = j.to_f64() / thick.to_f64() * 2.0 * std.f64.PI
         for i in 0..around + 1 {
-            let u = i.to_f64() / around.to_f64() * 2.0 * std.f64.PI
+            let u = i.to_f64() / around.to_f64() * arc
             let r = radius + tube * std.f64.cos(v)
             let p = spot(r * std.f64.cos(u), r * std.f64.sin(u), tube * std.f64.sin(v))
             s.corner(p, p.sub(spot(radius * std.f64.cos(u), radius * std.f64.sin(u), 0.0)).norm(), i.to_f64() / around.to_f64(), j.to_f64() / thick.to_f64())
