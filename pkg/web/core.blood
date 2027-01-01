@@ -49,6 +49,8 @@ pub struct ViewCore {
     pub shortcut_decls: Vec<ShortcutDecl>
     pub wants_route: bool
     pub faults: Vec<Fault>
+    /// How many handlers each id was asked for, in this pass.
+    pub handler_ids: U64Map
     pub target: RouteTarget
     pub payload: Vec<u8>
     pub local_dirty: bool
@@ -76,7 +78,7 @@ pub fn ViewCore.new_render_with(move store: Store, move tree: Tree, move memos: 
         timer_decls: [],
         shortcut_decls: [],
         wants_route: false,
-        faults: [],
+        faults: [], handler_ids: U64Map.new(),
         target: .None,
         payload: [],
         local_dirty: false,
@@ -105,7 +107,7 @@ pub fn ViewCore.new_render(move store: Store, is_ssr: bool) -> ViewCore {
             timer_decls: [],
             shortcut_decls: [],
             wants_route: false,
-            faults: [],
+            faults: [], handler_ids: U64Map.new(),
             target: .None,
             payload: [],
             local_dirty: false,
@@ -135,7 +137,7 @@ pub fn ViewCore.new_ssr(cap: u64 = 4096u64) -> ViewCore {
         timer_decls: [],
         shortcut_decls: [],
         wants_route: false,
-        faults: [],
+        faults: [], handler_ids: U64Map.new(),
         target: .None,
         payload: [],
         local_dirty: false,
@@ -181,7 +183,7 @@ pub fn ViewCore.new_route_with(move store: Store, move memos: MemoStore, move ta
         timer_decls: [],
         shortcut_decls: [],
         wants_route: false,
-        faults: [],
+        faults: [], handler_ids: U64Map.new(),
         target: move target,
         payload: move payload,
         local_dirty: false,
@@ -230,7 +232,11 @@ pub fn ViewCore.next_handler_id(mut c: ViewCore, ev_code: u8) -> u64 {
     let ord = c.scope_stack[top].ordinal
     c.scope_stack[top].ordinal = ord + 1u64
     let base = c.scope_stack[top].id.raw()
-    wire_mix(wire_mix(base, ord), ev_code.to_u64())
+    let id = wire_mix(wire_mix(base, ord), ev_code.to_u64())
+    // The same key under two parents that have none: the second keeps its own handler. Both passes meet them in one order.
+    let .Some(n) = c.handler_ids.put(id, 1u64) else { return id }
+    let _ = c.handler_ids.put(id, n + 1u64)
+    wire_mix(id, n)
 }
 
 @inline(never)

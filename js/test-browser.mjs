@@ -884,6 +884,35 @@ const tests = [
     eq(r.slice(0, 2), [[["a", 0, 0, 200, 10], ["b", 5, 10, 195, 10]], [["a", 0, 0, 200, 30], ["b", 5, 30, 195, 10]]], "places");
     eq(r.length, 2, "told only when something moved");
   }],
+  ["what is selected is told once the mouse is let go, a button keeps it, and a pen alone draws", "/blank", async (p) => {
+    await p.run(async ({ h }) => {
+      await import("/blood-browser.js");
+      document.body.style.margin = 0;
+      document.body.append(h.div(`<main id="m"><p data-at="one" style="margin:0;font:20px/40px monospace">some words here</p><button id="k" style="position:absolute;left:0;top:100px;width:80px;height:20px">Mark</button></main><p style="margin:100px 0 0;height:40px">far</p>`));
+      const port = globalThis.__bwPorts.browser;
+      window.told = []; window.pen = [];
+      port.events("/selection/m").addEventListener("selection", (e) => told.push(JSON.parse(e.data)));
+      port.events("/track/m?pen=true").addEventListener("track", (e) => pen.push(JSON.parse(e.data).kind));
+      await new Promise((ok) => setTimeout(ok, 50));
+    });
+    await p.mouse("mousePressed", 1, 20, { button: "left", clickCount: 1 });
+    await p.mouse("mouseMoved", 30, 20, { button: "left" });
+    await p.mouse("mouseMoved", 122, 20, { button: "left" });
+    const before = await p.run(() => told.length);
+    await p.mouse("mouseReleased", 122, 20, { button: "left", clickCount: 1 });
+    for (const type of ["mousePressed", "mouseReleased"]) await p.mouse(type, 10, 110, { button: "left", clickCount: 1 });
+    const r = await p.run(async () => {
+      await new Promise((ok) => setTimeout(ok, 50));
+      const kept = told.length, { text, at, x, y } = told[0], port = globalThis.__bwPorts.browser, ask = async (path) => { const a = await port.fetch(path, { method: "POST" }); return a.status === 200 ? new TextDecoder().decode(await a.arrayBuffer()) : a.status; };
+      const el = JSON.parse(await ask("/element/k")), none = await ask("/element/none");
+      await ask("/unselect");
+      await new Promise((ok) => setTimeout(ok, 50));
+      document.querySelector("#m p").dispatchEvent(new PointerEvent("pointerdown", { pointerId: 9, pointerType: "pen", bubbles: true, cancelable: true }));
+      return { kept, text, at, x, y: y < 20, el, none, last: told.at(-1), pen };
+    });
+    eq(before, 0, "nothing is told while the mouse is down");
+    eq(r, { kept: 1, text: "some words", at: "one", x: 0, y: true, el: { x: 0, y: 100, width: 80, height: 20, text: "Mark" }, none: 404, last: {}, pen: ["pen"] }, "selection, element, pen");
+  }],
   ["a mouse press takes the mouse to turn the view, and a canvas that was emptied says so", "/blank", async (p) => {
     await p.run(async ({ h }) => {
       await import("/blood-browser.js");

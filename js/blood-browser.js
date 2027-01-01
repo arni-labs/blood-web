@@ -154,8 +154,8 @@
   }; }
 
   // A press belongs to the element until it ends, wherever the pointer goes. What can be pressed inside it keeps its own.
-  function track(el, stream) {
-    const held = new Map(), moved = new Map();
+  function track(el, stream, q) {
+    const held = new Map(), moved = new Map(), pen = q.get("pen");
     let frame = 0;
     const spot = (e, r) => ({ x: e.clientX - r.left, y: e.clientY - r.top, pressure: e.pressure }), place = (e) => ({ x: e.clientX, y: e.clientY });
     const tell = (step, id, points) => {
@@ -170,9 +170,10 @@
       for (const [id, points] of moved) tell("Move", id, points);
       moved.clear();
     };
+    const inside = (e) => { const inner = e.target.closest("a, button, input, label, select, textarea"); return inner && inner !== el && el.contains(inner); };
     const down = (e) => {
-      const inner = e.target.closest("a, button, input, label, select, textarea");
-      if (inner && inner !== el && el.contains(inner)) return;
+      if (inside(e) || (pen && e.pointerType !== "pen")) return;
+      if (pen) e.preventDefault();
       flush();
       held.set(e.pointerId, { kind: e.pointerType, button: e.button, from: place(e), at: place(e) });
       try { el.setPointerCapture(e.pointerId); } catch { /* it has ended already */ }
@@ -195,11 +196,31 @@
     };
     const on = { pointerdown: down, pointermove: move, pointerup: end("Up"), pointercancel: end("Cancel"), lostpointercapture: end("Cancel") };
     for (const type in on) el.addEventListener(type, on[type]);
+    // Where a finger scrolls, a pen would too.
+    const write = (e) => { if (e.touches[0]?.touchType === "stylus" && !inside(e)) e.preventDefault(); };
+    if (pen) el.addEventListener("touchstart", write, { passive: false });
     return () => {
       flush();
+      el.removeEventListener("touchstart", write);
       for (const id of held.keys()) tell("Cancel", id, []);
       for (const type in on) el.removeEventListener(type, on[type]);
     };
+  }
+
+  // While a pointer is down the selection is still being made.
+  function selection(el, stream) {
+    let pressed = false, last = "";
+    const tell = () => {
+      const s = getSelection(), range = s?.rangeCount && !s.isCollapsed ? s.getRangeAt(0) : null, top = range?.commonAncestorContainer;
+      const on = top && el.contains(top) ? range.getBoundingClientRect() : null;
+      const now = JSON.stringify(on ? { text: s.toString(), at: (top.closest ? top : top.parentElement).closest("[data-at]")?.dataset.at ?? "", x: on.left, y: on.top, width: on.width, height: on.height } : {});
+      if (now !== last && (last || on)) stream.dispatchEvent(new MessageEvent("selection", { data: now }));
+      last = now;
+    };
+    const down = () => { pressed = true; }, up = () => { pressed = false; tell(); }, change = () => { if (!pressed) tell(); };
+    const on = { pointerdown: down, pointerup: up, pointercancel: up, selectionchange: change };
+    for (const type in on) document.addEventListener(type, on[type], true);
+    return () => { for (const type in on) document.removeEventListener(type, on[type], true); };
   }
 
   // A press takes the mouse, and then it turns the view and has no place; Escape gives it back.
@@ -345,6 +366,11 @@
         if (what === "pause") el?.pause?.(); else if (el) el.currentTime = +q.get("at");
         return text("", el ? 200 : 404);
       }
+      if (what === "unselect") { getSelection()?.removeAllRanges(); return text(""); }
+      if (what === "element") {
+        const el = document.getElementById(name), r = el?.getBoundingClientRect();
+        return el ? text(JSON.stringify({ x: r.left, y: r.top, width: r.width, height: r.height, text: el.textContent })) : text("", 404);
+      }
       if (what === "pixels") {
         const el = document.getElementById(name), slot = q.get("slot"), from = slot === null ? el : globalThis.__bw_caps?.canvas2d?.slot(el, +slot);
         if (!from) return text("", 404);
@@ -402,7 +428,7 @@
         return stream;
       }
       if (pathname === "/dictation") { stream.close = dictate(stream); return stream; }
-      const watch = { box, places, slide, track, look, media, sight, fresh }[pathname.split("/")[1]];
+      const watch = { box, places, selection, slide, track, look, media, sight, fresh }[pathname.split("/")[1]];
       if (watch) {
         const id = decodeURIComponent(pathname.slice(pathname.indexOf("/", 1) + 1));
         // The element comes with a later patch, and another one may take its place.

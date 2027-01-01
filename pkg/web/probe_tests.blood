@@ -63,3 +63,29 @@ test "an image that came says how large it is, and the page how much room it has
     p.event("browser:screen", .Event { id: "", name: "screen", data: "{\"width\":390,\"height\":844}" })
     assert p.state.wide == 390
 }
+
+priv enum Pick { One(str) }
+
+priv fn two_sheets(s: S, mut v: View<Pick>) {
+    for name in ["a", "b", "c"] {
+        v.div { v =>
+            v.button("x", "Cut $name", .One(name.clone()))
+            v.button("y", "Keep $name", .One("kept $name"))
+        }
+    }
+    v.p { v => v.text(s.sent) }
+}
+
+test "buttons with one key under parents that have none each do their own" {
+    let part: Part<S, Pick, Empty> = Part.new("sheets", two_sheets) { mut s, move m, mut _c =>
+        let .One(name) = move m
+        s.sent = move name
+    }
+    let p = Probe.open(move part)?
+    for name in ["b", "a", "c"] {
+        assert p.press("Cut $name")
+        assert p.state.sent == name
+        assert p.press("Keep $name")
+        assert p.state.sent == "kept $name"
+    }
+}

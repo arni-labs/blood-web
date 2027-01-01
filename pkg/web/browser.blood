@@ -144,6 +144,52 @@ pub fn on_track<M>(mut v: web.View<M>, id: str, send: (move Track) -> M) {
     }
 }
 
+/// As `on_track`, for a pen alone: a finger on the same element still scrolls the page, which has no `touch-action` then.
+pub fn on_pen<M>(mut v: web.View<M>, id: str, send: (move Track) -> M) {
+    web.net.events(mut v, "browser:pen:$id", "port:browser/track/${web.percent_encode(id)}?pen=true", events: ["track"]) { move ev =>
+        let words = if ev is .Event { data, .. } { data.clone() } else { "" }
+        send(match try { std.json.decode<Track>(words)? } { .Ok(t) => move t, .Err(_) => Track {} })
+    }
+}
+
+/// The words the person has selected, `""` for none, and where they are in the window. `at`: the nearest element around
+/// them marked `data-at: "…"`.
+@derive(Eq, Show, Default, std.Json, web.Wire)
+pub struct Selection {
+    pub text: str = ""
+    pub at: str = ""
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+}
+
+/// Tells what is selected inside the element with that id, once the person has let go, while `draw` mentions it. A press on
+/// a button keeps the selection, and one on the text ends it.
+pub fn on_selection<M>(mut v: web.View<M>, id: str, send: (move Selection) -> M) {
+    web.net.events(mut v, "browser:selection:$id", "port:browser/selection/${web.percent_encode(id)}", events: ["selection"]) { move ev =>
+        let words = if ev is .Event { data, .. } { data.clone() } else { "" }
+        send(match try { std.json.decode<Selection>(words)? } { .Ok(s) => move s, .Err(_) => Selection {} })
+    }
+}
+
+/// Selects nothing any more.
+pub fn unselect<M>(mut c: web.Cmds<M>) { c.fetch("browser:unselect", "port:browser/unselect", .{ method: .Post }) }
+
+/// Where an element stands in the window, and all its words.
+@derive(Eq, Show, std.Json, web.Wire)
+pub struct Element { pub x: f64, pub y: f64, pub width: f64, pub height: f64, pub text: str }
+
+/// Asks for the element with that id as it is now. Its answer comes to `on_element(key)`, `.None` if there is none.
+pub fn ask_element<M>(mut c: web.Cmds<M>, key: str, id: str) { c.fetch(key, "port:browser/element/${web.percent_encode(id)}") }
+
+pub fn on_element<M>(mut v: web.View<M>, key: str, send: (move Option<Element>) -> M) {
+    v.on_fetch(key) { move r =>
+        let words = if r is .Ok(reply) { reply.text() } else { "" }
+        send(try { std.json.decode<Element>(words)? })
+    }
+}
+
 /// How the mouse turns a view. While it is `held` the page has it: it has no place then, only how far it went since the
 /// last message. `refused`: this page may not hold it, so turn by where it is instead.
 @derive(Copy, Eq, Show, Default, std.Json, web.Wire)
