@@ -124,6 +124,24 @@ pub fn on_track<M>(mut v: web.View<M>, id: str, send: (move Track) -> M) {
     }
 }
 
+/// What the browser heard. `.Open`: the microphone is open. `.Said`: words that are settled. `.Coming`: words that may still
+/// change, all of them each time. `.Blocked`: this page has no microphone or the browser can't write down speech.
+/// `.Offline`: the browser could not reach what writes it down. After these two nothing more comes.
+@derive(Copy, Eq, Show, std.Json, web.Wire)
+pub enum Hearing { Open, Said, Coming, Blocked, Offline }
+
+@derive(Eq, Show, std.Json, web.Wire)
+pub struct Heard { pub step: Hearing = .Blocked, pub text: str = "" }
+
+/// Writes down what a person says, while `draw` mentions it. Begin on a press. Words that are still `.Coming` when the
+/// page stops mentioning it are never `.Said`: keep them then.
+pub fn on_dictation<M>(mut v: web.View<M>, send: (move Heard) -> M) {
+    web.net.events(mut v, "browser:dictation", "port:browser/dictation", events: ["dictation"]) { move ev =>
+        let words = if ev is .Event { data, .. } { data.clone() } else { "" }
+        send(match try { std.json.decode<Heard>(words)? } { .Ok(h) => move h, .Err(_) => Heard {} })
+    }
+}
+
 /// Lets what is in the element with that id slide to its new place, while `draw` mentions it. Each thing that can move has
 /// a `data-slide` with its own name and a `data-lane` with the name of where it is: a card that goes to another lane
 /// slides there, and a new one fades in. In the first `after` milliseconds nothing does, as the page is still filling.
@@ -186,6 +204,14 @@ pub fn copy<M>(mut c: web.Cmds<M>, key: str, text: str) {
 pub fn save<M>(mut c: web.Cmds<M>, key: str, name: str, mime: str, text: str) {
     c.fetch(key, "port:browser/save/${web.percent_encode(name)}?type=${web.percent_encode(mime)}", .{ method: .Post, body: .Text(text.clone()) })
 }
+
+/// Asks for what the canvas with that id shows, as a `data:` address. `quality` is 0 to 1, for `image/jpeg` and `image/webp`.
+/// `on_picture(key)` gives it, or `None` when there is no such canvas or it holds another site's picture.
+pub fn ask_picture<M>(mut c: web.Cmds<M>, key: str, id: str, mime: str = "image/png", quality: f64 = 0.9) {
+    c.fetch(key, "port:browser/picture/${web.percent_encode(id)}?type=${web.percent_encode(mime)}&quality=$quality")
+}
+
+pub fn on_picture<M>(mut v: web.View<M>, key: str, send: (move Option<str>) -> M) { on_kept(mut v, key, send) }
 
 /// Keeps `text` under `name` in this browser, until it is forgotten.
 pub fn keep<M>(mut c: web.Cmds<M>, name: str, text: str) {

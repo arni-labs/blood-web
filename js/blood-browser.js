@@ -186,6 +186,33 @@
     };
   }
 
+  // The browser stops listening after a silence; the page goes on until it says so.
+  function dictate(stream) {
+    const Speech = globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition;
+    let wanted = true, ear;
+    const tell = (step, text = "") => stream.dispatchEvent(new MessageEvent("dictation", { data: JSON.stringify({ step, text }) }));
+    const fail = (step) => { wanted = false; tell(step); };
+    const start = () => { try { ear.start(); } catch { fail("Blocked"); } };
+    queueMicrotask(() => {
+      if (!wanted) return;
+      if (!Speech) return fail("Blocked");
+      ear = Object.assign(new Speech(), { continuous: true, interimResults: true, lang: navigator.language || "en-US" });
+      ear.onaudiostart = () => tell("Open");
+      ear.onresult = (e) => {
+        const coming = [];
+        for (const one of [...e.results].slice(e.resultIndex)) {
+          const said = one[0].transcript.trim();
+          if (one.isFinal) tell("Said", said); else coming.push(said);
+        }
+        tell("Coming", coming.join(" ").trim());
+      };
+      ear.onerror = (e) => { if (wanted && e.error !== "no-speech" && e.error !== "aborted") fail(e.error === "network" ? "Offline" : "Blocked"); };
+      ear.onend = () => { if (wanted) { tell("Coming"); start(); } };
+      start();
+    });
+    return () => { wanted = false; ear?.abort(); };
+  }
+
   // Where each thing stood after the last patch is where it slides from after this one, before the browser paints.
   function slide(el, _, q) {
     const ready = performance.now() + +q.get("after");
@@ -238,6 +265,10 @@
         else if (el?.open === (what === "hide")) what === "show" ? el.showModal() : el.close();
         return text("", el ? 200 : 404);
       }
+      if (what === "picture") {
+        const el = document.getElementById(name);
+        try { return text(el.toDataURL(q.get("type"), +q.get("quality"))); } catch { return text("", el ? 403 : 404); }
+      }
       if (what === "copy") return text("", (await copy(words(body))) ? 200 : 403);
       if (what === "save") { save(name, q.get("type"), words(body)); return text(""); }
       if (what === "kept") {
@@ -268,6 +299,7 @@
         stream.close = () => { cancelAnimationFrame(wait); look.disconnect(); if (foot) foot.remove(); };
         return stream;
       }
+      if (pathname === "/dictation") { stream.close = dictate(stream); return stream; }
       const watch = { box, slide, track }[pathname.split("/")[1]];
       if (watch) {
         const id = decodeURIComponent(pathname.slice(pathname.indexOf("/", 1) + 1));

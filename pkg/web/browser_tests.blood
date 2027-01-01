@@ -42,3 +42,8 @@ test "what the browser says of a press is read whole" {
     let t = std.json.decode<Track>(words)?
     assert t.step == .Move && t.id == 7 && t.kind == "touch" && t.width == 300.5 && t.points.len() == 2 && t.points[0] == Spot { x: 1.25, y: -2.0, pressure: 0.5 }
 }
+
+test "what the browser heard is read whole" {
+    let said = std.json.decode<Heard>(r#"{"step":"Said","text":"a small boat"}"#)?
+    assert said == Heard { step: .Said, text: "a small boat" }
+}
