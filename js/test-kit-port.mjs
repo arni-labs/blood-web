@@ -67,6 +67,21 @@ const ask = async (path, body, type = "") => {
   emit("change");
   assert.deepEqual([(await all).rows.length, (await all).more], [5, false]);
 }
+// A list without a limit is read again wherever the page goes, while the page shows it.
+{
+  const read = [], records = kit.records, later = () => new Promise((r) => setTimeout(r, 120));
+  kit.records = (thing, query) => { read.push([thing, query]); return records(thing, query); };
+  const stream = port.events('/shown/slot?q=%7B%22places%22%3A%5B%22open%22%5D%7D');
+  await later();
+  globalThis.__bwRouter.go("/trips", true);
+  await later();
+  stream.close();
+  globalThis.__bwRouter.go("/trips/5", true);
+  await later();
+  assert.deepEqual(read, [["slot", { places: ["open"] }], ["slot", { places: ["open"] }]]);
+  kit.records = records;
+  did.length = 0;
+}
 // Moves go on as JSON, an address as it is.
 {
   assert.deepEqual(await ask("/add/slot/open_slot", '{"label":"x"}', "application/json"), { ok: true, id: "new" });

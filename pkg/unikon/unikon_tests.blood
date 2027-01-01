@@ -75,7 +75,7 @@ test "inside UniKon a list comes from the kit, in its order and with the moves t
     let p = web.Probe.open(slots(.Kit))?
     let sent = p.take_sent()
     let key = p.state.slots.key()
-    assert sent[0].url == "port:unikon/list/slot?q=${web.percent_encode("{\"limit\":200,\"places\":[\"open\"],\"order\":{\"by\":\"starts\",\"desc\":false},\"where\":{\"starts\":{\"gt\":100}}}")}"
+    assert sent[0].url == "port:unikon/list/slot?q=${web.percent_encode("{\"places\":[\"open\"],\"order\":{\"by\":\"starts\",\"desc\":false},\"where\":{\"starts\":{\"gt\":100}}}")}"
     assert sent[1].url == "port:unikon/me"
     assert p.text() == "One moment…"
     p.answer(key, 200, "{\"rows\":[{\"id\":\"s1\",\"place\":\"open\",\"fields\":{\"starts\":200,\"label\":\"Call\",\"new_field\":[1]},\"can\":[\"book\"],\"moved\":7}]}")
@@ -195,6 +195,26 @@ test "UniKon says itself if there is more, and a list grows past one page of it"
     assert c.host[1].url.ends_with("&room=2") && f.key() == key && f.query.limit == 1
     f.take(.Kit, mut c, slots_reply(["a", "b"], ",\"more\":false"))
     assert f.rows.len() == 2 && !f.more()
+}
+
+test "a list without a limit holds all that the kit has read, and tells it that it is on the screen" {
+    let c = web.Cmds.new<Msg>()
+    let f: Feed<Slot> = Feed.of(Query { thing: "Slot", places: ["open"] })
+    f.read(.Kit, mut c)
+    assert c.host[0].url.ends_with("/list/slot?q=${web.percent_encode("{\"places\":[\"open\"]}")}")
+    f.take(.Kit, mut c, slots_reply(["a"], ",\"more\":true"))
+    f.read(.Kit, mut c)
+    f.take(.Kit, mut c, slots_reply(["a", "b"], ",\"more\":true"))
+    assert f.rows.len() == 2 && f.more()
+    f.grow(.Kit, mut c, 100)
+    assert c.host[2].url.ends_with("&room=102")
+    let v = web.View.from_core<Msg>(web.ViewCore.new_render(web.Store.new(), false))
+    f.on(mut v) { move r => .Slots(move r) }
+    assert v.core.sse_decls.len() == 1 && v.core.sse_decls[0].url.starts_with("port:unikon/shown/slot?q=")
+    let n: Feed<Slot> = Feed.of(Query { thing: "Slot" })
+    n.read(metal(), mut c)
+    n.on(mut v) { move r => .Slots(move r) }
+    assert v.core.sse_decls.len() == 1
 }
 
 test "names and values keep their meaning in an address, a filter and a status" {

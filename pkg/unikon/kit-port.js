@@ -76,6 +76,9 @@
     return answers;
   }
 
+  // What reads each list that the page shows and that names no limit.
+  const shown = new Set();
+
   const routes = {
     async list([thing], params) {
       const query = asked(params), id = params.get("id");
@@ -138,6 +141,16 @@
     // Everything the host sends is told as one "something moved": a list is read again from what the kit holds.
     events(path) {
       const stream = new EventTarget();
+      if (path.startsWith("/shown/")) {
+        // A list without a limit: the kit reads its next page when the person comes to the end of the screen it was last
+        // read on, so it is read again wherever the page goes while it is shown.
+        const { pathname, searchParams } = new URL(path, "port:/"), query = asked(searchParams);
+        const read = () => kit.records(pathname.slice(7), query);
+        kit.ready().then(read);
+        shown.add(read);
+        stream.close = () => shown.delete(read);
+        return stream;
+      }
       if (path.startsWith("/sent/")) {
         const id = decodeURIComponent(path.slice(6)), all = hearing.get(id) ?? new Set();
         hearing.set(id, all.add(stream));
@@ -166,7 +179,7 @@
   // The app's screens have their address at the host (`v.on_route`, `c.navigate`).
   // A frame may not step back in the browser's history, so the way the person came is kept here.
   const been = [];
-  const shows = (path, more) => { if (!more) been.pop(); else if (!been.length) been.push(kit.path || "/"); been.push(path); };
+  const shows = (path, more) => { if (!more) been.pop(); else if (!been.length) been.push(kit.path || "/"); been.push(path); setTimeout(() => shown.forEach((read) => read()), 100); };
   let tell = () => {};
   globalThis.__bwRouter = {
     path: () => kit.path || "/",
