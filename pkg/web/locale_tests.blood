@@ -48,4 +48,7 @@ test "a time is said as the language says it, alone and beside a date" {
     let hours = ["${if h < 10 { "0" } else { "" }}$h" for h in 0..24]
     let german = Locale { times: Times { stamp: "{d}.{n}.{y}, {h}:{i}:{s}", hours: ["$h" for h in 0..24], timed: [h.clone() for h in hours], padded: [h.clone() for h in hours], periods: ["" for _h in 0..24] } }
     assert german.stamp(k, 1_798_520_707_000) == "29.12.2026, 05:05:07"
+    assert l.medium(k, 1_798_520_707_000) == "Dec 29, 2026, 5:05 AM"
+    german.times.medium = "{dd}.{nn}.{y}, {hh}:{i}"
+    assert german.medium(k, 1_798_520_707_000) == "29.12.2026, 05:05"
 }

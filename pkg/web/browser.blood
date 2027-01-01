@@ -12,6 +12,8 @@ pub struct Clock {
     pub here: str = "UTC"
     /// When it was asked, in milliseconds.
     pub now: i64 = 0
+    /// The tab was out of sight then: a page that reads on a timer can leave it out.
+    pub hidden: bool = false
     /// If the person reads `5:00 PM` and not `17:00`.
     pub hour12: bool = false
     /// If they read `December 29` and not `29 December`.

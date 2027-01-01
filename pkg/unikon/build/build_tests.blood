@@ -84,3 +84,10 @@ test "links to other sites come from ui/links.json" {
     assert wrong([("ui/main.blood", TRIPS), ("ui/links.json", "[1]")]).contains("an object of name to address")
     assert wrong([("ui/main.blood", TRIPS), ("ui/links.blood", "")]).contains("the builder writes this file")
 }
+
+test "the time a machine's host took is known from /proc/stat" {
+    let a = cpu_of("cpu  467908 0 95825 9436507 2667 0 5901 584088 0 0\ncpu0 1 2 3 4 5 6 7 8 9 10\n")
+    assert a.taken == 584088 && a.all == 467908 + 95825 + 9436507 + 2667 + 5901 + 584088
+    assert held_back(a, Cpu { all: a.all + 1000, taken: a.taken + 980 }) == 98
+    assert held_back(a, a) == 0 && held_back(cpu_of(""), cpu_of("")) == 0
+}

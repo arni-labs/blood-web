@@ -620,13 +620,13 @@ priv fn diff_children(
         }
     }
 
-    let in_lis = diff_compute_lis(matched, pe)
+    let stays = diff_rows_that_stay(matched, pe)
     let anchor = anchor_dom
     let k = ne
     while k > 0u64 {
         k -= 1u64
         let did = new_t.nodes[nrem[k].to_u64()].dom_id
-        if matched[k] >= pe || !in_lis[k] {
+        if matched[k] >= pe || !stays[k] {
             if anchor == 0u32 { ops.append(parent_dom, did) } else { ops.insert_before(parent_dom, did, anchor) }
         }
         anchor = did

@@ -22,7 +22,15 @@ test "a row keeps its element when the rows change places" {
     rec.commit(rows(["c", "a", "b"]), mut moved)
     let p = moved.encode()
     assert count_op(p, OP_SET_TEXT) == 0 && count_op(p, OP_CREATE_EL) == 0 && count_op(p, OP_REMOVE) == 0
-    assert count_op(p, OP_INSERT_BEFORE) + count_op(p, OP_APPEND) == 1
+    assert count_op(p, OP_INSERT_BEFORE) + count_op(p, OP_APPEND) == 2
+}
+
+test "a row that goes up stays in the page and the others go around it" {
+    assert diff_rows_that_stay([2, 0, 1], 3) == [true, false, false]
+    assert diff_rows_that_stay([3, 2, 0, 1], 4) == [true, false, false, false]
+    assert diff_rows_that_stay([1, 2, 0], 3) == [true, true, false]
+    assert diff_rows_that_stay([0, 4, 2, 3, 1, 5], 6) == [true, false, true, true, false, true]
+    assert diff_rows_that_stay([3, 0, 1, 2], 3) == [false, true, true, true]
 }
 
 test "the kit's own `only` may be written, and no handler" {

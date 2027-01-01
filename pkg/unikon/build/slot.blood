@@ -85,6 +85,43 @@ pub fn prepare(t: Tools, n: u64) -> Result<(), str> needs { std.sys.Fs, std.sys.
 
 /// Builds `source` in the slot `n`, to be answered by `until` on the monotonic clock.
 pub fn build(t: Tools, n: u64, source: Source, app: About, place: Place, until: u64) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let before = cpu()
+    let a = built(t, n, source, app, place, until)
+    let held = held_back(before, cpu())
+    if !a.ok && std.sys.Clock.now() + 1_000_000_000 >= until && held > 50 {
+        a.errors = "The build was stopped: this builder's machine gave it little time, $held% of its CPU went to others. Nothing is wrong with the source. Move the builder to another machine if this lasts."
+    }
+    a
+}
+
+/// Of the CPU time that Linux counts as a whole and as taken by the host of this machine.
+@derive(Copy)
+pub struct Cpu { pub all: u64 = 0, pub taken: u64 = 0 }
+
+priv fn cpu() -> Cpu needs { std.sys.Fs } {
+    let stat: Option<str> = try std.sys.Fs.read_text("/proc/stat")
+    cpu_of(stat ?? "")
+}
+
+/// From the first line of `/proc/stat`: user, nice, system, idle, iowait, irq, softirq, steal.
+pub fn cpu_of(stat: str) -> Cpu {
+    let c = Cpu {}
+    let line = std.text.split(stat, "\n")[0].clone()
+    let at: u64 = 0
+    for word in std.text.split(line, " ") {
+        let read: Option<u64> = try std.text.parse_u64(word)
+        let Some(n) = read else { continue }
+        if at < 8 { c.all += n }
+        if at == 7 { c.taken = n }
+        at += 1
+    }
+    c
+}
+
+/// How much of a hundred the host took between the two.
+pub fn held_back(a: Cpu, b: Cpu) -> u64 { if b.all > a.all && b.taken >= a.taken { (b.taken - a.taken) * 100 / (b.all - a.all) } else { 0 } }
+
+priv fn built(t: Tools, n: u64, source: Source, app: About, place: Place, until: u64) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let dir = slot_dir(t, n)
     let steps = Steps {}
     let started = std.sys.Clock.now()

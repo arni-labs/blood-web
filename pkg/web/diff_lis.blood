@@ -63,3 +63,22 @@ pub fn diff_compute_lis(matched: [u64], sentinel: u64) -> Vec<bool> {
     }
     in_lis
 }
+
+/// The rows that stay where they are in the page while the others go around them: the fewest
+/// moves, unless every moved row goes up. Then those rows stay, so the browser keeps the one
+/// being looked at in view when a press puts it first.
+pub fn diff_rows_that_stay(matched: [u64], sentinel: u64) -> Vec<bool> {
+    let stays = diff_compute_lis(matched, sentinel)
+    let past: u64 = 0u64
+    for i in 0..matched.len() {
+        if matched[i] >= sentinel { continue }
+        if stays[i] { past = matched[i] + 1u64 } else if matched[i] < past { return stays }
+    }
+    past = 0u64
+    for i in 0..matched.len() {
+        if matched[i] >= sentinel { continue }
+        stays[i] = matched[i] >= past
+        if stays[i] { past = matched[i] + 1u64 }
+    }
+    stays
+}

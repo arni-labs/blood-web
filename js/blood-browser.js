@@ -42,7 +42,7 @@
       }
       at = next;
     }
-    return { zone, here, now, hour12: !!Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12, month_first: monthFirst(), shifts };
+    return { zone, here, now, hidden: document.hidden, hour12: !!Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12, month_first: monthFirst(), shifts };
   }
 
   const DAYS = [undefined, "short", "long"], YEAR = 2023; // 1 January 2023 is a Sunday.
@@ -61,19 +61,22 @@
     return [text(parts.slice(0, parts.findIndex(number))), text(parts.slice(parts.findLastIndex(number) + 1))];
   }
   // How a time of day is written, and how it stands beside a date.
-  function times(lang, plain) {
+  function times(lang, plain, list) {
     const show = (o, h = 9) => new Intl.DateTimeFormat(lang, { calendar: "gregory", timeZone: "UTC", ...o }).formatToParts(Date.UTC(YEAR, 1, 3, h, 5, 7));
     const time = { hour: "numeric", minute: "2-digit" }, full = { hour: "numeric", minute: "numeric", second: "numeric" }, date = { year: "numeric", month: "numeric", day: "numeric" };
     const one = (n, name) => (v) => (plain.format(n) === v ? `{${name}}` : `{${name}${name}}`);
     const put = { year: () => "{y}", month: one(2, "n"), day: one(3, "d"), hour: () => "{h}", minute: () => "{i}", second: () => "{s}", dayPeriod: () => "{p}" };
-    const text = (parts) => parts.map((p) => put[p.type]?.(p.value) ?? p.value).join("");
+    const text = (parts, by = put) => parts.map((p) => by[p.type]?.(p.value) ?? p.value).join("");
     const words = (o) => show(o).map((p) => p.value).join("");
     const beside = (month, weekday) => {
       const date = { weekday, month, day: "numeric" }, both = words({ ...date, ...time }).replace(words(date), "{D}").replace(words(time), "{T}");
       return both.includes("{D}") && both.includes("{T}") ? both : "{D}, {T}";
     };
     const day = [...Array(24).keys()], said = (type, o) => day.map((h) => show(o, h).find((p) => p.type === type)?.value ?? "");
-    return { day: text(show(date)), minutes: text(show(time)), seconds: text(show(full)), stamp: text(show({ ...date, ...full })), beside: ["numeric", "short", "long"].flatMap((m) => [beside(m), beside(m, "long")]), hours: said("hour", time), timed: said("hour", full), padded: said("hour", { ...time, hour: "2-digit" }), periods: said("dayPeriod", time) };
+    const medium = { dateStyle: "medium", timeStyle: "short" }, hours = said("hour", time);
+    const beside_medium = { ...put, hour: (v) => (v === hours[9] ? "{h}" : "{hh}"), month: (v) => (/\p{L}/u.test(v) ? "{m}" : put.month(v)) };
+    const months = [...Array(12).keys()].map((m) => new Intl.DateTimeFormat(lang, { calendar: "gregory", timeZone: "UTC", ...medium }).formatToParts(Date.UTC(YEAR, m, 3)).find((p) => p.type === "month")?.value ?? "");
+    return { medium: text(show(medium), beside_medium), months: list(months), day: text(show(date)), minutes: text(show(time)), seconds: text(show(full)), stamp: text(show({ ...date, ...full })), beside: ["numeric", "short", "long"].flatMap((m) => [beside(m), beside(m, "long")]), hours, timed: said("hour", full), padded: said("hour", { ...time, hour: "2-digit" }), periods: said("dayPeriod", time) };
   }
   function locale(asked, currency) {
     let lang = asked || navigator.language || "en-US";
@@ -102,7 +105,7 @@
     const western = ten.join("") === "0123456789" ? [] : ten;
     return {
       lang, country: new Intl.Locale(lang).maximize().region ?? "", numbers: digits(new Intl.NumberFormat(lang), western),
-      money: { digits: digits(money, western), places: money.resolvedOptions().maximumFractionDigits, before, after, minus_before, minus_after }, days, names, times: times(lang, plain),
+      money: { digits: digits(money, western), places: money.resolvedOptions().maximumFractionDigits, before, after, minus_before, minus_after }, days, names, times: times(lang, plain, list),
     };
   }
 

@@ -27,6 +27,9 @@ pub struct Times {
     pub minutes: str = "{h}:{i} {p}"
     pub seconds: str = "{h}:{i}:{s} {p}"
     pub stamp: str = "{n}/{d}/{y}, {h}:{i}:{s} {p}"
+    /// A short date beside a time: `{hh}` is an hour of two digits, `{m}` a month of the list `months`.
+    pub medium: str = "{m} {d}, {y}, {h}:{i} {p}"
+    pub months: i64 = -1
     /// A date beside a time, where the month is a number, short and whole, each without the weekday and with it.
     pub beside: Vec<str> = ["{D}, {T}", "{D}, {T}", "{D}, {T}", "{D}, {T}", "{D} at {T}", "{D} at {T}"]
     /// How each of the 24 hours is said, where seconds follow, and with two digits, and which part of the day it is in.
@@ -120,6 +123,14 @@ pub fn Locale.numeric_date(l: Locale, t: Civil) -> str { l.filled(l.times.day, t
 /// `"12/29/2026, 9:05:07 AM"`: `toLocaleString()`.
 pub fn Locale.stamp(l: Locale, k: Clock, at: i64) -> str { l.filled(l.times.stamp, k.civil(at), second_of(at), false) }
 
+/// `"Dec 29, 2026, 9:05 AM"`, in German `"29.12.2026, 09:05"`: `toLocaleString` with `dateStyle: "medium"` and
+/// `timeStyle: "short"`.
+pub fn Locale.medium(l: Locale, k: Clock, at: i64) -> str {
+    let t = k.civil(at)
+    let month = if l.times.months < 0 { named(.Short, t.month_name()) } else { l.name(l.times.months, t.month - 1) }
+    l.filled(l.times.medium.replace("{m}", month), t, 0, false)
+}
+
 /// What a time of day says: `pad` writes the hour with two digits.
 @derive(Copy, Eq, Show, web.Wire)
 pub struct Ticks { pub seconds: bool = false, pub pad: bool = false }
@@ -143,10 +154,11 @@ priv fn Locale.filled(l: Locale, text: str, t: Civil, second: i64, pad: bool) ->
     let twelve = if t.hour % 12 == 0 { 12 } else { t.hour % 12 }
     let heard = l.times.hours.len() == 24 && l.times.timed.len() == 24 && l.times.padded.len() == 24 && l.times.periods.len() == 24
     let hour = if heard { if pad { l.times.padded[at].clone() } else if text.contains("{s}") { l.times.timed[at].clone() } else { l.times.hours[at].clone() } } else if pad { two(twelve) } else { "$twelve" }
+    let padded = if heard { l.times.padded[at].clone() } else { two(twelve) }
     let period = if heard { l.times.periods[at].clone() } else if t.hour < 12 { "AM" } else { "PM" }
     text.replace("{nn}", l.numbers.plain(two(t.month))).replace("{n}", l.numbers.plain("${t.month}"))
         .replace("{dd}", l.numbers.plain(two(t.day))).replace("{d}", l.numbers.plain("${t.day}")).replace("{y}", l.numbers.plain("${t.year}"))
-        .replace("{h}", hour).replace("{i}", l.numbers.plain(two(t.minute))).replace("{s}", l.numbers.plain(two(second))).replace("{p}", period)
+        .replace("{hh}", padded).replace("{h}", hour).replace("{i}", l.numbers.plain(two(t.minute))).replace("{s}", l.numbers.plain(two(second))).replace("{p}", period)
 }
 
 priv fn Locale.name(l: Locale, list: i64, at: i64) -> str {
