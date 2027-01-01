@@ -83,17 +83,6 @@ pub fn prepare(t: Tools, n: u64) -> Result<(), str> needs { std.sys.Fs, std.sys.
     if answer.ok { .Ok(()) } else { .Err(answer.errors) }
 }
 
-/// Builds `source` in the slot `n`, to be answered by `until` on the monotonic clock.
-pub fn build(t: Tools, n: u64, source: Source, app: About, place: Place, until: u64) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
-    let before = cpu()
-    let a = built(t, n, source, app, place, until)
-    let held = held_back(before, cpu())
-    if !a.ok && std.sys.Clock.now() + 1_000_000_000 >= until && held > 50 {
-        a.errors = "The build was stopped: this builder's machine gave it little time, $held% of its CPU went to others. Nothing is wrong with the source. Move the builder to another machine if this lasts."
-    }
-    a
-}
-
 /// Of the CPU time that Linux counts as a whole and as taken by the host of this machine.
 @derive(Copy)
 pub struct Cpu { pub all: u64 = 0, pub taken: u64 = 0 }
@@ -121,7 +110,17 @@ pub fn cpu_of(stat: str) -> Cpu {
 /// How much of a hundred the host took between the two.
 pub fn held_back(a: Cpu, b: Cpu) -> u64 { if b.all > a.all && b.taken >= a.taken { (b.taken - a.taken) * 100 / (b.all - a.all) } else { 0 } }
 
-priv fn built(t: Tools, n: u64, source: Source, app: About, place: Place, until: u64) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+priv fn timed_out(stage: str, reason: str, steps: Steps, before: Cpu) -> Answer needs { std.sys.Fs } {
+    let held = held_back(before, cpu())
+    if held > 50 {
+        return Answer.refused(stage, "$reason During the build, $held% of this machine's CPU time went to others. Move the builder to another machine if this lasts.", steps)
+    }
+    Answer.refused(stage, reason, steps)
+}
+
+/// Builds `source` in the slot `n`, to be answered by `until` on the monotonic clock.
+pub fn build(t: Tools, n: u64, source: Source, app: About, place: Place, until: u64) -> Answer needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let before = cpu()
     let dir = slot_dir(t, n)
     let steps = Steps {}
     let started = std.sys.Clock.now()
@@ -130,6 +129,7 @@ priv fn built(t: Tools, n: u64, source: Source, app: About, place: Place, until:
 
     let checked = run(t, dir, ["check", "ui", "--all-errors"], left(until))
     steps.check_ms = checked.ms
+    if checked.late { return timed_out("build", checked.said, steps, before) }
     if !checked.ok { return Answer.refused("build", checked.said, steps) }
 
     // Three compilers on one store: 7 s side by side where they took 12 in turn.
@@ -144,12 +144,17 @@ priv fn built(t: Tools, n: u64, source: Source, app: About, place: Place, until:
     steps.test_ms = tested.ms
     steps.module_ms = module.ms
     steps.page_ms = writer.ms
-    for step in [tested, module, writer] { if !step.ok { return Answer.refused("build", step.said, steps) } }
+    // A sibling can run out of time after another has already diagnosed the source.
+    let results = [tested, module, writer]
+    for step in results { if !step.ok && !step.late { return Answer.refused("build", step.said, steps) } }
+    for step in results { if step.late { return timed_out("build", step.said, steps, before) } }
 
     let packed: Result<(), std.sys.IoError> = try { std.sys.Fs.write("$dir/app.wasm.gz", std.compress.gzip.compress_level(std.sys.Fs.read("$dir/app.wasm")?, 9))? }
     if packed is .Err(e) { return Answer.refused("build", "The builder could not pack the module: $e", steps) }
-    let shown = run_with(dir, "$dir/page.out", [place.host.clone(), place.app.clone(), t.web.clone(), "app.wasm.gz", "page.html"], [], std.num.min(START_MS, left(until)))
+    let start_ms = std.num.min(START_MS, left(until))
+    let shown = run_with(dir, "$dir/page.out", [place.host.clone(), place.app.clone(), t.web.clone(), "app.wasm.gz", "page.html"], [], start_ms)
     steps.start_ms = shown.ms
+    if shown.late && start_ms < START_MS { return timed_out("start", shown.said, steps, before) }
     if shown.late { return Answer.refused("start", "The interface was still drawing after $START_MS ms, and was stopped.", steps) }
     if !shown.ok { return Answer.refused("start", shown.said, steps) }
     let html: Option<str> = try std.sys.Fs.read_text("$dir/page.html")
@@ -170,6 +175,7 @@ priv fn run_tests(t: Tools, dir: str, files: [str], until: u64) -> Ran needs { s
     for file in files {
         let r = run(t, dir, ["test", "ui/$file", "--engine", "native"], left(until))
         all.ms += r.ms
+        if r.late { return Ran { ok: false, said: r.said, ms: all.ms, late: true } }
         if !r.ok { return Ran { ok: false, said: "A test of the interface fails.\n${r.said}", ms: all.ms } }
     }
     all
