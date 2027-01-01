@@ -199,14 +199,19 @@
         stream.close = () => all.delete(stream);
         return stream;
       }
-      let told = false;
-      const tell = () => {
-        if (told) return;
-        told = true;
-        queueMicrotask(() => { told = false; stream.dispatchEvent(new MessageEvent("moves", { data: '{"moves":[]}' })); });
+      // The records' types that changed since the last message; "" when it could be any, and then none is named.
+      let things = null;
+      const tell = (thing) => {
+        if (things) return things.add(thing);
+        things = new Set([thing]);
+        queueMicrotask(() => {
+          const moves = things.has("") ? [] : [...things].map((record) => ({ record }));
+          things = null;
+          stream.dispatchEvent(new MessageEvent("moves", { data: JSON.stringify({ moves }) }));
+        });
       };
-      const offs = changed.map((name) => kit.on(name, tell));
-      kit.ready().then(() => stream.dispatchEvent(new Event("open")));
+      const offs = changed.map((name) => kit.on(name, (what) => tell((name === "change" ? what : name === "waiting" ? what?.thing : "") || "")));
+      // It never says "open": that would have the page read all its lists a second time, and nothing was missed.
       stream.close = () => offs.forEach((off) => off());
       return stream;
     },

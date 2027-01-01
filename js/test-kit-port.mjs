@@ -167,6 +167,19 @@ const ask = async (path, body, type = "") => {
   assert.deepEqual(told, ["25", "50", "75", "100"]);
   stream.close();
 }
+// What changed is told once for all that changes together, by name where the kit says it.
+{
+  const told = [], stream = port.events("/stream");
+  stream.addEventListener("open", () => told.push("open"));
+  stream.addEventListener("moves", (e) => told.push(JSON.parse(e.data).moves.map((m) => m.record)));
+  const said = async (...all) => { for (const one of all) emit(...one); await new Promise((r) => setTimeout(r)); return told.splice(0); };
+  assert.deepEqual(await said(["change", "slot", []], ["change", "slot", []], ["waiting", { thing: "trip" }]), [["slot", "trip"]]);
+  assert.deepEqual(await said(["change", "slot", []], ["people", []]), [[]]);
+  assert.deepEqual(await said(["change", "trip", []]), [["trip"]]);
+  await kit.ready();
+  stream.close();
+  assert.deepEqual(await said(["change", "slot", []]), []);
+}
 // The page's files are where the host put them, and its screens at the host's address.
 {
   assert.equal(globalThis.__bwAddress(`url(/_m/${HASH}.bin)`), `url(https://site.test/api/apps/a1/media/s/live/${HASH}.bin)`);
