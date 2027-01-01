@@ -9,7 +9,10 @@ pub fn main() -> u8 {
         all_flora(mut all)
         all_rocks(mut all)
         all_built(mut all)
+        all_shields(mut all)
         for s in all {
+            // The file keeps 16 letters of a name; a longer one would never be found again.
+            if s.name.len() > 16 { std.sys.Stdio.eprintln("the name ${s.name} is longer than 16 letters"); return 1u8 }
             std.sys.Stdio.eprintln("${s.name}: ${s.lods[0].idx.len() / 3} / ${s.lods[1].idx.len() / 3} / ${s.lods[2].idx.len() / 3} triangles, radius ${s.lods[0].radius()}")
         }
         let b = pack(all)

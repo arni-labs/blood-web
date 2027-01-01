@@ -28,16 +28,18 @@ priv fn calls(status: str) -> bool { status == "Uncharted" || status == "Ripe" |
 /// Far pins stand clear of the trees; near ones hover over the garden.
 priv fn pin_lift(away: f32) -> f32 { std.f32.clamp(away * 0.05f32, 1.2f32, 14.0f32) }
 
-priv fn crop_model(id: str) -> str {
+priv fn crop_model(id: str, ripe: bool) -> str {
+    // The silversword raises its flower stalk when it is ready.
+    if id == "Silversword" { return if ripe { "sword_bloom" } else { "silversword" } }
     if id == "Coffee" { "coffee" } else if id == "Cacao" { "coffee" } else if id == "Taro" || id == "Kelp" { "lily" } else if id == "Breadfruit" { "mango" }
-    else if id == "Silversword" || id == "StarMoss" { "bunchgrass" } else if id == "Orchid" || id == "TradeLily" { "hibiscus" } else { "ti" }
+    else if id == "StarMoss" { "bunchgrass" } else if id == "Orchid" || id == "TradeLily" { "hibiscus" } else { "ti" }
 }
 
 /// A shield, or a landmark a player raised: the model and the size that show it.
 priv fn built_model(kind: str) -> (str, f32) {
-    if kind == "Windbreak" { ("seawall", 1.6f32) } else if kind == "MistCatcher" || kind == "MistTower" { ("obelisk", 0.8f32) } else if kind == "Scrubber" || kind == "TidalMirror" { ("tank", 5.0f32) }
-    else if kind == "Dome" || kind == "Glasshouse" || kind == "Observatory" { ("dome", 9.0f32) } else if kind == "TradingPost" || kind == "ReefGallery" { ("shop", 0.9f32) }
-    else if kind == "Beacon" { ("obelisk", 1.2f32) } else { ("pavilion", 1.0f32) }
+    if kind == "Windbreak" { ("seawall", 1.6f32) } else if kind == "MistCatcher" || kind == "MistTower" { ("fog_net", 1.25f32) } else if kind == "Scrubber" { ("scrubber", 1.0f32) } else if kind == "TidalMirror" { ("tank", 5.0f32) }
+    else if kind == "Glasshouse" { ("glasshouse", 1.25f32) } else if kind == "Dome" { ("warm_dome", 1.15f32) } else if kind == "Observatory" { ("dome", 9.0f32) } else if kind == "TradingPost" || kind == "ReefGallery" { ("shop", 0.9f32) }
+    else if kind == "Beacon" { ("obelisk", 1.2f32) } else if kind == "Canopy" { ("shade", 1.35f32) } else { ("pavilion", 1.0f32) }
 }
 
 /// Everything players see of each other, as one square of the whole map.
@@ -68,10 +70,10 @@ pub fn marks_cell(s: State) -> world3d.Cell {
             c.stands.push(plain(s.seeds.ids[BOULDER + (k % 4u32).to_u64()], px, py, on_ground(s, px, py) - 0.1f32, k.to_f32() * 1.7f32, size, 0x787880u32))
         }
         if !z.crop.is_empty() {
-            let m = s.props.model(crop_model(z.crop))
+            let m = s.props.model(crop_model(z.crop, z.status == "Ripe"))
             let big = z.crop == "Breadfruit"
             let gap: f32 = if big { 6.2f32 } else { 2.7f32 }
-            let grown: f32 = (if z.status == "Ripe" { 1.25f32 } else if z.status == "Wilted" { 0.6f32 } else { 0.85f32 }) * (if big { 0.5f32 } else { 1.0f32 })
+            let grown: f32 = (if z.crop == "Silversword" { 1.45f32 } else { 1.0f32 }) * (if z.status == "Ripe" { 1.25f32 } else if z.status == "Wilted" { 0.6f32 } else { 0.85f32 }) * (if big { 0.5f32 } else { 1.0f32 })
             let hue = if z.status == "Wilted" { 0xa07850u32 } else { 0x808080u32 }
             for row in -4i32..=4i32 { for col in -5i32..=5i32 {
                 let (side, on) = (col.to_f32() * gap, row.to_f32() * gap * 0.9f32)

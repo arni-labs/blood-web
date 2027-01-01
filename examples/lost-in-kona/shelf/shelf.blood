@@ -44,6 +44,7 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
         s.set = true
         let t = world3d.Terrain.new(1u64)
         t.upload_basics(mut g)
+        world3d.film_programs(mut g)
     }
     if !s.props.loaded && !s.props.models.is_empty() {
         s.props.upload(mut g)
@@ -68,12 +69,15 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     let shot = world3d.Shot.new(eye, world3d.Weather.morning(), s.t)
     s.props.arrange(mut g, shot, 60.0f32)
     s.props.cast(mut g, mut shot, 40.0f32)
-    g.bind_fbo(0u32)
-    g.resize(fi.width, fi.height, std.f32.clamp(fi.dpr, 1.0f32, 2.0f32))
+    let dpr = std.f32.clamp(fi.dpr, 1.0f32, 2.0f32)
+    let (w, h) = ((fi.width * dpr).to_u32(), (fi.height * dpr).to_u32())
+    g.resize(fi.width, fi.height, dpr)
+    world3d.open_film(mut g, w, h)
     g.set_depth(true, true, false)
-    g.clear_color(0.95f32, 0.90f32, 0.86f32, 1.0f32)
+    g.clear_color(0.34f32, 0.37f32, 0.42f32, 1.0f32)
     g.set_depth(true, true, true)
     s.props.draw(mut g, shot, false)
+    world3d.develop(mut g, world3d.Lens { rain: 0.0f32, yaw: 0.0f32, pitch: 0.0f32, time: s.t }, w, h)
     c.gpu("#stage", g.to_vec())
     c.skip_draw()
     true

@@ -142,6 +142,8 @@ pub fn init(move p: Props) -> State {
 
 /// Begins the name of every baked file. A name is kept for ever, so a new bake takes a new one.
 const ISLAND_CUT: str = "k1-"
+/// The sculpted models, whose number goes up with every new sculpt.
+const MODELS_FILE: str = "models2.bin"
 
 /// Where the baked island lies: next to the app on the box, or beside the page.
 priv fn asset(h: unikon.Host, name: str) -> str {
@@ -305,7 +307,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                 web.browser.ask_kept(mut c, "kona:where", "kona_where_v1")
                 c.fetch("kona:list", asset(s.host, "tiles.bin"))
                 c.fetch("kona:town", asset(s.host, "town.bin"))
-                c.fetch("kona:models", asset(s.host, "models.bin"))
+                c.fetch("kona:models", asset(s.host, MODELS_FILE))
                 c.fetch("kona:root", asset(s.host, "t_root.bin"))
                 fetch_world(s, mut c)
             }
