@@ -115,8 +115,8 @@ priv fn build_point_lights() -> Vec<game3d.PointLight> {
         // 2 crisp cool-white LED work-bars mounted under the portal gantry top girder
         game3d.PointLight { pos: game3d.vec3(0.55f32, 14.8f32, -8.2f32), color: game3d.vec3(3.2f32, 3.6f32, 4.2f32), radius: 11.5f32 },
         game3d.PointLight { pos: game3d.vec3(7.45f32, 14.8f32, -8.2f32), color: game3d.vec3(3.2f32, 3.6f32, 4.2f32), radius: 11.5f32 },
-        // Warm amber work-lamp on the GLB rail service cart
-        game3d.PointLight { pos: game3d.vec3(-8.4f32, 2.45f32, 3.1f32), color: game3d.vec3(4.8f32, 3.0f32, 1.0f32), radius: 11.0f32 },
+        // Warm amber work-lamp on the GLB rail service cart (t = 0.52)
+        game3d.PointLight { pos: game3d.vec3(-7.0f32, 2.45f32, 1.9f32), color: game3d.vec3(5.2f32, 3.1f32, 1.0f32), radius: 11.5f32 },
         // Warm interior amber spill from the left concrete guard bunker window
         game3d.PointLight { pos: game3d.vec3(-12.9f32, 1.95f32, -9.6f32), color: game3d.vec3(4.2f32, 2.2f32, 0.7f32), radius: 11.0f32 },
         // Warm landing beacon on the left steel stair tower
@@ -172,12 +172,12 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     } else {
         game3d.vec3(-0.78f32, 0.24f32, 0.58f32).norm()
     }
-    let sun_col = if s.sun_dusk { game3d.vec3(4.6f32, 1.95f32, 0.80f32) } else { game3d.vec3(4.4f32, 2.68f32, 1.44f32) }
-    let sky_zen = if s.sun_dusk { game3d.vec3(0.08f32, 0.13f32, 0.28f32) } else { game3d.vec3(0.11f32, 0.17f32, 0.34f32) }
-    let sky_mid = if s.sun_dusk { game3d.vec3(0.16f32, 0.22f32, 0.38f32) } else { game3d.vec3(0.22f32, 0.29f32, 0.46f32) }
-    let sky_hor = if s.sun_dusk { game3d.vec3(0.38f32, 0.30f32, 0.40f32) } else { game3d.vec3(0.46f32, 0.41f32, 0.48f32) }
-    let gnd_col = game3d.vec3(0.10f32, 0.13f32, 0.19f32)
-    let bounce_col = if s.sun_dusk { game3d.vec3(0.28f32, 0.15f32, 0.07f32) } else { game3d.vec3(0.34f32, 0.22f32, 0.12f32) }
+    let sun_col = if s.sun_dusk { game3d.vec3(5.4f32, 2.15f32, 0.85f32) } else { game3d.vec3(5.3f32, 3.12f32, 1.54f32) }
+    let sky_zen = if s.sun_dusk { game3d.vec3(0.07f32, 0.11f32, 0.26f32) } else { game3d.vec3(0.09f32, 0.15f32, 0.32f32) }
+    let sky_mid = if s.sun_dusk { game3d.vec3(0.14f32, 0.20f32, 0.36f32) } else { game3d.vec3(0.19f32, 0.26f32, 0.44f32) }
+    let sky_hor = if s.sun_dusk { game3d.vec3(0.36f32, 0.28f32, 0.38f32) } else { game3d.vec3(0.44f32, 0.38f32, 0.46f32) }
+    let gnd_col = game3d.vec3(0.08f32, 0.11f32, 0.18f32)
+    let bounce_col = if s.sun_dusk { game3d.vec3(0.38f32, 0.20f32, 0.09f32) } else { game3d.vec3(0.46f32, 0.28f32, 0.14f32) }
 
     if s.env_dirty {
         s.env_dirty = false
@@ -320,7 +320,7 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                 v.el("button", .{ class: if s.cam_preset == 3u32 { "od-btn on" } else { "od-btn" } }) { v => v.on(web.CLICK) { _ => .Some(.Preset(3u32)) }; v.text("4 Overview") }
                 v.el("button", .{ class: if s.sun_dusk { "od-btn on" } else { "od-btn" } }) { v => v.on(web.CLICK) { _ => .Some(.ToggleSun) }; v.text(if s.sun_dusk { "Golden" } else { "Dusk" }) }
             }
-            v.el("div", .{ class: "od-hint" }) { v => v.text("PURE BLOOD WEBGL2 v0.7.0 | HDRI IBL + PCSS | DRAG ORBIT") }
+            v.el("div", .{ class: "od-hint" }) { v => v.text("PURE BLOOD WEBGL2 v0.8.0 | HDRI IBL + PCSS | DRAG ORBIT") }
         }
     }
 }

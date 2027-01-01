@@ -285,20 +285,20 @@ priv fn add_tracks_cart_and_cables(mut mb: game3d.MeshBuilder) {
     // Heavy steel end track bumper buffer near hangar entrance
     rbox(mut mb, bx - ux * 1.1f32, 0.52f32, bz - uz * 1.1f32, 1.68f32, 0.72f32, 0.85f32, yaw, rust_rail, MAT_GANTRY)
 
-    // Glowing warm amber work-lamp lens seated on the detailed GLB rail_cart's lamp housing at t = 0.44 (-9.624, 4.28)!
-    let cx = -9.624f32; let cz = 4.28f32
+    // Glowing warm amber work-lamp lens seated on the detailed GLB rail_cart's lamp housing at t = 0.52 (-8.192, 2.84)!
+    let cx = -8.192f32; let cz = 2.84f32
     let lx = cx + ux * 1.24f32 - px * 0.42f32; let lz = cz + uz * 1.24f32 - pz * 0.42f32
     mbox_cs(mut mb, game3d.vec3(lx, 2.38f32, lz), game3d.vec3(0.24f32, 0.22f32, 0.24f32), game3d.vec3(1.0f32, 0.82f32, 0.42f32), MAT_ACCENT, 1.0f32)
 
-    // Smooth draped thick black power cables curving across the tarmac (GLB Rail Cart -> GLB Cable Drum -> Coiled Loop -> Yellow Junction Box)
+    // Smooth draped thick black power cables curving across the tarmac (GLB Rail Cart -> GLB Cable Drum -> Coiled Loop -> GLB Power Pedestal)
     let c1: [game3d.Vec3; 7] = [
-        game3d.vec3(cx + 0.9f32, 0.52f32, cz + 0.2f32),
-        game3d.vec3(-6.4f32, 0.07f32, 4.9f32),
-        game3d.vec3(-4.2f32, 0.06f32, 4.6f32),
-        game3d.vec3(-2.3f32, 0.14f32, 3.9f32),
+        game3d.vec3(cx + 0.8f32, 0.48f32, cz + 0.3f32),
+        game3d.vec3(-5.8f32, 0.07f32, 4.1f32),
+        game3d.vec3(-3.8f32, 0.06f32, 4.2f32),
+        game3d.vec3(-2.3f32, 0.14f32, 3.8f32),
         game3d.vec3(-1.1f32, 0.22f32, 3.7f32),
         game3d.vec3(1.1f32, 0.06f32, 4.4f32),
-        game3d.vec3(2.8f32, 0.08f32, 3.5f32),
+        game3d.vec3(2.6f32, 0.12f32, 3.4f32),
     ]
     for ci in 0u64..6u64 { strut(mut mb, c1[ci], c1[ci + 1u64], 0.055f32, rubber, MAT_ACCENT) }
     // Coiled cable ring resting flat on the concrete tarmac
@@ -308,10 +308,6 @@ priv fn add_tracks_cart_and_cables(mut mb: game3d.MeshBuilder) {
         let p1 = game3d.vec3(1.2f32 + std.f32.cos(a1) * 0.72f32, 0.055f32, 4.6f32 + std.f32.sin(a1) * 0.72f32)
         strut(mut mb, p0, p1, 0.052f32, rubber, MAT_ACCENT)
     }
-    // Beveled yellow/steel junction pedestal box on stilts with rain hood
-    mbox(mut mb, game3d.vec3(2.65f32, 0.0f32, 3.25f32), game3d.vec3(2.82f32, 1.05f32, 3.42f32), steel, MAT_STEEL)
-    mbox(mut mb, game3d.vec3(2.45f32, 0.96f32, 3.08f32), game3d.vec3(3.08f32, 1.66f32, 3.65f32), yellow, MAT_ACCENT)
-    mbox(mut mb, game3d.vec3(2.40f32, 1.66f32, 3.02f32), game3d.vec3(3.14f32, 1.76f32, 3.72f32), steel, MAT_STEEL)
 }
 
 // ── 5. Left Guard Bunker, Right Concrete Counterweight Blocks & Bollards ────
@@ -323,20 +319,29 @@ priv fn add_bunker_and_props(mut mb: game3d.MeshBuilder) {
     let yellow = game3d.vec3(0.86f32, 0.66f32, 0.16f32)
     let warm_win = game3d.vec3(1.0f32, 0.68f32, 0.28f32)
 
-    // Left Brutalist Concrete Guard Bunker (recessed shadowed observation slit + overhanging beveled visor roof!)
-    mbox(mut mb, game3d.vec3(-16.2f32, 0.0f32, -14.8f32), game3d.vec3(-10.4f32, 2.75f32, -10.2f32), conc_dk, MAT_WALL)
-    // Sloped chamfered roof slab overhanging front visor
-    mbox(mut mb, game3d.vec3(-16.6f32, 2.68f32, -15.2f32), game3d.vec3(-9.9f32, 3.24f32, -9.5f32), conc_dk, MAT_WALL)
-    mbox(mut mb, game3d.vec3(-15.0f32, 3.24f32, -13.6f32), game3d.vec3(-13.4f32, 3.78f32, -12.0f32), steel, MAT_STEEL)
-    strut(mut mb, game3d.vec3(-11.2f32, 3.24f32, -11.4f32), game3d.vec3(-11.2f32, 6.2f32, -11.4f32), 0.04f32, steel, MAT_STEEL)
-    // Dark recessed interior bunker alcove frame + horizontal warm amber control-room light strip
-    mbox(mut mb, game3d.vec3(-15.1f32, 1.44f32, -10.26f32), game3d.vec3(-11.1f32, 2.26f32, -10.05f32), game3d.vec3(0.06f32, 0.07f32, 0.08f32), MAT_ACCENT)
-    mbox(mut mb, game3d.vec3(-14.9f32, 1.66f32, -10.12f32), game3d.vec3(-11.3f32, 2.02f32, -10.02f32), game3d.vec3(0.95f32, 0.50f32, 0.16f32), MAT_ACCENT, 0.78f32)
-    // Heavy dark steel vertical mullions & brow louver across bunker window slit
-    mbox(mut mb, game3d.vec3(-13.8f32, 1.44f32, -10.06f32), game3d.vec3(-13.62f32, 2.26f32, -9.94f32), steel, MAT_STEEL)
-    mbox(mut mb, game3d.vec3(-12.5f32, 1.44f32, -10.06f32), game3d.vec3(-12.32f32, 2.26f32, -9.94f32), steel, MAT_STEEL)
-    mbox(mut mb, game3d.vec3(-15.2f32, 2.18f32, -10.10f32), game3d.vec3(-11.0f32, 2.34f32, -9.84f32), conc_dk, MAT_WALL)
-    // Striped concrete Jersey barrier on left edge
+    // Left Brutalist Concrete Guard Bunker (stepped chamfered bunker silhouette, roof parapet, HVAC unit, recessed control slit & crates!)
+    mbox(mut mb, game3d.vec3(-16.2f32, 0.0f32, -14.8f32), game3d.vec3(-10.4f32, 2.70f32, -10.2f32), conc_dk, MAT_WALL)
+    // Heavy projecting lower concrete foundation plinth & battered side buttress fins
+    mbox(mut mb, game3d.vec3(-16.6f32, 0.0f32, -15.0f32), game3d.vec3(-10.0f32, 0.42f32, -9.9f32), conc_dk, MAT_WALL)
+    mbox(mut mb, game3d.vec3(-16.6f32, 0.0f32, -14.4f32), game3d.vec3(-16.0f32, 2.85f32, -10.0f32), conc, MAT_WALL)
+    mbox(mut mb, game3d.vec3(-10.5f32, 0.0f32, -14.4f32), game3d.vec3(-9.9f32, 2.85f32, -10.0f32), conc, MAT_WALL)
+    // Double-stepped cantilevered brutalist roof slab + HVAC shroud + steel pipe + comms mast
+    mbox(mut mb, game3d.vec3(-16.8f32, 2.66f32, -15.2f32), game3d.vec3(-9.7f32, 3.12f32, -9.4f32), conc_dk, MAT_WALL)
+    mbox(mut mb, game3d.vec3(-16.4f32, 3.12f32, -14.8f32), game3d.vec3(-10.1f32, 3.38f32, -9.8f32), conc, MAT_WALL)
+    mbox(mut mb, game3d.vec3(-15.2f32, 3.38f32, -13.8f32), game3d.vec3(-13.4f32, 3.96f32, -12.0f32), steel, MAT_STEEL)
+    mbox(mut mb, game3d.vec3(-13.2f32, 3.38f32, -13.2f32), game3d.vec3(-12.2f32, 3.74f32, -12.2f32), steel, MAT_STEEL)
+    strut(mut mb, game3d.vec3(-11.2f32, 3.38f32, -11.4f32), game3d.vec3(-11.2f32, 6.5f32, -11.4f32), 0.04f32, steel, MAT_STEEL)
+    mbox_cs(mut mb, game3d.vec3(-11.2f32, 5.2f32, -11.4f32), game3d.vec3(0.65f32, 0.05f32, 0.05f32), steel, MAT_STEEL)
+    // Deep recessed dark observation slit with angled concrete sill, brow louver & interior amber console light
+    mbox(mut mb, game3d.vec3(-15.3f32, 1.40f32, -10.28f32), game3d.vec3(-11.0f32, 2.24f32, -10.02f32), game3d.vec3(0.05f32, 0.06f32, 0.08f32), MAT_ACCENT)
+    mbox(mut mb, game3d.vec3(-15.1f32, 1.66f32, -10.12f32), game3d.vec3(-11.2f32, 1.98f32, -10.00f32), game3d.vec3(0.95f32, 0.48f32, 0.14f32), MAT_ACCENT, 0.82f32)
+    mbox(mut mb, game3d.vec3(-15.4f32, 1.32f32, -10.24f32), game3d.vec3(-10.9f32, 1.46f32, -9.82f32), conc, MAT_WALL)
+    mbox(mut mb, game3d.vec3(-15.4f32, 2.18f32, -10.24f32), game3d.vec3(-10.9f32, 2.36f32, -9.78f32), conc, MAT_WALL)
+    mbox(mut mb, game3d.vec3(-13.8f32, 1.42f32, -10.04f32), game3d.vec3(-13.62f32, 2.24f32, -9.90f32), steel, MAT_STEEL)
+    mbox(mut mb, game3d.vec3(-12.5f32, 1.42f32, -10.04f32), game3d.vec3(-12.32f32, 2.24f32, -9.90f32), steel, MAT_STEEL)
+    // Supply crates & striped concrete Jersey barrier beside bunker
+    mbox(mut mb, game3d.vec3(-18.2f32, 0.0f32, -11.4f32), game3d.vec3(-16.9f32, 1.05f32, -10.3f32), steel, MAT_STEEL)
+    mbox(mut mb, game3d.vec3(-17.8f32, 1.05f32, -11.2f32), game3d.vec3(-17.0f32, 1.65f32, -10.4f32), conc_dk, MAT_WALL)
     mbox(mut mb, game3d.vec3(-20.2f32, 0.0f32, -8.8f32), game3d.vec3(-16.4f32, 0.95f32, -8.1f32), conc, MAT_WALL)
     mbox(mut mb, game3d.vec3(-19.2f32, 0.25f32, -8.12f32), game3d.vec3(-18.5f32, 0.85f32, -8.05f32), game3d.vec3(0.75f32, 0.22f32, 0.14f32), MAT_ACCENT)
 
@@ -417,7 +422,7 @@ priv fn alpine_height(x: f32, z: f32) -> f32 {
 
 priv fn add_alpine_mountains(mut mb: game3d.MeshBuilder) {
     // Crisp faceted Dolomites alpine range + layered rocky valley floor (per-triangle face normals eliminate clay look!)
-    let nx = 104u32; let nz = 66u32
+    let nx = 128u32; let nz = 78u32
     let x0 = -160.0f32; let x1 = 18.0f32
     let z0 = -175.0f32; let z1 = -16.0f32
     let rock = game3d.vec3(0.46f32, 0.44f32, 0.47f32)

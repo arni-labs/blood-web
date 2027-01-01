@@ -29,22 +29,30 @@ void main() {
     vec3 L = normalize(u_sun_dir);
     float y = max(rd.y, 0.0);
     float mu = max(dot(rd, L), 0.0);
-    // Calibrated directly to gsimone_overdrive.jpg sky probe: dusty steel-blue zenith -> peach-rose horizon
-    vec3 zenith = vec3(0.11, 0.16, 0.28);
-    vec3 mid_sky = vec3(0.22, 0.27, 0.40);
-    vec3 horizon = mix(vec3(0.42, 0.39, 0.46), vec3(0.92, 0.56, 0.36), pow(mu, 1.5) * 0.72 + 0.12);
+    // Calibrated directly to gsimone_overdrive.jpg: deep twilight steel-blue zenith + dramatic painted windswept dusk clouds!
+    vec3 zenith = vec3(0.08, 0.13, 0.28);
+    vec3 mid_sky = vec3(0.18, 0.24, 0.40);
+    vec3 horizon = mix(vec3(0.38, 0.36, 0.46), vec3(0.96, 0.56, 0.34), pow(mu, 1.5) * 0.72 + 0.12);
     vec3 sky = mix(horizon, mid_sky, smoothstep(0.0, 0.22, y));
     sky = mix(sky, zenith, smoothstep(0.16, 0.68, y));
-    sky += vec3(1.25, 0.70, 0.36) * pow(mu, 8.0) * 0.36 * exp(-y * 2.4);
+    sky += vec3(1.28, 0.72, 0.36) * pow(mu, 8.0) * 0.36 * exp(-y * 2.4);
     sky += vec3(3.0, 2.0, 1.2) * smoothstep(0.9982, 0.9995, dot(rd, L));
-    // Soft high-altitude sunlit altocumulus streaks
-    if (rd.y > 0.015) {
-        vec2 cuv = rd.xz / (rd.y + 0.16) * 0.52 + vec2(u_time * 0.003, 0.0);
-        float c = fbm(cuv * vec2(1.8, 0.48));
-        float c2 = fbm(cuv * 3.1 + vec2(3.2, -1.7));
-        float dens = smoothstep(0.42, 0.76, c * 0.68 + c2 * 0.32) * smoothstep(0.015, 0.14, rd.y) * smoothstep(0.82, 0.20, rd.y);
-        vec3 c_col = mix(vec3(0.22, 0.26, 0.38), vec3(1.06, 0.68, 0.46), pow(mu, 1.5) * 0.74 + c2 * 0.28);
-        sky = mix(sky, c_col, dens * 0.58);
+    // Painted multi-layer diagonal windswept altostratus & cirrus cloud bands catching warm peach sunset rims!
+    if (rd.y > 0.01) {
+        vec2 p = rd.xz / (rd.y + 0.14) * 0.65;
+        mat2 wind_rot = mat2(0.86, -0.50, 0.50, 0.86);
+        vec2 cuv = wind_rot * p + vec2(u_time * 0.0025, 0.0);
+        float warp = fbm(cuv * vec2(0.9, 1.8));
+        float band1 = fbm(cuv * vec2(0.55, 2.65) + vec2(warp * 1.15, -warp * 0.45));
+        float band2 = fbm(cuv * vec2(1.45, 4.8) + vec2(3.4, -1.9));
+        float wisp = fbm(cuv * vec2(2.8, 7.2) + vec2(-2.1, 4.7));
+        float dens = smoothstep(0.34, 0.76, band1 * 0.62 + band2 * 0.26 + wisp * 0.12)
+                   * smoothstep(0.01, 0.11, rd.y) * smoothstep(0.86, 0.16, rd.y);
+        float rim = smoothstep(0.38, 0.74, band2 * 0.65 + wisp * 0.35);
+        vec3 c_belly = mix(vec3(0.14, 0.18, 0.32), vec3(0.28, 0.26, 0.38), pow(mu, 1.4) * 0.55 + 0.18);
+        vec3 c_lit = mix(vec3(0.68, 0.52, 0.48), vec3(1.28, 0.78, 0.48), pow(mu, 1.3) * 0.72 + 0.22);
+        vec3 c_col = mix(c_belly, c_lit, rim * 0.85 + pow(mu, 2.2) * 0.25);
+        sky = mix(sky, c_col, clamp(dens * 0.84, 0.0, 0.88));
     }
     if (rd.y < 0.0) sky = mix(horizon * 0.48, vec3(0.06, 0.09, 0.14), smoothstep(0.0, -0.15, rd.y));
     o_col = vec4(max(sky, vec3(0.0)), 1.0);
@@ -288,7 +296,7 @@ void main() {
     }
 
     vec3 emit_hdr = albedo * (v_emit * 7.5);
-    vec3 lit = direct + pt + albedo * (1.0 - metal) * irr * (0.58 * ao) + spec_ibl * 0.90 + emit_hdr;
+    vec3 lit = direct + pt + albedo * (1.0 - metal) * irr * (0.48 * ao) + spec_ibl * 0.94 + emit_hdr;
     o_col = vec4(max(lit, vec3(0.0)), 1.0);
 }
 """
