@@ -715,7 +715,13 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       st.fbos.set(fboId, { fbo, texId: colTexId, depthTexId, w, h, hdr: wantHdr });
     } else if (op === OP_CREATE_SCENE_FBO_MS) {
       const fboId = u(), colTexId = u(), w = Math.max(1, u()), h = Math.max(1, u()), wantSamples = u(), wantHdr = bytes[p++] === 1;
-      const canHdr = wantHdr && !!gl.getExtension("EXT_color_buffer_float");
+      // Compared with what was asked for, before anything is asked of the GPU: those questions stall the frame.
+      const existing = st.fbos.get(fboId);
+      if (existing && existing.ms && existing.texId === colTexId && existing.w === w && existing.h === h && existing.wantSamples === wantSamples && existing.wantHdr === wantHdr) {
+        count++;
+        continue;
+      }
+      const canHdr = wantHdr && !!(gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float"));
       if (canHdr) gl.getExtension("OES_texture_float_linear");
       const colorFmt = canHdr ? gl.RGBA16F : gl.RGBA8;
       let maxSamples = gl.getParameter(gl.MAX_SAMPLES) || 0;
@@ -732,11 +738,6 @@ export function applyGpu(canvas, bytes, onContextEvent) {
         } catch {}
       }
       const samples = Math.min(wantSamples, maxSamples);
-      const existing = st.fbos.get(fboId);
-      if (existing && existing.ms && existing.texId === colTexId && existing.w === w && existing.h === h && existing.samples === samples && existing.hdr === canHdr) {
-        count++;
-        continue;
-      }
       if (existing) deleteFboEntry(gl, existing);
       const oldCol = st.textures.get(colTexId);
       if (oldCol) gl.deleteTexture(oldCol.tex);
@@ -770,7 +771,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
         console.error("blood-gpu: msaa scene framebuffer " + fboId + " incomplete");
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, prev);
-      st.fbos.set(fboId, { fbo, resolveFbo, colorRb, depthRb, texId: colTexId, w, h, hdr: canHdr, samples, ms: true });
+      st.fbos.set(fboId, { fbo, resolveFbo, colorRb, depthRb, texId: colTexId, w, h, hdr: canHdr, samples, wantSamples, wantHdr, ms: true });
     } else if (op === OP_RESOLVE_FBO) {
       const fboId = u();
       const entry = st.fbos.get(fboId);

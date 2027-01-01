@@ -1,0 +1,441 @@
+/// Building parts: rounded boards, ribbed roofs, windows, lanai rails, stone walls and thatch.
+/// Edges are a little thick and soft, as in `lookdev2/built_sheet`.
+namespace bloodshot.kona_island
+
+pub const WHITE: bloodshot.V3 = bloodshot.V3 { x: 0.95, y: 0.92, z: 0.85 }
+pub const CREAM: bloodshot.V3 = bloodshot.V3 { x: 0.91, y: 0.83, z: 0.69 }
+pub const PANE: bloodshot.V3 = bloodshot.V3 { x: 0.20, y: 0.27, z: 0.29 }
+pub const SHUTTER: bloodshot.V3 = bloodshot.V3 { x: 0.24, y: 0.40, z: 0.32 }
+pub const WOOD: bloodshot.V3 = bloodshot.V3 { x: 0.62, y: 0.43, z: 0.27 }
+pub const OLD_WOOD: bloodshot.V3 = bloodshot.V3 { x: 0.60, y: 0.49, z: 0.39 }
+pub const BASALT: bloodshot.V3 = bloodshot.V3 { x: 0.33, y: 0.29, z: 0.285 }
+pub const PAINT: bloodshot.V3 = bloodshot.V3 { x: 0.90, y: 0.90, z: 0.90 }
+
+/// Detail: 0 up close, 1 across the street, 2 across the bay.
+pub struct Site { pub m: Clay, pub d: u64 }
+pub fn site(d: u64) -> Site { Site { m: Clay {}, d } }
+
+/// A block with softened edges, darker at the foot.
+pub fn Site.block(mut s: Site, lo: bloodshot.V3, hi: bloodshot.V3, round: f32, c: bloodshot.V3, flag: f32) {
+    let b = bloodshot.Mesh3D {}
+    if s.d == 0 && round > 0.0 { b.push_beveled_aabb(lo, hi, round, 1) } else { b.push_box(lo, hi, 1.0) }
+    s.m.add(b, c, flag)
+}
+
+pub fn Site.quad(mut s: Site, a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3, d: bloodshot.V3, col: bloodshot.V3, flag: f32) {
+    let n = b.sub(a).cross(d.sub(a)).unit()
+    let q = s.m.put(a, n, col, 1.0, flag)
+    let _ = s.m.put(b, n, col, 1.0, flag)
+    let _ = s.m.put(c, n, col, 1.0, flag)
+    let _ = s.m.put(d, n, col, 1.0, flag)
+    s.m.tri(q, q + 1u32, q + 2u32)
+    s.m.tri(q, q + 2u32, q + 3u32)
+}
+
+/// One sloping roof face with ribs running down it. `a`-`b` is the eave, `d`-`c` the ridge above it.
+pub fn Site.slope(mut s: Site, a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3, d: bloodshot.V3, col: bloodshot.V3, flag: f32, rib: f32) {
+    let n = b.sub(a).cross(d.sub(a)).unit()
+    let n = if n.y < 0.0 { n.mul(-1.0) } else { n }
+    let wide = b.sub(a).length()
+    let ribs = if s.d == 0 { std.num.max((wide / rib).to_u64(), 2u64) } else { 1u64 }
+    let from = s.m.pos.len().to_u32()
+    let rows = if s.d == 0 { 2u64 } else { 1u64 }
+    // Each rib is a narrow raised strip; between ribs the sheet lies flat.
+    let cols = if s.d == 0 { ribs * 4 } else { 1u64 }
+    for r in 0..=rows {
+        let t = r.to_f32() / rows.to_f32()
+        for k in 0..=cols {
+            let u = if s.d == 0 { ((k / 4).to_f32() + [0.0f32, 0.10, 0.20, 0.32][k % 4]) / ribs.to_f32() } else { k.to_f32() / cols.to_f32() }
+            let q = std.f32.min(u, 1.0)
+            let p = a.lerp(b, q).lerp(d.lerp(c, q), t)
+            let up = if s.d == 0 && (k % 4 == 1 || k % 4 == 2) { 0.055 } else { 0.0 }
+            let shade = if s.d == 0 && k % 4 == 3 { 0.80 } else if up > 0.0 { 1.06 } else { 0.97 }
+            let _ = s.m.put(p.add(n.mul(up)), n, col.mul(shade * mix(0.94, 1.04, t)), 1.0, flag)
+        }
+    }
+    let w = (cols + 1).to_u32()
+    for r in 0..rows.to_u32() { for k in 0..cols.to_u32() {
+        let i = from + r * w + k
+        s.m.tri(i, i + 1u32, i + w + 1u32)
+        s.m.tri(i, i + w + 1u32, i + w)
+    } }
+}
+
+/// A hip roof over a w x d box centred on the origin: eaves at `y`, ridge `rise` higher.
+pub fn Site.hip(mut s: Site, x: f32, z: f32, w: f32, d: f32, y: f32, rise: f32, over: f32, col: bloodshot.V3, flag: f32) {
+    let (hw, hd) = (w * 0.5 + over, d * 0.5 + over)
+    let r = std.f32.max(hw - hd, 0.05)
+    let (a, b, c, e) = (v(x - hw, y, z - hd), v(x + hw, y, z - hd), v(x + hw, y, z + hd), v(x - hw, y, z + hd))
+    let (l, m) = (v(x - r, y + rise, z), v(x + r, y + rise, z))
+    s.slope(a, b, m, l, col, flag, 0.62)
+    s.slope(c, e, l, m, col, flag, 0.62)
+    s.slope(b, c, m, m, col, flag, 0.62)
+    s.slope(e, a, l, l, col, flag, 0.62)
+    s.eaves(a, c, col, flag)
+    if s.d < 2 { s.beam(l.add(v(0.0, 0.03, 0.0)), m.add(v(0.0, 0.03, 0.0)), 0.11, col.mul(0.92), flag) }
+}
+
+/// The board under a roof's edge and the dark soffit.
+pub fn Site.eaves(mut s: Site, lo: bloodshot.V3, hi: bloodshot.V3, col: bloodshot.V3, flag: f32) {
+    s.quad(v(lo.x, lo.y - 0.13, lo.z), v(hi.x, lo.y - 0.13, lo.z), v(hi.x, lo.y - 0.13, hi.z), v(lo.x, lo.y - 0.13, hi.z), v(0.62, 0.56, 0.48), STILL)
+    if s.d == 2 { return }
+    let e = 0.05
+    let c = if flag == STILL { WHITE } else { WHITE }
+    let _ = col
+    s.block(v(lo.x - e, lo.y - 0.17, lo.z - e), v(hi.x + e, lo.y + 0.03, lo.z + e), 0.03, c, STILL)
+    s.block(v(lo.x - e, lo.y - 0.17, hi.z - e), v(hi.x + e, lo.y + 0.03, hi.z + e), 0.03, c, STILL)
+    s.block(v(lo.x - e, lo.y - 0.17, lo.z), v(lo.x + e, lo.y + 0.03, hi.z), 0.03, c, STILL)
+    s.block(v(hi.x - e, lo.y - 0.17, lo.z), v(hi.x + e, lo.y + 0.03, hi.z), 0.03, c, STILL)
+}
+
+/// A gable roof with its ridge along x; the end walls rise to meet it.
+pub fn Site.gable(mut s: Site, x: f32, z: f32, w: f32, d: f32, y: f32, rise: f32, over: f32, col: bloodshot.V3, flag: f32, wall: bloodshot.V3, wall_flag: f32) {
+    let (hw, hd) = (w * 0.5 + over, d * 0.5 + over)
+    let drop = rise * over / (d * 0.5)
+    let (l, m) = (v(x - hw, y + rise, z), v(x + hw, y + rise, z))
+    let (a, b, c, e) = (v(x - hw, y - drop, z - hd), v(x + hw, y - drop, z - hd), v(x + hw, y - drop, z + hd), v(x - hw, y - drop, z + hd))
+    s.slope(a, b, m, l, col, flag, 0.62)
+    s.slope(c, e, l, m, col, flag, 0.62)
+    // The same faces from below, a hand's width lower.
+    let down = v(0.0, -0.14, 0.0)
+    s.quad(a.add(down), l.add(down), m.add(down), b.add(down), v(0.62, 0.56, 0.48), STILL)
+    s.quad(c.add(down), m.add(down), l.add(down), e.add(down), v(0.62, 0.56, 0.48), STILL)
+    for side in [-1.0f32, 1.0f32] {
+        let ex = x + side * w * 0.5
+        let t = s.m.put(v(ex, y - 0.02, z - d * 0.5), v(side, 0.0, 0.0), wall, 0.95, wall_flag)
+        let _ = s.m.put(v(ex, y - 0.02, z + d * 0.5), v(side, 0.0, 0.0), wall, 0.95, wall_flag)
+        let _ = s.m.put(v(ex, y + rise - 0.06, z), v(side, 0.0, 0.0), wall, 0.8, wall_flag)
+        s.m.tri(t, t + 1u32, t + 2u32)
+        if s.d < 2 {
+            let q = x + side * hw
+            s.beam(v(q, y - drop - 0.05, z - hd), v(q, y + rise - 0.05, z), 0.085, WHITE, STILL)
+            s.beam(v(q, y - drop - 0.05, z + hd), v(q, y + rise - 0.05, z), 0.085, WHITE, STILL)
+        }
+    }
+    if s.d < 2 {
+        s.beam(a.add(v(0.0, -0.05, 0.0)), b.add(v(0.0, -0.05, 0.0)), 0.075, WHITE, STILL)
+        s.beam(c.add(v(0.0, -0.05, 0.0)), e.add(v(0.0, -0.05, 0.0)), 0.075, WHITE, STILL)
+        s.beam(l.add(v(0.0, 0.03, 0.0)), m.add(v(0.0, 0.03, 0.0)), 0.10, col.mul(0.92), flag)
+    }
+}
+
+/// A round bar between two points.
+pub fn Site.beam(mut s: Site, a: bloodshot.V3, b: bloodshot.V3, r: f32, c: bloodshot.V3, flag: f32) {
+    let t = bloodshot.Mesh3D {}
+    t.push_tube(a, b, bloodshot.TubeOptions { r0: r, r1: r, segments: if s.d == 0 { 7 } else { 4 }, cap: s.d == 0 })
+    s.m.add(t, c, flag)
+}
+
+/// A window (or shutter) on a wall facing -z (`turn` 0), +z (2), +x (1) or -x (3).
+pub fn Site.window(mut s: Site, at: bloodshot.V3, turn: u64, w: f32, h: f32, frame: bloodshot.V3, pane: bloodshot.V3) {
+    let o = 0.045
+    let (fx, fz) = [(0.0f32, -1.0f32), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)][turn]
+    let side = v(-fz, 0.0, fx)
+    let out = v(fx, 0.0, fz)
+    let p = at.add(out.mul(o))
+    let (l, r) = (p.sub(side.mul(w * 0.5)), p.add(side.mul(w * 0.5)))
+    let up = v(0.0, h, 0.0)
+    s.quad(l, r, r.add(up), l.add(up), pane, STILL)
+    if s.d > 0 { return }
+    let t = 0.055
+    s.slat(l, l.add(up), t, frame)
+    s.slat(r, r.add(up), t, frame)
+    s.slat(l.add(up), r.add(up), t * 1.25, frame)
+    s.slat(l.sub(side.mul(0.08)), r.add(side.mul(0.08)), t * 1.4, frame)
+    s.slat(p, p.add(up), t * 0.55, frame)
+    s.slat(l.add(up.mul(0.52)), r.add(up.mul(0.52)), t * 0.55, frame)
+}
+
+/// A square bar between two points.
+pub fn Site.slat(mut s: Site, a: bloodshot.V3, b: bloodshot.V3, half: f32, c: bloodshot.V3) {
+    let t = bloodshot.Mesh3D {}
+    t.push_strut(a, b, half, half)
+    s.m.add(t, c, STILL)
+}
+
+/// A lanai post with a foot and a capital.
+pub fn Site.post(mut s: Site, x: f32, z: f32, y0: f32, y1: f32, half: f32, c: bloodshot.V3) {
+    s.block(v(x - half, y0, z - half), v(x + half, y1, z + half), 0.03, c, STILL)
+    if s.d > 0 { return }
+    let k = half * 1.55
+    s.block(v(x - k, y0, z - k), v(x + k, y0 + 0.16, z + k), 0.03, c, STILL)
+    s.block(v(x - k, y1 - 0.34, z - k), v(x + k, y1 - 0.20, z + k), 0.03, c, STILL)
+}
+
+/// A rail with balusters between two points at floor height.
+pub fn Site.rail(mut s: Site, a: bloodshot.V3, b: bloodshot.V3, tall: f32, c: bloodshot.V3) {
+    let up = v(0.0, tall, 0.0)
+    let low = v(0.0, 0.14, 0.0)
+    if s.d == 2 { return }
+    s.slat(a.add(up), b.add(up), 0.055, c)
+    if s.d == 1 {
+        s.quad(a.add(low), b.add(low), b.add(up.mul(0.86)), a.add(up.mul(0.86)), c.mul(0.80), STILL)
+        return
+    }
+    s.slat(a.add(low), b.add(low), 0.045, c)
+    let n = std.num.max((b.sub(a).length() / 0.24).to_u64(), 2u64)
+    for k in 1..n {
+        let p = a.lerp(b, k.to_f32() / n.to_f32())
+        s.slat(p.add(low), p.add(up), 0.026, c)
+    }
+}
+
+/// Steps rising toward +z from `z0`, `n` of them, from y 0 to `top`.
+pub fn Site.steps(mut s: Site, x: f32, z1: f32, w: f32, top: f32, n: u64, c: bloodshot.V3) {
+    if s.d == 2 { return }
+    for k in 0..n {
+        let t = (k + 1).to_f32() / n.to_f32()
+        s.block(v(x - w * 0.5, 0.0, z1 - (n - k).to_f32() * 0.32), v(x + w * 0.5, top * t, z1 - (n - k - 1).to_f32() * 0.32), 0.03, c, STILL)
+    }
+}
+
+/// A cloth or metal awning over a front that faces -z.
+pub fn Site.awning(mut s: Site, x0: f32, x1: f32, z: f32, y: f32, out: f32, drop: f32, a: bloodshot.V3, b: bloodshot.V3) {
+    let n = if s.d == 0 { std.num.max(((x1 - x0) / 0.46).to_u64(), 2u64) } else { 2u64 }
+    for k in 0..n {
+        let u0 = mix(x0, x1, k.to_f32() / n.to_f32())
+        let u1 = mix(x0, x1, (k + 1).to_f32() / n.to_f32())
+        let c = if k % 2 == 0 { a } else { b }
+        s.quad(v(u0, y - drop, z - out), v(u1, y - drop, z - out), v(u1, y, z), v(u0, y, z), c, STILL)
+        if s.d == 0 { s.quad(v(u0, y - drop - 0.24, z - out), v(u1, y - drop - 0.24, z - out), v(u1, y - drop, z - out), v(u0, y - drop, z - out), c.mul(0.94), STILL) }
+    }
+}
+
+priv fn cell_hash(i: i32, j: i32, k: u32) -> f32 {
+    let n = (i.to_i64() * 374761393i64 + j.to_i64() * 668265263i64 + k.to_i64() * 974634777i64) & 0x7fffffffi64
+    let d = Dice { at: n.to_u32() }
+    let _ = d.roll()
+    d.roll()
+}
+
+/// Distance to the edge between stones, and a number for the stone, on a wall of rough courses.
+pub fn stone(u: f32, w: f32) -> (f32, f32) {
+    let (i, j) = (std.f32.floor(u).to_i32(), std.f32.floor(w).to_i32())
+    let near = 9.0
+    let next = 9.0
+    let id = 0.0
+    for a in -1i32..=1i32 { for b in -1i32..=1i32 {
+        let (ci, cj) = (i + a, j + b)
+        let x = ci.to_f32() + 0.5 + (cell_hash(ci, cj, 1u32) - 0.5) * 0.72 - u
+        let y = cj.to_f32() + 0.5 + (cell_hash(ci, cj, 2u32) - 0.5) * 0.62 - w
+        let d = std.f32.sqrt(x * x + y * y)
+        if d < near { next = near; near = d; id = cell_hash(ci, cj, 3u32) } else if d < next { next = d }
+    } }
+    (next - near, id)
+}
+
+/// Cuts a polygon with the line halfway to a neighbouring stone, keeping `gap` of mortar.
+priv fn cut(shape: Vec<(f32, f32)>, nx: f32, ny: f32, reach: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    for i in 0..shape.len() {
+        let p = shape[i]
+        let q = shape[(i + 1) % shape.len()]
+        let (dp, dq) = (p.0 * nx + p.1 * ny - reach, q.0 * nx + q.1 * ny - reach)
+        if dp <= 0.0 { out.push(p) }
+        if (dp < 0.0 && dq > 0.0) || (dp > 0.0 && dq < 0.0) {
+            let t = dp / (dp - dq)
+            out.push((mix(p.0, q.0, t), mix(p.1, q.1, t)))
+        }
+    }
+    out
+}
+
+/// The middle of stone `i` in course `j`.
+priv fn heart(i: i32, j: i32, salt: u32, cw: f32, ch: f32) -> (f32, f32) {
+    let shift = if j % 2i32 == 0i32 { 0.25 } else { -0.25 }
+    ((i.to_f32() + 0.5 + shift + (cell_hash(i, j, salt) - 0.5) * 0.55) * cw, (j.to_f32() + 0.5 + (cell_hash(i, j, salt + 77u32) - 0.5) * 0.5) * ch)
+}
+
+/// Fits rounded stones into the sheet `long` by `tall` that starts at `a` and runs along `along` and `up`.
+/// Every stone is its own domed pebble with mortar around it.
+priv fn Site.fitted(mut s: Site, a: bloodshot.V3, along: bloodshot.V3, up: bloodshot.V3, out: bloodshot.V3, long: f32, tall: f32, size: f32, bulge: f32, dark: bloodshot.V3, light: bloodshot.V3) {
+    let (cw, ch) = (size * 1.18, size * 0.92)
+    let salt = std.f32.abs(a.x * 7.0 + a.z * 13.0 + out.x * 31.0 + out.z * 17.0).to_u32() & 1023u32
+    let gap = size * 0.045
+    for j in -1i32..=(tall / ch).to_i32() + 1i32 { for i in -1i32..=(long / cw).to_i32() + 1i32 {
+        let m = heart(i, j, salt, cw, ch)
+        let shape: Vec<(f32, f32)> = [(-size, -size), (size, -size), (size, size), (-size, size)]
+        for q in -1i32..=1i32 { for p in -2i32..=2i32 {
+            if p == 0i32 && q == 0i32 { continue }
+            let o = heart(i + p, j + q, salt, cw, ch)
+            let (dx, dy) = (o.0 - m.0, o.1 - m.1)
+            let len = std.f32.max(std.f32.sqrt(dx * dx + dy * dy), 0.01)
+            shape = cut(shape, dx / len, dy / len, len * 0.5 - gap)
+        } }
+        shape = cut(shape, -1.0, 0.0, m.0)
+        shape = cut(shape, 1.0, 0.0, long - m.0)
+        shape = cut(shape, 0.0, -1.0, m.1)
+        shape = cut(shape, 0.0, 1.0, tall - m.1)
+        if shape.len() < 3 { continue }
+        let (mx, my) = (0.0f32, 0.0f32)
+        for p in shape { mx += p.0 / shape.len().to_f32(); my += p.1 / shape.len().to_f32() }
+        let reach = 0.0f32
+        for p in shape { reach = std.f32.max(reach, std.f32.sqrt((p.0 - mx) * (p.0 - mx) + (p.1 - my) * (p.1 - my))) }
+        if reach < size * 0.12 { continue }
+        let tone = cell_hash(i, j, 31u32)
+        let c = dark.lerp(light, tone).mul(mix(0.93, 1.08, cell_hash(i, j, 32u32)))
+        let high = bulge * mix(0.75, 1.2, cell_hash(i, j, 33u32)) * std.f32.min(reach / (size * 0.55), 1.0)
+        let base = a.add(along.mul(m.0)).add(up.mul(m.1))
+        let n = shape.len().to_u32()
+        let hub = s.m.put(base.add(along.mul(mx)).add(up.mul(my)).add(out.mul(high)), out, c.mul(1.06), 1.0, STILL)
+        let rings = if s.d == 0 { 2u64 } else { 1u64 }
+        for r in 0..rings { for k in 0..shape.len() {
+            let p = shape[k]
+            let (dx, dy) = (p.0 - mx, p.1 - my)
+            // Corners are pulled in, so stones look worn rather than cut.
+            let l = std.f32.sqrt(dx * dx + dy * dy)
+            let soft = mix(1.0, 0.86, ease(0.75, 1.1, l / reach))
+            let k0 = if rings == 1 { soft } else if r == 0 { soft * 0.72 } else { soft }
+            let h = if rings == 1 { 0.03 } else if r == 0 { high * 0.86 } else { -0.02 }
+            let tilt = if rings == 1 { 0.45 } else if r == 0 { 0.42 } else { 1.6 }
+            let side = along.mul(dx / std.f32.max(l, 0.01)).add(up.mul(dy / std.f32.max(l, 0.01)))
+            let _ = s.m.put(base.add(along.mul(mx + dx * k0)).add(up.mul(my + dy * k0)).add(out.mul(h)), out.add(side.mul(tilt)).unit(), if r + 1 == rings { c.mul(0.86) } else { c }, if r + 1 == rings { 0.66 } else { 0.97 }, STILL)
+        } }
+        for k in 0u32..n {
+            let e = (k + 1u32) % n
+            s.m.tri(hub, hub + 1u32 + k, hub + 1u32 + e)
+            if rings == 2 {
+                s.m.tri(hub + 1u32 + k, hub + 1u32 + n + k, hub + 1u32 + n + e)
+                s.m.tri(hub + 1u32 + k, hub + 1u32 + n + e, hub + 1u32 + e)
+            }
+        }
+    } }
+}
+
+/// A face of fitted stones from `a` to `b` at the foot and `tall` high, bulging outward.
+pub fn Site.stones(mut s: Site, a: bloodshot.V3, b: bloodshot.V3, tall: f32, lean: f32, size: f32, gap: bloodshot.V3, out: bloodshot.V3) {
+    let along = b.sub(a)
+    let long = along.length()
+    let top = v(0.0, tall, 0.0).sub(out.mul(lean))
+    s.quad(a, b, b.add(top), a.add(top), if s.d == 2 { BASALT.lerp(gap, 0.18) } else { gap }, STILL)
+    if s.d < 2 { s.fitted(a, along.mul(1.0 / long), top.mul(1.0 / tall), out, long, tall, size, size * 0.17, v(0.30, 0.255, 0.245), v(0.55, 0.47, 0.425)) }
+}
+
+/// A stone platform or wall: four stone faces and a flagged top.
+pub fn Site.platform(mut s: Site, lo: bloodshot.V3, hi: bloodshot.V3, size: f32, top: bloodshot.V3) {
+    let gap = v(0.13, 0.11, 0.11)
+    let h = hi.y - lo.y
+    let l = h * 0.10
+    s.stones(v(lo.x, lo.y, lo.z), v(hi.x, lo.y, lo.z), h, l, size, gap, v(0.0, 0.0, -1.0))
+    s.stones(v(hi.x, lo.y, lo.z), v(hi.x, lo.y, hi.z), h, l, size, gap, v(1.0, 0.0, 0.0))
+    s.stones(v(hi.x, lo.y, hi.z), v(lo.x, lo.y, hi.z), h, l, size, gap, v(0.0, 0.0, 1.0))
+    s.stones(v(lo.x, lo.y, hi.z), v(lo.x, lo.y, lo.z), h, l, size, gap, v(-1.0, 0.0, 0.0))
+    // The top is stones too, seen from above.
+    s.quad(v(lo.x + l, hi.y, lo.z + l), v(hi.x - l, hi.y, lo.z + l), v(hi.x - l, hi.y, hi.z - l), v(lo.x + l, hi.y, hi.z - l), if s.d == 2 { top } else { top.mul(0.62) }, STILL)
+    if s.d < 2 { s.fitted(v(lo.x + l * 0.5, hi.y, lo.z + l * 0.5), v(1.0, 0.0, 0.0), v(0.0, 0.0, 1.0), v(0.0, 1.0, 0.0), hi.x - lo.x - l, hi.z - lo.z - l, size, size * 0.09, top.mul(0.88), top.mul(1.14)) }
+}
+
+/// The bowed line of a thatched roof, from the foot (0) to the ridge (1): how far out, and how far up.
+priv fn eave_out(d: f32, t: f32) -> f32 { d * 0.5 * (1.0 - std.f32.pow(t, 1.18)) + 0.20 * std.f32.sin(3.14159 * t) }
+priv fn eave_up(t: f32) -> f32 { mix(t, std.f32.sin(1.5708 * t), 0.35) }
+
+/// A point on the thatched slope: `u` along the ridge, `t` from the foot to the ridge, `off` above it.
+priv fn slope_at(x: f32, z: f32, y: f32, w: f32, d: f32, tall: f32, side: f32, u: f32, t: f32, off: f32) -> bloodshot.V3 {
+    let k = std.f32.clamp(t, 0.0, 1.0)
+    let out = eave_out(d, k)
+    let up = tall * eave_up(k) + std.f32.min(t, 0.0) * tall
+    v(x + (u - 0.5) * (w - 0.2 * w * k), y + up + off * 0.4, z + side * (out + off))
+}
+
+/// The hanging ends of the grass, bundle by bundle.
+priv fn Site.shag(mut s: Site, x: f32, z: f32, y: f32, w: f32, d: f32, tall: f32, side: f32, dark: bloodshot.V3, light: bloodshot.V3) {
+    let rows = std.num.max((tall / 0.46).to_u64(), 5u64)
+    let cols = (w / 0.17).to_u64()
+    for r in 0..rows { for c in 0..cols {
+        let h = cell_hash(c.to_i32(), r.to_i32(), 41u32)
+        let g = cell_hash(c.to_i32(), r.to_i32(), 42u32)
+        let t = (r.to_f32() + 1.0 + (g - 0.5) * 0.35) / rows.to_f32()
+        let u = (c.to_f32() + 0.5 + (h - 0.5) * 0.7) / cols.to_f32()
+        let half = 0.75 / cols.to_f32()
+        let low = t - (1.45 + 0.5 * h) / rows.to_f32()
+        let col = dark.lerp(light, 0.45 + 0.6 * g)
+        let n = v((h - 0.5) * 0.5, 0.55, side).unit()
+        let a = s.m.put(slope_at(x, z, y, w, d, tall, side, u - half, t, 0.05), n, col.mul(0.74), 0.8, STILL)
+        let _ = s.m.put(slope_at(x, z, y, w, d, tall, side, u + half, t, 0.05), n, col.mul(0.74), 0.8, STILL)
+        let _ = s.m.put(slope_at(x, z, y, w, d, tall, side, u - half * 0.75, mix(t, low, 0.6), 0.15), n, col, 1.0, STILL)
+        let _ = s.m.put(slope_at(x, z, y, w, d, tall, side, u + half * 0.75, mix(t, low, 0.6), 0.15), n, col, 1.0, STILL)
+        let _ = s.m.put(slope_at(x, z, y, w, d, tall, side, u + (h - 0.5) * half, low, 0.16 + 0.05 * g), n, col.mul(1.08), 1.0, STILL)
+        s.m.tri(a, a + 1u32, a + 3u32)
+        s.m.tri(a, a + 3u32, a + 2u32)
+        s.m.tri(a + 2u32, a + 3u32, a + 4u32)
+    } }
+}
+
+/// A steep thatched house: pili grass laid in rows, ridge along x, with a dark bound rim.
+pub fn Site.thatch(mut s: Site, x: f32, z: f32, y: f32, w: f32, d: f32, tall: f32) {
+    let light = v(0.80, 0.62, 0.39)
+    let dark = v(0.50, 0.35, 0.20)
+    let rows = [22u64, 9u64, 5u64][s.d]
+    let cols = [30u64, 8u64, 2u64][s.d]
+    for side in [-1.0f32, 1.0f32] {
+        let from = s.m.pos.len()
+        for r in 0..=rows {
+            let t = r.to_f32() / rows.to_f32()
+            // Swells a little, then turns over at the ridge.
+            let out = eave_out(d, t)
+            let up = tall * eave_up(t)
+            for c in 0..=cols {
+                let u = c.to_f32() / cols.to_f32()
+                let lip = if s.d == 0 { (if r % 3 == 0 { 0.11 } else if r % 3 == 1 { 0.05 } else { 0.0 }) } else { 0.04 }
+                let shag = if s.d == 0 { (cell_hash(c.to_i32(), r.to_i32(), 5u32) - 0.5) * 0.09 } else { 0.0 }
+                let tone = 0.35 + 0.65 * cell_hash(c.to_i32(), (r / 3).to_i32(), 7u32)
+                let col = dark.lerp(light, (if r % 3 == 2 && s.d == 0 { 0.35 } else { 0.95 }) * tone + 0.1)
+                let lean = mix(0.0, 0.10 * w, t) * (0.5 - u) * 2.0
+                let _ = s.m.put(v(x + mix(-w * 0.5, w * 0.5, u) + lean, y + up + shag * 0.5, z + side * (out + lip + shag)), v(0.0, 0.4, side), col, mix(0.7, 1.0, t), STILL)
+            }
+        }
+        let n = (cols + 1).to_u32()
+        for r in 0..rows.to_u32() { for c in 0..cols.to_u32() {
+            let i = from.to_u32() + r * n + c
+            s.m.tri(i, i + 1u32, i + n + 1u32)
+            s.m.tri(i, i + n + 1u32, i + n)
+        } }
+        s.m.smooth(from)
+        for i in from..s.m.pos.len() { if s.m.nrm[i].z * side + s.m.nrm[i].y < 0.0 { s.m.nrm[i] = s.m.nrm[i].mul(-1.0) } }
+        if s.d == 0 { s.shag(x, z, y, w, d, tall, side, dark, light) }
+    }
+    // The two gable ends, and the thick rim that binds them.
+    for end in [-1.0f32, 1.0f32] {
+        let hub = s.m.put(v(x + end * w * 0.46, y + tall * 0.35, z), v(end, 0.0, 0.0), dark.lerp(light, 0.35), 0.8, STILL)
+        let n = 2 * rows + 1
+        let rim: Vec<Joint> = []
+        for k in 0..n {
+            let t = if k <= rows { k.to_f32() / rows.to_f32() } else { (n - 1 - k).to_f32() / rows.to_f32() }
+            let side = if k <= rows { -1.0 } else { 1.0 }
+            let out = eave_out(d, t)
+            let p = v(x + end * (w * 0.5 - 0.10 * w * t), y + tall * eave_up(t), z + side * out)
+            let _ = s.m.put(p, v(end, 0.0, 0.0), dark.lerp(light, 0.25 + 0.3 * cell_hash(k.to_i32(), 3i32, 9u32)), 0.9, STILL)
+            if k % (if s.d == 0 { 2 } else { 3 }) == 0 { rim.push(joint(p, 0.17)) }
+        }
+        for k in 0..(n - 1).to_u32() { s.m.tri(hub, hub + 1u32 + k, hub + 2u32 + k) }
+        if s.d < 2 { s.m.limb(rim, if s.d == 0 { 6 } else { 3 }, v(0.30, 0.20, 0.13), v(0.42, 0.29, 0.18), 0.10) }
+    }
+    if s.d < 2 { s.m.limb([joint(v(x - w * 0.42, y + tall + 0.02, z), 0.19), joint(v(x, y + tall + 0.05, z), 0.17), joint(v(x + w * 0.42, y + tall + 0.02, z), 0.19)], 6, v(0.30, 0.20, 0.13), v(0.42, 0.29, 0.18), 0.12) }
+}
+
+/// Upright poles side by side: the palisade of a sacred place.
+pub fn Site.palisade(mut s: Site, a: bloodshot.V3, b: bloodshot.V3, tall: f32) {
+    let long = b.sub(a).length()
+    if s.d == 2 { s.quad(a, b, b.add(v(0.0, tall * 0.9, 0.0)), a.add(v(0.0, tall * 0.9, 0.0)), OLD_WOOD.mul(0.85), STILL); return }
+    let n = (long / (if s.d == 0 { 0.21 } else { 0.5 })).to_u64()
+    for k in 0..=n {
+        let p = a.lerp(b, k.to_f32() / n.to_f32())
+        let h = tall * (0.86 + 0.22 * cell_hash(k.to_i32(), (a.x * 3.0 + a.z).to_i32(), 11u32))
+        let r = if s.d == 0 { 0.085 } else { 0.2 }
+        let c = OLD_WOOD.mul(0.82 + 0.3 * cell_hash(k.to_i32(), 5i32, 12u32))
+        s.m.limb([joint(p.sub(v(0.0, 0.1, 0.0)), r), joint(p.add(v(0.0, h - 0.10, 0.0)), r), joint(p.add(v(0.0, h, 0.0)), r * 0.35)], if s.d == 0 { 5 } else { 4 }, c.mul(0.85), c, 0.0)
+    }
+}
+
+/// A tall standing carved post, kept plain on purpose: these figures are sacred and are not copied.
+pub fn Site.carved(mut s: Site, x: f32, z: f32, y: f32, tall: f32) {
+    let rings: Vec<Joint> = []
+    let n = [13u64, 5u64, 1u64][s.d]
+    for k in 0..=n {
+        let t = k.to_f32() / n.to_f32()
+        let r = 0.15 * (1.0 + (if s.d == 0 { 0.26 * std.f32.sin(t * 25.0) } else { 0.1 })) * mix(1.0, 1.18, t)
+        rings.push(joint(v(x, y + t * tall, z), r))
+    }
+    s.m.limb(rings, if s.d == 0 { 8 } else { 4 }, OLD_WOOD.mul(0.62), OLD_WOOD.mul(1.0), 0.0)
+    if s.d == 0 { s.m.cushion(v(x, y + tall - 0.03, z), 0.19, 0.17, 2, 8, 0.0, OLD_WOOD.mul(0.7), OLD_WOOD, STILL, 0.0) }
+}

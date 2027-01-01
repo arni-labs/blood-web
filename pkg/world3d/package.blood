@@ -1,0 +1,12 @@
+/// Real places as walkable 3D worlds: a map grid in metres, streamed height and material tiles,
+/// stylised terrain, sea, sky and planted models. A game brings its own baked tiles and rules.
+Package {
+    name: "world3d"
+    src: "."
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "web" }
+        Dep { name: "game3d" }
+    ]
+}

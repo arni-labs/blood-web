@@ -1,0 +1,13 @@
+/// Bakes the real Big Island (elevation, land cover, map) into the game's stylised terrain tiles.
+Package {
+    name: "kona_bake"
+    src: "."
+    entry: "kona_bake.main"
+    caps: [.Fs, .Stdio, .Env, .Scheduler]
+    test_caps: []
+    deps: [
+        Dep { name: "web" }
+        Dep { name: "game3d" }
+        Dep { name: "world3d" }
+    ]
+}

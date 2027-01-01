@@ -1,0 +1,379 @@
+/// Holds the tiles near the camera, asks for the ones that are missing, and draws the ground and sea.
+///
+/// A tile is replaced by its four children only when all four are there, so there is never a hole.
+namespace world3d
+
+/// GPU names: textures and buffers 1000.. belong to the world.
+pub const TEX_LAVA: u32 = 1000u32
+pub const TEX_TURF: u32 = 1001u32
+pub const TEX_CROWN: u32 = 1002u32
+pub const TEX_BLANK: u32 = 1003u32
+pub const TEX_SHADOW: u32 = 1004u32
+pub const FBO_SHADOW: u32 = 1004u32
+const TEX_TILES: u32 = 1100u32
+const BUF_GRID: u32 = 1000u32
+const BUF_GRID_IDX: u32 = 1010u32
+pub const PROG_SKY: u32 = 1000u32
+const PROG_TERRAIN: u32 = 1001u32
+const PROG_SEA: u32 = 1002u32
+
+/// Samples skipped by each grid: every one, every second, every fourth, every sixteenth.
+const GRID_STEPS: [u64; 4] = [1u64, 2u64, 4u64, 16u64]
+
+@derive(web.Wire)
+pub struct Slot {
+    pub key: u64
+    /// Which of the reserved textures it uses.
+    pub seat: u32
+    pub tile: Tile
+    pub hi: f32
+    /// Lowest and highest shore values, to tell sea tiles from land tiles.
+    pub has_sea: bool
+    pub has_land: bool
+}
+
+@derive(web.Wire)
+pub struct Parcel { pub key: u64, pub bytes: Vec<u8>, pub next: u32 }
+
+/// How much the view needs a group: 0 is at your feet, larger is farther, and `NOT_NEEDED` can go.
+@derive(Copy, web.Wire)
+pub struct Want { pub rank: f32, pub key: u64 }
+pub const NOT_NEEDED: f32 = 1000.0f32
+
+@derive(web.Wire)
+pub struct Terrain {
+    pub ready: bool
+    /// Groups that exist, sorted.
+    pub groups: Vec<u64>
+    pub slots: Vec<Slot>
+    /// Groups whose four children are all in place.
+    pub whole: Vec<Want>
+    pub asked: Vec<u64>
+    pub wanted: Vec<Want>
+    pub parcels: Vec<Parcel>
+    pub free: Vec<u32>
+    pub grids: Vec<u32>
+    /// Most tiles kept at once.
+    pub room: u64
+}
+
+/// A camera in world metres. `yaw` 0 looks north and grows clockwise; `pitch` is up.
+@derive(Copy, web.Wire)
+pub struct Eye {
+    pub x: f64
+    pub y: f64
+    pub h: f32
+    /// Height over the ground right here.
+    pub above: f32
+    pub yaw: f32
+    pub pitch: f32
+    pub fov: f32
+    pub aspect: f32
+}
+
+@derive(Copy, web.Wire)
+pub struct Weather {
+    pub sun: game3d.Vec3
+    pub sun_col: game3d.Vec3
+    pub sky_col: game3d.Vec3
+    pub haze: game3d.Vec3
+    pub haze_per_m: f32
+    pub cloud_shade: f32
+    /// 0 for a fair sky, 1 under a closed deck of storm cloud.
+    pub storm: f32
+    /// Where molten rock lies open: metres on the map, and how far its seams reach (0 for none).
+    pub vent_x: f64
+    pub vent_y: f64
+    pub vent_reach: f32
+    pub vent_floor: f32
+}
+
+/// Golden morning on the Kona coast: a warm sun in the south-east, light sea haze.
+pub fn Weather.morning() -> Weather {
+    Weather {
+        sun: game3d.vec3(0.50f32, 0.44f32, 0.60f32).norm(), sun_col: game3d.vec3(3.20f32, 2.42f32, 1.50f32),
+        sky_col: game3d.vec3(0.66f32, 0.76f32, 1.00f32), haze: game3d.vec3(0.68f32, 0.73f32, 0.86f32),
+        haze_per_m: 0.000034f32, cloud_shade: 0.8f32, storm: 0.0f32,
+        vent_x: 0.0, vent_y: 0.0, vent_reach: 0.0f32, vent_floor: 0.0f32,
+    }
+}
+
+pub fn key_of(k: TileKey) -> u64 { (k.level.to_u64() << 48u64) | (k.i.to_u64() << 24u64) | k.j.to_u64() }
+pub fn key_from(v: u64) -> TileKey {
+    TileKey { level: (v >> 48u64).to_u32(), i: ((v >> 24u64) & 0xffffffu64).to_u32(), j: (v & 0xffffffu64).to_u32() }
+}
+const ROOT_PARCEL: u64 = 0xffff000000000000u64
+
+pub fn Terrain.new(room: u64) -> Terrain {
+    let free: Vec<u32> = Vec.new()
+    for i in 0..room.to_u32() { free.push(room.to_u32() - 1u32 - i) }
+    Terrain {
+        ready: false, groups: Vec.new(), slots: Vec.new(), whole: Vec.new(), asked: Vec.new(), wanted: Vec.new(),
+        parcels: Vec.new(), free: move free, grids: Vec.new(), room: room,
+    }
+}
+
+/// Reads `tiles.bin`: the groups that exist.
+pub fn Terrain.set_list(mut t: Terrain, b: [u8]) {
+    if b.len() < 4u64 { return }
+    let n = std.num.min(read_u32(b, 0u64).to_u64(), (b.len() - 4u64) / 5u64)
+    t.groups.clear()
+    for i in 0..n {
+        let at = 4u64 + i * 5u64
+        t.groups.push(key_of(TileKey {
+            level: b[at].to_u32(),
+            i: b[at + 1u64].to_u32() | (b[at + 2u64].to_u32() << 8u32),
+            j: b[at + 3u64].to_u32() | (b[at + 4u64].to_u32() << 8u32),
+        }))
+    }
+    t.groups.sort()
+}
+
+pub fn child_of(p: TileKey, c: u32) -> TileKey {
+    TileKey { level: p.level + 1u32, i: p.i * 2u32 + (c & 1u32), j: p.j * 2u32 + (c >> 1u32) }
+}
+
+priv fn has(list: [u64], v: u64) -> bool {
+    let lo = 0u64
+    let hi = list.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2u64
+        if list[mid] < v { lo = mid + 1u64 } else { hi = mid }
+    }
+    lo < list.len() && list[lo] == v
+}
+
+pub fn Terrain.slot_of(t: Terrain, key: u64) -> Option<u64> {
+    for i in 0..t.slots.len() { if t.slots[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// Keeps fewer tiles, for devices with little graphics memory. Call it before any tile is here.
+pub fn Terrain.limit(mut t: Terrain, room: u64) {
+    t.room = std.num.min(t.room, room)
+    let most = t.room.to_u32()
+    t.free.retain { seat => seat < most }
+}
+
+/// File name of the next group worth fetching, nearest first; `.None` when nothing is missing or
+/// when everything already held matters more.
+pub fn Terrain.next_file(mut t: Terrain) -> Option<(u64, str)> {
+    if !t.ready { return .None }
+    let best: Option<Want> = .None
+    for w in t.wanted {
+        if t.asked.contains(w.key) { continue }
+        if best is .Some(b) && b.rank <= w.rank { continue }
+        best = .Some(w)
+    }
+    let .Some(b) = best else { return .None }
+    // Four seats for every file on its way.
+    let coming = (t.asked.len() - t.whole.len()) * 4u64 + 4u64
+    while t.free.len() < coming { if !t.drop_least(b.rank + 0.25f32) { return .None } }
+    t.asked.push(b.key)
+    let k = key_from(b.key)
+    .Some((b.key, "t_${k.level}_${k.i}_${k.j}.bin"))
+}
+
+/// Takes a fetched file. Its tiles are unpacked one per frame, so that nothing stutters.
+pub fn Terrain.receive(mut t: Terrain, key: u64, move bytes: Vec<u8>) { t.parcels.push(Parcel { key: key, bytes: move bytes, next: 0u32 }) }
+pub fn Terrain.receive_root(mut t: Terrain, move bytes: Vec<u8>) { t.parcels.push(Parcel { key: ROOT_PARCEL, bytes: move bytes, next: 0u32 }) }
+
+/// Lets a group be asked for again after a failed fetch.
+pub fn Terrain.forget(mut t: Terrain, key: u64) { t.asked.retain { k => k != key } }
+
+pub fn Terrain.upload_basics(mut t: Terrain, mut g: web.GpuBuf) {
+    g.create_texture_rgba(TEX_LAVA, 512u32, 512u32, lava_texture(512u64), true, true)
+    g.texture_mips(TEX_LAVA)
+    g.create_texture_rgba(TEX_TURF, 512u32, 512u32, turf_texture(512u64), true, true)
+    g.texture_mips(TEX_TURF)
+    g.create_texture_rgba(TEX_CROWN, 512u32, 512u32, crown_texture(512u64), true, true)
+    g.texture_mips(TEX_CROWN)
+    g.create_texture_rgba(TEX_BLANK, 1u32, 1u32, [0u8, 0u8, 255u8, 0u8], false, false)
+    g.create_depth_fbo(FBO_SHADOW, TEX_SHADOW, 2048u32, 2048u32)
+    g.create_frag_program(PROG_SKY, with_light(SKY_FRAG))
+    g.create_program(PROG_TERRAIN, TERRAIN_VERT, with_light(TERRAIN_FRAG))
+    g.create_program(PROG_SEA, TERRAIN_VERT, with_light(SEA_FRAG))
+    t.grids.clear()
+    for i in 0..4u64 {
+        let (v, idx) = grid_mesh(GRID_STEPS[i])
+        t.grids.push((idx.len() / 4u64).to_u32())
+        g.create_buffer(BUF_GRID + i.to_u32(), v, false)
+        g.create_index_buffer(BUF_GRID_IDX + i.to_u32(), idx, false)
+    }
+}
+
+pub fn with_light(src: str) -> str { src.replace("//LIGHT", LIGHT_GLSL).replace("//SHADOW", SHADOW_GLSL) }
+
+/// A square of samples with a skirt that hangs down along each edge and hides hairline gaps.
+priv fn grid_mesh(step: u64) -> (Vec<u8>, Vec<u8>) {
+    let n = TILE_CELLS / step + 1u64
+    let v = std.bytes.Bytes.with_capacity((n * n + n * 4u64) * 12u64)
+    let idx = std.bytes.Bytes.with_capacity(n * n * 24u64)
+    for r in 0..n { for c in 0..n { put_point(mut v, c * step, r * step, 0.0f32) } }
+    for r in 0..n - 1u64 {
+        for c in 0..n - 1u64 {
+            let a = (r * n + c).to_u32()
+            let up = a + n.to_u32()
+            for k in [a, a + 1u32, up + 1u32, a, up + 1u32, up] { idx.push_u32_le(k) }
+        }
+    }
+    for side in 0..4u64 {
+        let first = (n * n + side * n).to_u32()
+        for k in 0..n {
+            let (c, r) = rim(side, k, n)
+            put_point(mut v, c * step, r * step, 1.0f32)
+            if k == 0u64 { continue }
+            let (pc, pr) = rim(side, k - 1u64, n)
+            let a = (pr * n + pc).to_u32()
+            let b = (r * n + c).to_u32()
+            let da = first + k.to_u32() - 1u32
+            for q in [a, da, b, b, da, da + 1u32] { idx.push_u32_le(q) }
+        }
+    }
+    (std.bytes.Bytes.into_vec(move v), std.bytes.Bytes.into_vec(move idx))
+}
+
+priv fn rim(side: u64, k: u64, n: u64) -> (u64, u64) {
+    if side == 0u64 { (k, 0u64) } else if side == 1u64 { (n - 1u64, k) } else if side == 2u64 { (n - 1u64 - k, n - 1u64) } else { (0u64, n - 1u64 - k) }
+}
+
+priv fn put_point(mut v: std.bytes.Bytes, c: u64, r: u64, z: f32) {
+    v.push_u32_le(std.f32.to_bits(c.to_f32()))
+    v.push_u32_le(std.f32.to_bits(r.to_f32()))
+    v.push_u32_le(std.f32.to_bits(z))
+}
+
+/// Unpacks at most one waiting tile and hands it to the GPU.
+pub fn Terrain.unpack_one(mut t: Terrain, grid: Grid, mut g: web.GpuBuf) {
+    if t.parcels.is_empty() { return }
+    let p = t.parcels[0].key
+    if p == ROOT_PARCEL {
+        let root = whole_tile(t.parcels[0].bytes)
+        drop_first(mut t.parcels)
+        if move root is .Some(tile) { t.seat_tile(grid, 0u64, move tile, mut g); t.ready = true }
+        return
+    }
+    let parent = key_from(p)
+    let c = t.parcels[0].next
+    let part = tile_of_group(t.parcels[0].bytes, c.to_u64())
+    if move part is .Some(tile) { t.seat_tile(grid, key_of(child_of(parent, c)), move tile, mut g) }
+    if c == 3u32 {
+        drop_first(mut t.parcels)
+        t.whole.push(Want { rank: 0.0f32, key: p })
+    } else { t.parcels[0].next = c + 1u32 }
+}
+
+priv fn drop_first(mut list: Vec<Parcel>) { let _ = list.remove(0u64) catch { std.NotFound { .. } => return } }
+
+priv fn tile_of_group(b: [u8], n: u64) -> Option<Tile> {
+    let part = group_tile(b, n) catch { TileError.NotATile => return .None, TileError.Damaged => return .None }
+    if part.is_empty() { .None } else { whole_tile(part) }
+}
+
+priv fn whole_tile(b: [u8]) -> Option<Tile> {
+    let tile = Tile.decode(b) catch { TileError.NotATile => return .None, TileError.Damaged => return .None }
+    .Some(move tile)
+}
+
+priv fn Terrain.seat_tile(mut t: Terrain, grid: Grid, key: u64, move tile: Tile, mut g: web.GpuBuf) {
+    let seat = t.free.pop() catch { std.NotFound { .. } => return }
+    let hi = tile.low
+    let sea = false
+    let land = false
+    for i in 0..TILE_AREA {
+        let h = tile.node_height(i % TILE_NODES, i / TILE_NODES)
+        hi = std.f32.max(hi, h)
+        if tile.relief[i * 4u64 + 3u64] < 128u8 { sea = true } else { land = true }
+    }
+    let gap = grid.spacing(key_from(key).level).to_f32()
+    let (relief, lay) = gpu_layers(tile, gap)
+    let n = TILE_NODES.to_u32()
+    let base = TEX_TILES + seat * 3u32
+    g.create_texture_rgba(base, n, n, relief, false, false)
+    g.create_texture_rgba(base + 1u32, n, n, tile.ground, true, false)
+    g.texture_mips(base + 1u32)
+    g.create_texture_rgba(base + 2u32, n, n, lay, true, false)
+    g.texture_mips(base + 2u32)
+    t.slots.push(Slot { key: key, seat: seat, tile: move tile, hi: hi, has_sea: sea, has_land: land })
+}
+
+/// What the shaders read: heights with water depth, and slopes with road and shore distance.
+priv fn gpu_layers(t: Tile, gap: f32) -> (Vec<u8>, Vec<u8>) {
+    let relief: Vec<u8> = Vec.filled(TILE_AREA * 4u64, 0u8)
+    let lay: Vec<u8> = Vec.filled(TILE_AREA * 4u64, 0u8)
+    for r in 0..TILE_NODES {
+        for c in 0..TILE_NODES {
+            let at = (r * TILE_NODES + c) * 4u64
+            let h = t.node_height(c, r)
+            relief[at] = t.relief[at]
+            relief[at + 1u64] = t.relief[at + 1u64]
+            relief[at + 2u64] = unit_byte(std.f32.sqrt(std.f32.clamp(-h / 60.0f32, 0.0f32, 1.0f32)))
+            let west = if c == 0u64 { h } else { t.node_height(c - 1u64, r) }
+            let east = if c == TILE_CELLS { h } else { t.node_height(c + 1u64, r) }
+            let south = if r == 0u64 { h } else { t.node_height(c, r - 1u64) }
+            let north = if r == TILE_CELLS { h } else { t.node_height(c, r + 1u64) }
+            let ew = if c == 0u64 || c == TILE_CELLS { gap } else { gap * 2.0f32 }
+            let ns = if r == 0u64 || r == TILE_CELLS { gap } else { gap * 2.0f32 }
+            let nx = -(east - west) / ew
+            let ny = -(north - south) / ns
+            let k = 1.0f32 / std.f32.sqrt(nx * nx + ny * ny + 1.0f32)
+            lay[at] = unit_byte(nx * k * 0.5f32 + 0.5f32)
+            lay[at + 1u64] = unit_byte(ny * k * 0.5f32 + 0.5f32)
+            lay[at + 2u64] = t.relief[at + 2u64]
+            lay[at + 3u64] = t.relief[at + 3u64]
+        }
+    }
+    (move relief, move lay)
+}
+
+pub fn Terrain.is_whole(t: Terrain, key: u64) -> Option<u64> {
+    for i in 0..t.whole.len() { if t.whole[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// Frees the least needed group, all four tiles together, if it matters less than `rank`.
+priv fn Terrain.drop_least(mut t: Terrain, rank: f32) -> bool {
+    let worst: Option<(u64, f32)> = .None
+    for i in 0..t.whole.len() {
+        let w = t.whole[i]
+        if w.rank <= rank { continue }
+        if worst is .Some(o) && o.1 >= w.rank { continue }
+        let p = key_from(w.key)
+        let inner = false
+        for c in 0..4u32 { if t.asked.contains(key_of(child_of(p, c))) { inner = true } }
+        if !inner { worst = .Some((i, w.rank)) }
+    }
+    let .Some(w) = worst else { return false }
+    let gone = t.whole.remove(w.0) catch { std.NotFound { .. } => return false }
+    t.asked.retain { k => k != gone.key }
+    let p = key_from(gone.key)
+    for c in 0..4u32 {
+        if t.slot_of(key_of(child_of(p, c))) is .Some(s) {
+            let old = t.slots.remove(s) catch { std.NotFound { .. } => return false }
+            t.free.push(old.seat)
+        }
+    }
+    true
+}
+
+/// Ground height in metres (0 at sea) from the finest tile that is here.
+pub fn Terrain.height(t: Terrain, grid: Grid, x: f64, y: f64) -> f32 {
+    match t.finest(grid, x, y) { .Some(f) => t.slots[f.0].tile.height_at(f.1, f.2), .None => 0.0f32 }
+}
+
+/// Slot index of the finest tile over a point, and the point's place in it (0..1).
+pub fn Terrain.finest(t: Terrain, grid: Grid, x: f64, y: f64) -> Option<(u64, f32, f32)> {
+    let best: Option<(u64, f32, f32)> = .None
+    let deepest = 0u32
+    for i in 0..t.slots.len() {
+        let k = key_from(t.slots[i].key)
+        if best is .Some(_) && k.level <= deepest { continue }
+        let side = grid.side(k.level)
+        let u = x / side - k.i.to_f64()
+        let v = y / side - k.j.to_f64()
+        if u < 0.0 || v < 0.0 || u > 1.0 || v > 1.0 { continue }
+        deepest = k.level
+        best = .Some((i, u.to_f32(), v.to_f32()))
+    }
+    best
+}

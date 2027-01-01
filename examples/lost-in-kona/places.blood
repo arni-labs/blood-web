@@ -1,0 +1,126 @@
+/// Where each Temper zone really is on the Big Island, and what there is to see.
+namespace kona3d
+
+pub struct Spot {
+    /// Temper's title for the zone.
+    pub title: str
+    /// The real place, and the ground its crops grow on.
+    pub name: str
+    pub lat: f64
+    pub lon: f64
+    /// The view on arrival: which way it looks (degrees from north), how far back it stands from the
+    /// place, and how high above the ground there.
+    pub face: f32
+    pub back: f32
+    pub above: f32
+    pub note: str
+}
+
+const SPOTS: [Spot; 19] = [
+    Spot { title: "Mauna Loa Crown", name: "Mokuʻāweoweo, Mauna Loa", lat: 19.46601, lon: -155.6055, face: 60.0f32, back: 60.0f32, above: 17.0f32,
+        note: "The summit caldera of the largest active volcano on Earth, 4 km above the sea." },
+    Spot { title: "Kealakekua Mist Slope", name: "Kealakekua uplands", lat: 19.5, lon: -155.895, face: 245.0f32, back: 64.0f32, above: 22.0f32,
+        note: "Cloud builds against this slope most afternoons and waters the farms below." },
+    Spot { title: "Kaʻū Ash Field", name: "Kaʻū Desert", lat: 19.335, lon: -155.37, face: 335.0f32, back: 60.0f32, above: 14.0f32,
+        note: "Ash from Kīlauea, blown downwind. Footprints in it are more than two centuries old." },
+    Spot { title: "Kīlauea Overlook", name: "Uēkahuna, Kīlauea", lat: 19.42245, lon: -155.28529, face: 130.0f32, back: 60.0f32, above: 16.0f32,
+        note: "The highest point on Kīlauea's rim looks straight down into the caldera." },
+    Spot { title: "Saddle Wind Gap", name: "Pōhakuloa, the Saddle", lat: 19.705, lon: -155.495, face: 4.0f32, back: 60.0f32, above: 14.0f32,
+        note: "Wind squeezes between Mauna Kea and Mauna Loa, 2,000 m up." },
+    Spot { title: "Hualālai Canopy", name: "Summit of Hualālai", lat: 19.6888, lon: -155.8645, face: 285.0f32, back: 60.0f32, above: 16.0f32,
+        note: "Craters hidden in forest, high over Kailua. It last erupted in 1801." },
+    Spot { title: "Holualoa Terraces", name: "Hōlualoa village", lat: 19.6215, lon: -155.95, face: 262.0f32, back: 60.0f32, above: 20.0f32,
+        note: "Coffee farms and old wooden shops along one road, 430 m above the bay." },
+    Spot { title: "Hōnaunau Cove", name: "Puʻuhonua o Hōnaunau", lat: 19.422, lon: -155.91131, face: 245.0f32, back: 62.0f32, above: 13.0f32,
+        note: "A place of refuge. Anyone who reached it was safe. Its wall and temple still stand at the water." },
+    Spot { title: "South Point Cliffs", name: "Ka Lae", lat: 18.9112, lon: -155.6812, face: 205.0f32, back: 60.0f32, above: 13.0f32,
+        note: "The southern tip of the fifty states. The first canoes may have landed here." },
+    Spot { title: "Black Sand Shelf", name: "Punaluʻu Beach", lat: 19.13528, lon: -155.5053, face: 110.0f32, back: 58.0f32, above: 12.0f32,
+        note: "Lava that shattered in the sea. Green turtles rest on the warm black sand." },
+    Spot { title: "Halemaʻumaʻu Vents", name: "Halemaʻumaʻu", lat: 19.40361, lon: -155.28002, face: 350.0f32, back: 60.0f32, above: 20.0f32,
+        note: "The crater within the crater, home of Pele." },
+    Spot { title: "Puna Steam Flats", name: "Leilani, lower Puna", lat: 19.4625, lon: -154.909, face: 250.0f32, back: 60.0f32, above: 16.0f32,
+        note: "In 2018 lava ran from here to the sea and built new land." },
+    Spot { title: "ʻŌhiʻa Fern Hollow", name: "Nāhuku lava tube", lat: 19.414, lon: -155.239, face: 90.0f32, back: 60.0f32, above: 15.0f32,
+        note: "Tree ferns and ʻōhiʻa over a lava tube you can walk through." },
+    Spot { title: "Cinder Plain", name: "Mauna Ulu", lat: 19.363, lon: -155.212, face: 325.0f32, back: 60.0f32, above: 14.0f32,
+        note: "A hill that did not exist before 1969." },
+    Spot { title: "Kohala Mist Ridge", name: "Kohala Mountain", lat: 20.085, lon: -155.748, face: 195.0f32, back: 60.0f32, above: 14.0f32,
+        note: "The oldest volcano of the island, cut into green valleys by a million years of rain." },
+    Spot { title: "Cloud Grove", name: "Kaloko Mauka cloud forest", lat: 19.711, lon: -155.928, face: 255.0f32, back: 60.0f32, above: 20.0f32,
+        note: "Forest that drinks from the clouds." },
+    Spot { title: "Kaloko Coffee Belt", name: "Kona coffee belt", lat: 19.686, lon: -155.966, face: 250.0f32, back: 60.0f32, above: 18.0f32,
+        note: "Sun in the morning, cloud in the afternoon, young lava soil. Coffee likes nowhere better." },
+    Spot { title: "Kailua Reef", name: "Kailua Pier", lat: 19.63932, lon: -155.99784, face: 121.0f32, back: 58.0f32, above: 13.0f32,
+        note: "The heart of town: the pier, Huliheʻe Palace and Hawaiʻi's first church." },
+    Spot { title: "Keauhou Lava Shelf", name: "Keauhou Bay", lat: 19.561, lon: -155.9625, face: 300.0f32, back: 60.0f32, above: 13.0f32,
+        note: "A king was born beside this bay. Manta rays come to it at night." },
+]
+
+/// Later rings carry Temper's own names, so they are laid on more real ground of the same kind.
+const MORE: [Spot; 8] = [
+    Spot { title: "", name: "Waipiʻo Valley", lat: 20.1178, lon: -155.5836, face: 310.0f32, back: 60.0f32, above: 16.0f32, note: "Valley of the Kings, with a waterfall at its head." },
+    Spot { title: "", name: "Maunakea summit", lat: 19.82449, lon: -155.47551, face: 10.0f32, back: 60.0f32, above: 15.0f32, note: "The top of the island, sacred ground and clear sky." },
+    Spot { title: "", name: "Kīholo Bay", lat: 19.856, lon: -155.921, face: 350.0f32, back: 60.0f32, above: 13.0f32, note: "A turquoise lagoon behind a bar of black lava." },
+    Spot { title: "", name: "Kaloko-Honokōhau", lat: 19.67636, lon: -156.02467, face: 330.0f32, back: 60.0f32, above: 13.0f32, note: "Fishponds walled with lava, still holding back the sea." },
+    Spot { title: "", name: "Kealakekua Bay", lat: 19.48149, lon: -155.93328, face: 165.0f32, back: 60.0f32, above: 14.0f32, note: "Clear, deep water under a long cliff." },
+    Spot { title: "", name: "Kahaluʻu Bay", lat: 19.58, lon: -155.9665, face: 240.0f32, back: 60.0f32, above: 13.0f32, note: "A shallow reef full of fish and turtles." },
+    Spot { title: "", name: "Pololū Valley", lat: 20.204, lon: -155.734, face: 120.0f32, back: 60.0f32, above: 18.0f32, note: "A black sand beach under the first of seven green valleys." },
+    Spot { title: "", name: "Kaʻūpūlehu flow", lat: 19.8, lon: -155.96, face: 300.0f32, back: 60.0f32, above: 15.0f32, note: "Lava of 1801, still black." },
+]
+
+pub fn spot_for(z: ZoneState) -> Spot {
+    for s in SPOTS { if s.title == z.title { return s.clone() } }
+    let n = (game3d.absf(z.q.to_f32() * 7.0f32 + z.r.to_f32() * 13.0f32)).to_u64() % 8u64
+    MORE[n].clone()
+}
+
+/// The clear ground at a place: its garden, and the strip a visitor looks along on arrival.
+@derive(Copy, web.Wire)
+pub struct Glade { pub x: f32, pub y: f32, pub ahead_x: f32, pub ahead_y: f32 }
+
+pub fn Spot.glade(s: Spot) -> Glade {
+    let (x, y) = ISLAND.from_degrees(s.lat, s.lon)
+    let a = s.face * 0.017453292f32
+    Glade { x: x.to_f32(), y: y.to_f32(), ahead_x: std.f32.sin(a), ahead_y: std.f32.cos(a) }
+}
+
+/// A point `side` metres to the right of a place's middle and `on` metres further along the view.
+pub fn Glade.at(g: Glade, side: f32, on: f32) -> (f32, f32) { (g.x + g.ahead_y * side + g.ahead_x * on, g.y - g.ahead_x * side + g.ahead_y * on) }
+
+/// How far a point lies to the side of a place and along its view.
+pub fn Glade.from(g: Glade, x: f32, y: f32) -> (f32, f32) {
+    let (dx, dy) = (x - g.x, y - g.y)
+    (dx * g.ahead_y - dy * g.ahead_x, dx * g.ahead_x + dy * g.ahead_y)
+}
+
+/// Every place there can be, so that nothing grows in the way.
+pub fn all_glades() -> Vec<Glade> {
+    let out: Vec<Glade> = Vec.new()
+    for s in SPOTS { out.push(s.glade()) }
+    for s in MORE { out.push(s.glade()) }
+    out
+}
+
+/// Puts every zone at its true place, in metres from the south-west corner of the map.
+pub fn place_zones(mut zones: Vec<ZoneState>) {
+    for z in mut zones {
+        let s = spot_for(z)
+        let (x, y) = ISLAND.from_degrees(s.lat, s.lon)
+        z.wx = x.to_f32()
+        z.wz = y.to_f32()
+    }
+}
+
+/// The zone the visitor is in: the nearest one within `reach` metres.
+pub fn nearest_zone(zones: [ZoneState], x: f64, y: f64, reach: f32) -> str {
+    let best = ""
+    let least = reach
+    for z in zones {
+        let dx = z.wx - x.to_f32()
+        let dy = z.wz - y.to_f32()
+        let d = std.f32.sqrt(dx * dx + dy * dy)
+        if d < least { least = d; best = z.id.clone() }
+    }
+    best
+}

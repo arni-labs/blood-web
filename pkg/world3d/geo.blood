@@ -1,0 +1,92 @@
+/// Map coordinates. A world is a square of a UTM zone in metres, split into a quadtree of tiles:
+/// level 0 is the whole square, each level halves the side.
+namespace world3d
+
+/// Samples along one tile edge. Neighbouring tiles share their edge samples.
+pub const TILE_NODES: u64 = 257u64
+pub const TILE_CELLS: u64 = 256u64
+
+@derive(Copy)
+pub struct Grid {
+    /// South-west corner, in metres east and north.
+    pub x0: f64
+    pub y0: f64
+    /// Side of the whole square in metres.
+    pub size: f64
+    /// Central meridian of the UTM zone, in degrees.
+    pub meridian: f64
+}
+
+@derive(Copy, Eq)
+pub struct TileKey { pub level: u32, pub i: u32, pub j: u32 }
+
+pub fn Grid.side(g: Grid, level: u32) -> f64 { g.size / (1u64 << level.to_u64()).to_f64() }
+
+/// Metres between two samples of a tile.
+pub fn Grid.spacing(g: Grid, level: u32) -> f64 { g.side(level) / TILE_CELLS.to_f64() }
+
+/// South-west corner of a tile, in metres from the world's corner.
+pub fn Grid.corner(g: Grid, k: TileKey) -> (f64, f64) {
+    let s = g.side(k.level)
+    (k.i.to_f64() * s, k.j.to_f64() * s)
+}
+
+const GRS_A: f64 = 6378137.0
+const GRS_F: f64 = 0.0033528106811823
+const UTM_K: f64 = 0.9996
+
+/// Degrees to metres from the world's south-west corner (east, north).
+pub fn Grid.from_degrees(g: Grid, lat: f64, lon: f64) -> (f64, f64) {
+    let e2 = GRS_F * (2.0 - GRS_F)
+    let p = lat * 0.017453292519943295
+    let l = (lon - g.meridian) * 0.017453292519943295
+    let s = std.f64.sin(p)
+    let c = std.f64.cos(p)
+    let n = GRS_A / std.f64.sqrt(1.0 - e2 * s * s)
+    let t = (s / c) * (s / c)
+    let ep = e2 / (1.0 - e2)
+    let cc = ep * c * c
+    let a = l * c
+    let m = meridian_arc(p, e2)
+    let a2 = a * a
+    let east = UTM_K * n * a * (1.0 + a2 / 6.0 * (1.0 - t + cc)
+        + a2 * a2 / 120.0 * (5.0 - 18.0 * t + t * t + 72.0 * cc - 58.0 * ep)) + 500000.0
+    let north = UTM_K * (m + n * (s / c) * a2 * (0.5 + a2 / 24.0 * (5.0 - t + 9.0 * cc + 4.0 * cc * cc)
+        + a2 * a2 / 720.0 * (61.0 - 58.0 * t + t * t + 600.0 * cc - 330.0 * ep)))
+    (east - g.x0, north - g.y0)
+}
+
+/// Metres from the world's south-west corner to degrees (lat, lon).
+pub fn Grid.to_degrees(g: Grid, x: f64, y: f64) -> (f64, f64) {
+    let e2 = GRS_F * (2.0 - GRS_F)
+    let ep = e2 / (1.0 - e2)
+    let m = (y + g.y0) / UTM_K
+    let mu = m / (GRS_A * (1.0 - e2 / 4.0 - 3.0 * e2 * e2 / 64.0 - 5.0 * e2 * e2 * e2 / 256.0))
+    let r = std.f64.sqrt(1.0 - e2)
+    let e1 = (1.0 - r) / (1.0 + r)
+    let p1 = mu + (1.5 * e1 - 27.0 * e1 * e1 * e1 / 32.0) * std.f64.sin(2.0 * mu)
+        + (21.0 * e1 * e1 / 16.0) * std.f64.sin(4.0 * mu)
+        + (151.0 * e1 * e1 * e1 / 96.0) * std.f64.sin(6.0 * mu)
+    let s = std.f64.sin(p1)
+    let c = std.f64.cos(p1)
+    let w = 1.0 - e2 * s * s
+    let n1 = GRS_A / std.f64.sqrt(w)
+    let r1 = n1 * (1.0 - e2) / w
+    let t = (s / c) * (s / c)
+    let cc = ep * c * c
+    let d = (x + g.x0 - 500000.0) / (n1 * UTM_K)
+    let d2 = d * d
+    let lat = p1 - (n1 * (s / c) / r1) * d2 * (0.5 - d2 / 24.0 * (5.0 + 3.0 * t + 10.0 * cc - 4.0 * cc * cc - 9.0 * ep))
+    let lon = d * (1.0 - d2 / 6.0 * (1.0 + 2.0 * t + cc)
+        + d2 * d2 / 120.0 * (5.0 - 2.0 * cc + 28.0 * t - 3.0 * cc * cc + 8.0 * ep + 24.0 * t * t)) / c
+    (lat * 57.29577951308232, g.meridian + lon * 57.29577951308232)
+}
+
+priv fn meridian_arc(p: f64, e2: f64) -> f64 {
+    let e4 = e2 * e2
+    let e6 = e4 * e2
+    GRS_A * ((1.0 - e2 / 4.0 - 3.0 * e4 / 64.0 - 5.0 * e6 / 256.0) * p
+        - (3.0 * e2 / 8.0 + 3.0 * e4 / 32.0 + 45.0 * e6 / 1024.0) * std.f64.sin(2.0 * p)
+        + (15.0 * e4 / 256.0 + 45.0 * e6 / 1024.0) * std.f64.sin(4.0 * p)
+        - (35.0 * e6 / 3072.0) * std.f64.sin(6.0 * p))
+}

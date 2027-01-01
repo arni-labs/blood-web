@@ -1,0 +1,13 @@
+/// Builds the model shelf page.
+Package {
+    name: "kona_shelf_page"
+    src: "."
+    entry: "kona_shelf_page.main"
+    caps: [.Fs, .Stdio, .Env]
+    test_caps: []
+    deps: [
+        Dep { name: "web" }
+        Dep { name: "unikon_page", caps: [.Fs, .Stdio, .Env] }
+        Dep { name: "kona_shelf" }
+    ]
+}

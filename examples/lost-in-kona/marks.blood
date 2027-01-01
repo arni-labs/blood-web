@@ -1,0 +1,179 @@
+/// The game's own things on the real ground: pins over the places, people as small lights, and what
+/// players grew and built. All of it is read from Temper's records.
+namespace kona3d
+
+pub const MARKERS: u64 = 5u64
+
+/// A name floating over a place while the view holds still.
+@derive(web.Wire)
+pub struct Tag { pub id: str, pub name: str, pub status: str, pub x: f32, pub y: f32 }
+
+priv fn status_tint(st: str) -> u32 {
+    if st == "Uncharted" { 0xff7452u32 } else if st == "Open" { 0x2fc4bdu32 } else if st == "Growing" { 0x7cc23au32 }
+    else if st == "Ripe" { 0xffb52eu32 } else if st == "Wilted" { 0xb0623cu32 } else { 0x2fc4bdu32 }
+}
+
+/// A tint that shows a wanted colour in daylight: tints double what they multiply.
+priv fn tint_of(c: u32) -> u32 { ((((c >> 16u32) & 255u32) * 190u32 / 255u32) << 16u32) | ((((c >> 8u32) & 255u32) * 190u32 / 255u32) << 8u32) | ((c & 255u32) * 190u32 / 255u32) }
+
+priv fn plain(model: u32, x: f32, y: f32, h: f32, yaw: f32, size: f32, tint: u32) -> world3d.Stand {
+    world3d.Stand { model: model, x: x, y: y, h: h, yaw: yaw, wide: size, tall: size, deep: size, tint: tint, trim: tint }
+}
+
+priv fn on_ground(s: State, x: f32, y: f32) -> f32 { s.land.height(ISLAND, x.to_f64(), y.to_f64()) }
+
+/// Places that wait for somebody's hand.
+priv fn calls(status: str) -> bool { status == "Uncharted" || status == "Ripe" || status == "Wilted" }
+
+/// Far pins stand clear of the trees; near ones hover over the garden.
+priv fn pin_lift(away: f32) -> f32 { std.f32.clamp(away * 0.05f32, 1.2f32, 14.0f32) }
+
+priv fn crop_model(id: str) -> str {
+    if id == "Coffee" { "coffee" } else if id == "Cacao" { "coffee" } else if id == "Taro" || id == "Kelp" { "lily" } else if id == "Breadfruit" { "mango" }
+    else if id == "Silversword" || id == "StarMoss" { "bunchgrass" } else if id == "Orchid" || id == "TradeLily" { "hibiscus" } else { "ti" }
+}
+
+/// A shield, or a landmark a player raised: the model and the size that show it.
+priv fn built_model(kind: str) -> (str, f32) {
+    if kind == "Windbreak" { ("seawall", 1.6f32) } else if kind == "MistCatcher" || kind == "MistTower" { ("obelisk", 0.8f32) } else if kind == "Scrubber" || kind == "TidalMirror" { ("tank", 5.0f32) }
+    else if kind == "Dome" || kind == "Glasshouse" || kind == "Observatory" { ("dome", 9.0f32) } else if kind == "TradingPost" || kind == "ReefGallery" { ("shop", 0.9f32) }
+    else if kind == "Beacon" { ("obelisk", 1.2f32) } else { ("pavilion", 1.0f32) }
+}
+
+/// Everything players see of each other, as one square of the whole map.
+pub fn marks_cell(s: State) -> world3d.Cell {
+    let c = world3d.Cell { i: 0i32, j: 0i32, grain: 20u32, top: 4300.0f32, low: 0.0f32, stands: Vec.new() }
+    if s.seeds.ids.is_empty() { return c }
+    let e: view world3d.Eye = s.travel.eye
+    let pin = s.props.model("pin")
+    let light = s.props.model("light")
+    for z in s.zones {
+        let ground = std.f32.max(s.land.height(ISLAND, z.wx.to_f64(), z.wz.to_f64()), 0.0f32)
+        let dx = (z.wx.to_f64() - e.x).to_f32()
+        let dy = (z.wz.to_f64() - e.y).to_f32()
+        let away = std.f32.sqrt(dx * dx + dy * dy + (ground - e.h) * (ground - e.h))
+        // A pin keeps its size on screen. It steps aside for whoever stands at a place, unless there is something to do.
+        if away > 260.0f32 || calls(z.status) {
+            let size = std.f32.clamp(away * 0.030f32, 2.4f32, 2600.0f32) * (if z.id == s.picked { 1.35f32 } else { 1.0f32 })
+            c.stands.push(plain(pin, z.wx, z.wz, ground + pin_lift(away) + size * 0.1f32, 0.0f32, size, tint_of(status_tint(z.status))))
+        }
+        if away > 9000.0f32 { continue }
+        if z.status == "Uncharted" { continue }
+        let g = spot_for(z).glade()
+        // A ring of stones marks the garden.
+        for k in 0..28u32 {
+            let a = k.to_f32() / 28.0f32 * 6.2831853f32
+            let (px, py) = g.at(12.6f32 * std.f32.cos(a), 8.2f32 * std.f32.sin(a))
+            let size = 0.62f32 + 0.22f32 * std.f32.sin(k.to_f32() * 2.7f32)
+            c.stands.push(plain(s.seeds.ids[BOULDER + (k % 4u32).to_u64()], px, py, on_ground(s, px, py) - 0.1f32, k.to_f32() * 1.7f32, size, 0x787880u32))
+        }
+        if !z.crop.is_empty() {
+            let m = s.props.model(crop_model(z.crop))
+            let big = z.crop == "Breadfruit"
+            let gap: f32 = if big { 6.2f32 } else { 2.7f32 }
+            let grown: f32 = (if z.status == "Ripe" { 1.25f32 } else if z.status == "Wilted" { 0.6f32 } else { 0.85f32 }) * (if big { 0.5f32 } else { 1.0f32 })
+            let hue = if z.status == "Wilted" { 0xa07850u32 } else { 0x808080u32 }
+            for row in -4i32..=4i32 { for col in -5i32..=5i32 {
+                let (side, on) = (col.to_f32() * gap, row.to_f32() * gap * 0.9f32)
+                if side * side / 128.0f32 + on * on / 50.0f32 > 1.0f32 { continue }
+                let (px, py) = g.at(side, on)
+                let turn = (row * 7i32 + col * 3i32).to_f32()
+                c.stands.push(plain(m, px, py, on_ground(s, px, py) - 0.05f32, turn, grown * (1.0f32 + 0.1f32 * std.f32.sin(turn * 2.1f32)), hue))
+            } }
+        }
+        if !z.shield.is_empty() {
+            let (name, size) = built_model(z.shield)
+            let (px, py) = g.at(17.0f32, 3.0f32)
+            c.stands.push(plain(s.props.model(name), px, py, on_ground(s, px, py), std.f32.atan2(-g.ahead_x, g.ahead_y), size * (0.8f32 + z.level.to_f32() * 0.15f32), 0x808080u32))
+        }
+    }
+    for l in s.landmarks {
+        let .Some(z) = find_zone(s.zones, l.zone) else { continue }
+        let (name, size) = built_model(l.kind)
+        let g = spot_for(z).glade()
+        let (px, py) = g.at(-19.0f32, 4.0f32)
+        c.stands.push(plain(s.props.model(name), px, py, on_ground(s, px, py), std.f32.atan2(-g.ahead_x, g.ahead_y), size * l.scale.to_f32() / 100.0f32, 0x808080u32))
+    }
+    // Other people are lights in their own colour, a few steps from the place they are at.
+    for k in 0..s.explorers.len() {
+        let x: view ExplorerState = s.explorers[k]
+        if x.id == s.saved.id { continue }
+        let .Some(z) = find_zone(s.zones, x.at) else { continue }
+        let a = k.to_f32() * 2.4f32 + s.elapsed * 0.05f32
+        let r = 9.0f32 + (k % 7u64).to_f32() * 2.2f32
+        let (px, py) = (z.wx + r * std.f32.cos(a), z.wz + r * std.f32.sin(a))
+        let ground = std.f32.max(s.land.height(ISLAND, px.to_f64(), py.to_f64()), 0.0f32)
+        let dx = (px.to_f64() - e.x).to_f32()
+        let dy = (py.to_f64() - e.y).to_f32()
+        let away = std.f32.sqrt(dx * dx + dy * dy)
+        let q = explorer_rgb(x.color)
+        let t = ((q.x * 190.0f32).to_u32() << 16u32) | ((q.y * 190.0f32).to_u32() << 8u32) | (q.z * 190.0f32).to_u32()
+        c.stands.push(plain(light, px, py, ground + 2.1f32 + 0.25f32 * std.f32.sin(s.elapsed * 1.4f32 + k.to_f32()), 0.0f32, std.f32.clamp(away * 0.004f32, 0.34f32, 60.0f32), t))
+    }
+    c
+}
+
+/// Where a point of the island falls on the screen, in CSS pixels; nothing when it is behind.
+priv fn on_screen(s: State, shot: world3d.Shot, x: f32, y: f32, h: f32) -> Option<(f32, f32)> {
+    let e: view world3d.Eye = s.travel.eye
+    let dx = (x.to_f64() - e.x).to_f32()
+    let dz = -(y.to_f64() - e.y).to_f32()
+    let p = game3d.vec3(dx, h - e.h - (dx * dx + dz * dz) / 14600000.0f32, dz)
+    let m: view [f32; 16] = shot.far_vp.m
+    let w = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15]
+    if w <= 1.0f32 { return .None }
+    let sx = (m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12]) / w
+    let sy = (m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13]) / w
+    if sx < -0.98f32 || sx > 0.98f32 || sy < -0.98f32 || sy > 0.98f32 { return .None }
+    .Some(((sx * 0.5f32 + 0.5f32) * s.view_w, (0.5f32 - sy * 0.5f32) * s.view_h))
+}
+
+/// The pins in view with their place on screen, nearest first.
+pub fn pins_in_view(s: State) -> Vec<Tag> {
+    let shot = world3d.Shot.new(s.travel.eye, s.weather, 0.0f32)
+    let e: view world3d.Eye = s.travel.eye
+    let found: Vec<(f32, Tag)> = Vec.new()
+    for z in s.zones {
+        let ground = std.f32.max(s.land.height(ISLAND, z.wx.to_f64(), z.wz.to_f64()), 0.0f32)
+        let dx = (z.wx.to_f64() - e.x).to_f32()
+        let dy = (z.wz.to_f64() - e.y).to_f32()
+        let away = std.f32.sqrt(dx * dx + dy * dy + (ground - e.h) * (ground - e.h))
+        if away < 260.0f32 && !calls(z.status) { continue }
+        let size = std.f32.clamp(away * 0.030f32, 2.4f32, 2600.0f32)
+        let .Some(at) = on_screen(s, shot, z.wx, z.wz, ground + pin_lift(away) + size * 1.25f32) else { continue }
+        if hidden_by_land(s, z.wx, z.wz, ground + pin_lift(away) + size) { continue }
+        found.push((away, Tag { id: z.id.clone(), name: spot_for(z).name, status: z.status.clone(), x: at.0, y: at.1 }))
+    }
+    found.sort_by { (a: (f32, Tag), b: (f32, Tag)) -> std.Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let out: Vec<Tag> = Vec.new()
+    for f in found { out.push(f.1.clone()) }
+    out
+}
+
+/// Whether a hill stands between the eye and a point.
+priv fn hidden_by_land(s: State, x: f32, y: f32, h: f32) -> bool {
+    let e: view world3d.Eye = s.travel.eye
+    for k in 1..24u32 {
+        let t = k.to_f32() / 24.0f32
+        let px = e.x + (x.to_f64() - e.x) * t.to_f64()
+        let py = e.y + (y.to_f64() - e.y) * t.to_f64()
+        if s.land.height(ISLAND, px, py) > std.f32.lerp(e.h, h, t) + 4.0f32 { return true }
+    }
+    false
+}
+
+/// Names for the pins, as many as fit without touching each other.
+pub fn place_tags(s: State) -> Vec<Tag> {
+    let out: Vec<Tag> = Vec.new()
+    let most: u64 = if s.view_w < 700.0f32 { 5u64 } else { 11u64 }
+    for t in pins_in_view(s) {
+        if out.len() >= most { break }
+        // The place line already names where you stand.
+        if t.name == s.here_name { continue }
+        if t.x < 70.0f32 || t.x > s.view_w - 70.0f32 || t.y < 90.0f32 || t.y > s.view_h - 210.0f32 { continue }
+        let clash = false
+        for o in out { if game3d.absf(o.x - t.x) < 150.0f32 && game3d.absf(o.y - t.y) < 32.0f32 { clash = true } }
+        if !clash { out.push(t.clone()) }
+    }
+    out
+}

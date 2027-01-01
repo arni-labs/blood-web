@@ -1,0 +1,272 @@
+/// Plants of the Kona side, after `lookdev2/flora_sheet`: plump leaves, thick fronds, real shapes.
+namespace bloodshot.kona_island
+
+const BARK_DARK: bloodshot.V3 = bloodshot.V3 { x: 0.36, y: 0.24, z: 0.16 }
+const BARK_LIGHT: bloodshot.V3 = bloodshot.V3 { x: 0.60, y: 0.44, z: 0.31 }
+const DEEP: bloodshot.V3 = bloodshot.V3 { x: 0.13, y: 0.29, z: 0.07 }
+const FRESH: bloodshot.V3 = bloodshot.V3 { x: 0.52, y: 0.68, z: 0.17 }
+
+/// Coconut palm. `lean` in metres at the top.
+pub fn palm(tall: f32, lean: f32, fronds: u64, seed: u32) -> Sculpt {
+    let lods: Vec<Clay> = []
+    for d in 0..3u64 {
+        let m = Clay {}
+        let dice = Dice { at: seed }
+        let path = bend([joint(v(0.0, -0.4, 0.0), 0.46), joint(v(lean * 0.03, 0.35, 0.0), 0.29), joint(v(lean * 0.22, tall * 0.38, 0.0), 0.205), joint(v(lean * 0.62, tall * 0.74, 0.0), 0.165), joint(v(lean, tall, 0.0), 0.185)], [6u64, 2u64, 1u64][d])
+        m.limb(path, [9u64, 5u64, 3u64][d], v(0.47, 0.35, 0.26), v(0.70, 0.57, 0.45), if d == 0 { 0.10 } else { 0.0 })
+        m.settle(-0.4, 1.2, 0.55)
+        let top = v(lean, tall, 0.0)
+        for k in 0..fronds {
+            if d == 2 && k % 2 == 1 { continue }
+            // Young leaves stand up in the middle, old ones hang.
+            let age = k.to_f32() / (fronds - 1).to_f32()
+            let yaw = k.to_f32() * 2.39996 + dice.span(-0.2, 0.2)
+            let f = Frond {
+                long: dice.span(3.7, 4.4) * mix(0.86, 1.0, age), wide: 1.95, lift: mix(1.15, -0.05, age), droop: mix(1.70, 1.50, age),
+                fingers: [9u64, 4u64, 2u64][d], cut: if d == 0 { 0.44 } else { 0.2 }, fold: 0.46,
+            }
+            m.frond(top.add(v(std.f32.cos(yaw) * 0.12, 0.05, std.f32.sin(yaw) * 0.12)), yaw, f, mix(1.0, 0.80, age))
+        }
+        if d < 2 {
+            for k in 0..5u64 {
+                let a = k.to_f32() * 1.257 + 0.4
+                let nut = bloodshot.Mesh3D.icosphere(0.19, if d == 0 { 2u32 } else { 0u32 })
+                let from = m.pos.len()
+                m.add(nut, if k % 2 == 0 { v(0.62, 0.62, 0.16) } else { v(0.74, 0.57, 0.18) }, STILL)
+                for i in from..m.pos.len() { m.pos[i] = v(m.pos[i].x, m.pos[i].y * 1.2, m.pos[i].z).add(top).add(v(std.f32.cos(a) * 0.30, -0.24, std.f32.sin(a) * 0.30)) }
+            }
+        }
+        lods.push(move m)
+    }
+    Sculpt { name: "palm", lods }
+}
+
+/// A leafy clump at the end of a branch: rings of drooping leaves over a dark core.
+priv fn Clay.clump(mut m: Clay, c: bloodshot.V3, r: f32, tall: f32, l: Leaf, mut dice: Dice, d: u64, dark: bloodshot.V3, light: bloodshot.V3) {
+    let seed = dice.span(0.0, 6.0)
+    if d > 0 {
+        m.cushion(c, r, tall, if d == 1 { 3 } else { 2 }, if d == 1 { 8 } else { 6 }, 0.10, dark, light, 0.35, seed)
+        return
+    }
+    m.cushion(c.sub(v(0.0, tall * 0.05, 0.0)), r * 0.62, tall * 0.80, 3, 8, 0.05, dark.mul(0.9), dark.lerp(light, 0.45), 0.3, seed)
+    let rings: [(f32, f32, f32); 4] = [(0.05, 1.10, 5.0), (0.42, 0.55, 8.0), (0.72, 0.08, 11.0), (0.90, -0.62, 12.0)]
+    for q in rings {
+        let n = q.2.to_u64()
+        let turn = dice.span(0.0, TURN)
+        for k in 0..n {
+            let a = turn + TURN * k.to_f32() / q.2 + dice.span(-0.12, 0.12)
+            let o = v(std.f32.cos(a), 0.0, std.f32.sin(a))
+            let h = std.f32.sqrt(std.f32.max(1.0 - q.0 * q.0, 0.0))
+            let at = c.add(o.mul(q.0 * r * 0.62)).add(v(0.0, h * tall * 0.88, 0.0))
+            let mass = v(o.x * (0.35 + q.0), h * 1.1, o.z * (0.35 + q.0)).unit()
+            let tone = dice.span(-0.06, 0.08) + (1.0 - q.0) * 0.05
+            let one = Leaf {
+                long: l.long * r * dice.span(0.9, 1.12), wide: l.wide * r * dice.span(0.92, 1.1), droop: l.droop, puff: l.puff, blunt: l.blunt,
+                rows: 3, sway: l.sway, soft: l.soft, root: l.root, body: l.body.add(v(tone, tone, tone * 0.3)), tip: l.tip.add(v(tone, tone, tone * 0.3)),
+            }
+            let dir = v(o.x * std.f32.cos(q.1), std.f32.sin(q.1) * 0.6, o.z * std.f32.cos(q.1)).unit()
+            m.leaf(at, dir, one, mass, mix(1.0, 0.72, ease(0.6, 0.95, q.0)))
+        }
+    }
+}
+
+pub struct Crown { pub name: str, pub tall: f32, pub wide: f32, pub trunk: f32, pub clumps: u64, pub puff: f32, pub flat: f32, pub fork: f32, pub seed: u32, pub light: bloodshot.V3, pub dark: bloodshot.V3, pub flower: f32 }
+
+/// A broad tree: a trunk that forks into limbs, each limb carrying clumps that together make a dome.
+pub fn tree(t: Crown) -> Sculpt {
+    let lods: Vec<Clay> = []
+    for d in 0..3u64 {
+        let m = Clay {}
+        let dice = Dice { at: t.seed }
+        let fork = v(dice.span(-0.3, 0.3), t.tall * t.fork, dice.span(-0.3, 0.3))
+        let sides = [8u64, 5u64, 3u64][d]
+        let smooth = [4u64, 2u64, 1u64][d]
+        m.limb(bend([joint(v(0.0, -0.5, 0.0), t.trunk * 2.1), joint(v(0.0, 0.25, 0.0), t.trunk * 1.25), joint(fork.mul(0.6), t.trunk * 0.92), joint(fork, t.trunk * 0.80)], smooth), sides, BARK_DARK, BARK_LIGHT, 0.03)
+        let centres: Vec<(bloodshot.V3, f32)> = []
+        let base = t.tall * mix(t.fork + 0.16, 0.60, 0.5)
+        for k in 0..t.clumps {
+            // Sunflower spacing over a dome: even cover, no pattern.
+            let u = (k.to_f32() + 0.5) / t.clumps.to_f32()
+            let rad = std.f32.sqrt(u) * t.wide * 0.80
+            let a = k.to_f32() * 2.39996 + dice.span(-0.25, 0.25)
+            let dome = std.f32.sqrt(std.f32.max(1.0 - u * 0.96, 0.0))
+            let y = base + (t.tall - base) * mix(dome, 1.0 - u * 0.5, t.flat) * 0.84 + dice.span(-0.05, 0.05) * t.tall
+            centres.push((v(std.f32.cos(a) * rad, y, std.f32.sin(a) * rad), t.wide * t.puff * dice.span(0.86, 1.16)))
+        }
+        // A few heavy limbs first; every clump then hangs on the nearest of them.
+        let heads: Vec<bloodshot.V3> = []
+        let heavy = if d == 2 { 0u64 } else { std.num.min(t.clumps / 2, 5u64) }
+        for k in 0..heavy {
+            let a = TURN * k.to_f32() / heavy.to_f32() + dice.span(-0.35, 0.35)
+            let o = v(std.f32.cos(a), 0.0, std.f32.sin(a))
+            let turn = v(-o.z, 0.0, o.x).mul(dice.span(-0.10, 0.10) * t.wide)
+            let end = o.mul(t.wide * dice.span(0.36, 0.48)).add(v(0.0, base * dice.span(0.86, 1.0), 0.0))
+            let mid = fork.lerp(end, 0.45).add(turn).add(v(0.0, -0.045 * t.tall, 0.0))
+            m.limb(bend([joint(fork.sub(v(0.0, 0.35, 0.0)), t.trunk * 0.70), joint(mid, t.trunk * 0.50), joint(end, t.trunk * 0.32)], if d == 0 { 4 } else { 2 }), if d == 0 { 7 } else { 3 }, BARK_DARK, BARK_LIGHT, 0.02)
+            heads.push(end)
+        }
+        if heavy > 0 && (d == 0 || t.clumps < 12) {
+            for c in centres {
+                let best = heads[0]
+                for h in heads { if h.sub(c.0).length() < best.sub(c.0).length() { best = h } }
+                let mid = best.lerp(c.0, 0.5).add(v(dice.span(-0.3, 0.3), -0.25, dice.span(-0.3, 0.3)))
+                m.limb([joint(best, t.trunk * 0.26), joint(mid, t.trunk * 0.19), joint(c.0, t.trunk * 0.10)], if d == 0 { 5 } else { 3 }, BARK_DARK, BARK_LIGHT, 0.0)
+            }
+        }
+        m.settle(-0.3, 1.2, 0.5)
+        for i in 0..m.pos.len() { m.ao[i] = m.ao[i] * mix(1.0, 0.55, ease(t.tall * 0.4, t.tall * 0.8, m.pos[i].y)) }
+        let shape = Leaf { long: 0.60, wide: 0.42, droop: 1.15, puff: 0.42, blunt: 0.34, sway: 0.35, soft: 0.55, root: t.dark, body: t.dark.lerp(t.light, 0.62), tip: t.light }
+        let k = 0u64
+        while k < centres.len() {
+            let c = centres[k]
+            let bulk = if d == 2 { 1.75 } else { 1.0 }
+            let side = ease(t.wide * 0.9, 0.0, v(c.0.x, 0.0, c.0.z).length())
+            let light = t.light.mul(mix(0.93, 1.04, side))
+            m.clump(c.0, c.1 * bulk, c.1 * bulk * mix(0.72, 0.50, t.flat), shape, mut dice, d, t.dark, light)
+            if t.flower > 0.0 && dice.roll() < t.flower && d < 2 {
+                for q in 0..3u64 {
+                    let a = q.to_f32() * 2.1 + dice.span(0.0, 1.0)
+                    m.pompom(c.0.add(v(std.f32.cos(a) * c.1 * 0.42, c.1 * 0.66, std.f32.sin(a) * c.1 * 0.42)), c.1 * 0.30, d)
+                }
+            }
+            k += if d == 2 { 3u64 } else { 1u64 }
+        }
+        lods.push(move m)
+    }
+    Sculpt { name: t.name.clone(), lods }
+}
+
+/// The lehua blossom: a round brush of red stamens.
+priv fn Clay.pompom(mut m: Clay, c: bloodshot.V3, r: f32, d: u64) {
+    let s = bloodshot.Mesh3D.icosphere(r, if d == 0 { 1u32 } else { 0u32 })
+    let from = m.pos.len()
+    m.add(s, v(0.86, 0.17, 0.10), STILL)
+    for i in from..m.pos.len() {
+        let n = m.nrm[i]
+        let k = if i % 2 == 0 { 1.18 } else { 0.86 }
+        m.pos[i] = c.add(v(n.x, n.y * 0.8, n.z).mul(r * k))
+        m.col[i] = if i % 2 == 0 { v(0.96, 0.32, 0.16) } else { v(0.74, 0.10, 0.07) }
+        m.ao[i] = mix(0.6, 1.0, ease(-0.6, 0.5, n.y))
+    }
+}
+
+/// Plants that are one rosette or bunch of long leaves: ti, banana, hala, fern, grass.
+pub struct Tuft {
+    pub name: str
+    pub stems: u64
+    pub stem_tall: f32
+    pub stem_r: f32
+    pub leaves: u64
+    pub long: f32
+    pub wide: f32
+    pub lift_in: f32
+    pub lift_out: f32
+    pub droop: f32
+    pub blunt: f32
+    pub puff: f32
+    pub sway: f32
+    pub fern: bool
+    pub root: bloodshot.V3
+    pub body: bloodshot.V3
+    pub tip: bloodshot.V3
+    pub bark: bloodshot.V3
+    pub seed: u32
+}
+
+pub fn tuft(t: Tuft) -> Sculpt {
+    let lods: Vec<Clay> = []
+    for d in 0..3u64 {
+        let m = Clay {}
+        let dice = Dice { at: t.seed }
+        for s in 0..t.stems {
+            let a = s.to_f32() * 2.2 + 0.4
+            let off = if t.stems == 1 { 0.0 } else { t.stem_tall * 0.32 }
+            let top = v(std.f32.cos(a) * off, t.stem_tall * dice.span(0.86, 1.1), std.f32.sin(a) * off)
+            if t.stem_tall > 0.1 {
+                m.limb(bend([joint(v(std.f32.cos(a) * off * 0.2, -0.2, std.f32.sin(a) * off * 0.2), t.stem_r * 1.35), joint(top.mul(0.5), t.stem_r), joint(top, t.stem_r * 0.9)], [4u64, 1u64, 1u64][d]), [8u64, 5u64, 3u64][d], t.bark.mul(0.75), t.bark.mul(1.1), if d == 0 { 0.14 } else { 0.0 })
+            }
+            let keep = [1u64, 2u64, 3u64][d]
+            for k in 0..t.leaves {
+                if k % keep != 0 { continue }
+                let age = k.to_f32() / t.leaves.to_f32()
+                let yaw = k.to_f32() * 2.39996 + dice.span(-0.15, 0.15)
+                let lift = mix(t.lift_in, t.lift_out, age)
+                let long = t.long * dice.span(0.88, 1.1)
+                let ao = mix(1.0, 0.68, age)
+                let at = top.add(v(std.f32.cos(yaw), 0.0, std.f32.sin(yaw)).mul(t.stem_r * 0.6))
+                let fat = if d == 0 { 1.0 } else { 1.35 }
+                if t.fern {
+                    m.frond(at, yaw, Frond { long, wide: t.wide * fat, lift, droop: t.droop, fingers: [8u64, 3u64, 2u64][d], cut: if d == 0 { 0.5 } else { 0.15 }, sway: t.sway, root: t.root, body: t.body, tip: t.tip }, ao)
+                } else {
+                    let dir = v(std.f32.cos(yaw) * std.f32.cos(lift), std.f32.sin(lift), std.f32.sin(yaw) * std.f32.cos(lift))
+                    let tone = dice.span(-0.05, 0.05)
+                    m.leaf(at, dir, Leaf { long, wide: t.wide * fat, droop: t.droop, puff: t.puff, blunt: t.blunt, rows: [5u64, 3u64, 2u64][d], sway: t.sway, soft: 0.25, root: t.root, body: t.body.add(v(tone, tone, 0.0)), tip: t.tip.add(v(tone, tone, 0.0)) }, v(std.f32.cos(yaw) * 0.5, 0.86, std.f32.sin(yaw) * 0.5), ao)
+                }
+            }
+        }
+        m.settle(-0.1, 0.35, 0.55)
+        lods.push(move m)
+    }
+    Sculpt { name: t.name.clone(), lods }
+}
+
+/// A rounded shrub: a few leafy clumps grown into one another, dotted with berries or flowers.
+pub fn shrub(name: str, r: f32, tall: f32, leaf: f32, dark: bloodshot.V3, light: bloodshot.V3, dot: bloodshot.V3, dots: u64, dot_r: f32, seed: u32) -> Sculpt {
+    let lods: Vec<Clay> = []
+    for d in 0..3u64 {
+        let m = Clay {}
+        let dice = Dice { at: seed }
+        if d < 2 { for k in 0..5u64 {
+            let a = k.to_f32() * 1.26
+            m.limb([joint(v(0.0, -0.1, 0.0), r * 0.07), joint(v(std.f32.cos(a) * r * 0.5, tall * 0.45, std.f32.sin(a) * r * 0.5), r * 0.045)], 4, BARK_DARK, BARK_LIGHT, 0.0)
+        } }
+        let shape = Leaf { long: leaf, wide: leaf * 0.66, droop: 1.05, puff: 0.40, blunt: 0.32, sway: 0.25, soft: 0.45, root: dark, body: dark.lerp(light, 0.62), tip: light }
+        let clumps = [8u64, 7u64, 1u64][d]
+        for k in 0..clumps {
+            // One on top, the rest around it and lower.
+            let a = k.to_f32() * TURN / 7.0 + dice.span(-0.2, 0.2)
+            let q = if k == 0 && clumps != 7 { 0.0 } else { r * 0.52 }
+            let c = v(std.f32.cos(a) * q, if q == 0.0 { tall * 0.60 } else { tall * dice.span(0.24, 0.42) }, std.f32.sin(a) * q)
+            let size = if d == 2 { r * 0.95 } else { r * dice.span(0.48, 0.58) }
+            m.clump(c, size, if d == 2 { tall * 0.42 } else { tall * 0.34 }, shape, mut dice, d, dark, light)
+        }
+        if d < 2 { for k in 0..dots {
+            let y = 0.95 - (k.to_f32() + 0.5) / dots.to_f32() * 0.75
+            let q = std.f32.sqrt(1.0 - y * y)
+            let a = k.to_f32() * 2.39996 + 1.0
+            let at = v(std.f32.cos(a) * q * r * 0.90, tall * 0.20 + y * tall * 0.70, std.f32.sin(a) * q * r * 0.90)
+            let from = m.pos.len()
+            m.add(bloodshot.Mesh3D.icosphere(dot_r, if d == 0 { 1u32 } else { 0u32 }), dot, STILL)
+            for i in from..m.pos.len() { m.pos[i] = m.pos[i].add(at) }
+        } }
+        m.settle(-0.1, tall * 0.5, 0.55)
+        lods.push(move m)
+    }
+    Sculpt { name: name.clone(), lods }
+}
+
+pub fn all_flora(mut out: Vec<Sculpt>) {
+    out.push(palm(9.5, 1.9, 13, 11u32))
+    let low = palm(6.2, 0.5, 12, 12u32)
+    low.name = "palm_young"
+    out.push(move low)
+    let broad = Crown { name: "monkeypod", tall: 11.0, wide: 8.4, trunk: 0.52, clumps: 27, puff: 0.27, flat: 0.45, fork: 0.27, seed: 5u32, light: v(0.56, 0.71, 0.19), dark: v(0.15, 0.32, 0.08), flower: 0.0 }
+    out.push(tree(broad))
+    out.push(tree(Crown { name: "mango", tall: 9.0, wide: 5.0, trunk: 0.38, clumps: 19, puff: 0.33, flat: 0.0, fork: 0.24, seed: 8u32, light: v(0.40, 0.58, 0.15), dark: v(0.10, 0.25, 0.06), flower: 0.0 }))
+    out.push(tree(Crown { name: "grove", tall: 7.4, wide: 4.1, trunk: 0.26, clumps: 14, puff: 0.37, flat: 0.1, fork: 0.30, seed: 21u32, light: v(0.46, 0.63, 0.16), dark: v(0.12, 0.28, 0.07), flower: 0.0 }))
+    out.push(tree(Crown { name: "ohia", tall: 7.0, wide: 3.0, trunk: 0.21, clumps: 8, puff: 0.42, flat: 0.15, fork: 0.42, seed: 33u32, light: v(0.40, 0.56, 0.20), dark: v(0.13, 0.27, 0.10), flower: 0.7 }))
+    out.push(tree(Crown { name: "kiawe", tall: 6.4, wide: 4.8, trunk: 0.20, clumps: 13, puff: 0.32, flat: 0.95, fork: 0.34, seed: 40u32, light: v(0.56, 0.66, 0.26), dark: v(0.23, 0.34, 0.12), flower: 0.0 }))
+    out.push(tree(Crown { name: "poinciana", tall: 7.2, wide: 5.4, trunk: 0.27, clumps: 16, puff: 0.33, flat: 0.75, fork: 0.30, seed: 44u32, light: v(0.92, 0.36, 0.15), dark: v(0.52, 0.17, 0.07), flower: 0.0 }))
+    let green = (v(0.16, 0.34, 0.08), v(0.38, 0.60, 0.13), v(0.62, 0.77, 0.24))
+    out.push(tuft(Tuft { name: "treefern", stems: 1, stem_tall: 2.9, stem_r: 0.24, leaves: 13, long: 2.5, wide: 0.95, lift_in: 1.0, lift_out: 0.05, droop: 1.35, blunt: 0.3, puff: 0.3, sway: 0.7, fern: true, root: green.0, body: green.1, tip: green.2, bark: v(0.36, 0.24, 0.15), seed: 3u32 }))
+    out.push(tuft(Tuft { name: "fern", stems: 1, stem_tall: 0.0, stem_r: 0.08, leaves: 9, long: 0.95, wide: 0.36, lift_in: 1.15, lift_out: 0.35, droop: 1.25, blunt: 0.3, puff: 0.3, sway: 0.4, fern: true, root: green.0, body: green.1, tip: green.2, bark: v(0.3, 0.2, 0.1), seed: 4u32 }))
+    out.push(tuft(Tuft { name: "banana", stems: 1, stem_tall: 2.6, stem_r: 0.20, leaves: 9, long: 2.7, wide: 1.05, lift_in: 1.35, lift_out: 0.50, droop: 1.35, blunt: 0.20, puff: 0.26, sway: 0.6, fern: false, root: v(0.27, 0.46, 0.10), body: v(0.44, 0.66, 0.15), tip: v(0.60, 0.77, 0.24), bark: v(0.52, 0.50, 0.24), seed: 6u32 }))
+    out.push(tuft(Tuft { name: "hala", stems: 3, stem_tall: 3.0, stem_r: 0.14, leaves: 19, long: 1.8, wide: 0.34, lift_in: 1.35, lift_out: 0.1, droop: 1.75, blunt: 0.75, puff: 0.35, sway: 0.5, fern: false, root: green.0, body: v(0.33, 0.54, 0.13), tip: v(0.55, 0.70, 0.22), bark: v(0.58, 0.44, 0.30), seed: 7u32 }))
+    out.push(tuft(Tuft { name: "ti", stems: 1, stem_tall: 0.45, stem_r: 0.05, leaves: 14, long: 0.80, wide: 0.30, lift_in: 1.45, lift_out: 0.35, droop: 0.95, blunt: 0.55, puff: 0.3, sway: 0.3, fern: false, root: v(0.36, 0.08, 0.12), body: v(0.72, 0.14, 0.24), tip: v(0.90, 0.32, 0.36), bark: v(0.5, 0.4, 0.3), seed: 9u32 }))
+    out.push(tuft(Tuft { name: "lily", stems: 1, stem_tall: 0.0, stem_r: 0.08, leaves: 14, long: 0.82, wide: 0.24, lift_in: 1.4, lift_out: 0.3, droop: 1.1, blunt: 0.45, puff: 0.35, sway: 0.3, fern: false, root: green.0, body: v(0.40, 0.62, 0.14), tip: v(0.66, 0.80, 0.26), bark: v(0.3, 0.3, 0.1), seed: 10u32 }))
+    out.push(tuft(Tuft { name: "bunchgrass", stems: 1, stem_tall: 0.0, stem_r: 0.12, leaves: 34, long: 0.92, wide: 0.075, lift_in: 1.5, lift_out: 0.6, droop: 1.15, blunt: 0.8, puff: 0.3, sway: 0.6, fern: false, root: v(0.46, 0.43, 0.15), body: v(0.74, 0.62, 0.27), tip: v(0.94, 0.80, 0.49), bark: v(0.3, 0.3, 0.1), seed: 13u32 }))
+    out.push(tuft(Tuft { name: "grass", stems: 1, stem_tall: 0.0, stem_r: 0.10, leaves: 16, long: 0.36, wide: 0.065, lift_in: 1.5, lift_out: 0.75, droop: 0.9, blunt: 0.7, puff: 0.3, sway: 0.25, fern: false, root: v(0.26, 0.46, 0.09), body: v(0.44, 0.66, 0.14), tip: v(0.62, 0.78, 0.24), bark: v(0.3, 0.3, 0.1), seed: 14u32 }))
+    out.push(shrub("coffee", 0.92, 1.9, 0.62, v(0.10, 0.28, 0.07), v(0.32, 0.54, 0.14), v(0.84, 0.13, 0.09), 26, 0.045, 15u32))
+    out.push(shrub("naupaka", 0.95, 1.15, 0.58, v(0.22, 0.42, 0.10), v(0.58, 0.76, 0.24), v(0.98, 0.97, 0.90), 12, 0.055, 16u32))
+    out.push(shrub("hibiscus", 0.95, 1.5, 0.58, v(0.13, 0.33, 0.08), v(0.40, 0.62, 0.16), v(0.93, 0.24, 0.17), 13, 0.095, 17u32))
+}

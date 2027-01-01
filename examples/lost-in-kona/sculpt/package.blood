@@ -1,0 +1,10 @@
+/// The sculptor of the island's models. It needs Bloodshot, so it is not a member of this workspace:
+/// copy this folder into a Bloodshot checkout as `src/examples/kona_island` (without this file) and
+/// build `bloodshot.kona_island.main` with that checkout's Blood.
+Package {
+    name: "kona_sculpt"
+    src: "."
+    caps: [.Fs, .Stdio, .Env]
+    test_caps: []
+    deps: []
+}

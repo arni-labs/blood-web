@@ -1,0 +1,141 @@
+/// Develops the frame. The world is drawn into a multisampled picture that keeps light brighter than
+/// white; here the brightest light spreads softly, rain falls over the lens, and a film curve brings
+/// everything back to what a screen can show.
+///
+/// The picture holds the square root of the light over 8, so that it also survives in 8 bits a channel.
+namespace world3d
+
+const TEX_SCENE: u32 = 1010u32
+const TEX_GLOW: u32 = 1011u32
+const FBO_SCENE: u32 = 1010u32
+const FBO_GLOW: u32 = 1011u32
+const PROG_FILM: u32 = 1005u32
+const PROG_SPREAD: u32 = 1006u32
+
+/// What the picture is made of besides the world.
+@derive(Copy)
+pub struct Lens { pub rain: f32, pub yaw: f32, pub pitch: f32, pub time: f32 }
+
+pub fn film_programs(mut g: web.GpuBuf) {
+    g.create_frag_program(PROG_FILM, FILM_FRAG)
+    g.create_frag_program(PROG_SPREAD, SPREAD_FRAG)
+}
+
+/// Starts a frame of `w` by `h` pixels.
+pub fn open_film(mut g: web.GpuBuf, w: u32, h: u32) {
+    g.create_scene_fbo_ms(FBO_SCENE, TEX_SCENE, w, h, 4u32, true)
+    g.bind_fbo(FBO_SCENE)
+    g.viewport(0u32, 0u32, w, h)
+}
+
+/// Ends the frame: puts the picture on the canvas, which has its size already.
+pub fn develop(mut g: web.GpuBuf, lens: Lens, w: u32, h: u32) {
+    g.resolve_fbo(FBO_SCENE)
+    g.set_depth(false, false, false)
+    g.set_blend(web.GPU_BLEND_NONE)
+    g.set_cull(web.GPU_CULL_NONE)
+    g.use_program(PROG_SPREAD)
+    // Two sizes of glow, a quarter and a sixteenth, each blurred across and then down.
+    let from = TEX_SCENE
+    let (fw, fh) = (w, h)
+    for size in 0..2u32 {
+        let gw = std.num.max(fw / 4u32, 4u32)
+        let gh = std.num.max(fh / 4u32, 4u32)
+        let a = size * 2u32
+        for n in 0..2u32 { g.create_scene_fbo(FBO_GLOW + a + n, TEX_GLOW + a + n, 0u32, gw, gh, true) }
+        spread(mut g, from, FBO_GLOW + a, gw, gh, 1.0f32 / fw.to_f32(), 1.0f32 / fh.to_f32(), if size == 0u32 { 1.0f32 } else { 0.0f32 })
+        spread(mut g, TEX_GLOW + a, FBO_GLOW + a + 1u32, gw, gh, 1.0f32 / gw.to_f32(), 0.0f32, 2.0f32)
+        spread(mut g, TEX_GLOW + a + 1u32, FBO_GLOW + a, gw, gh, 0.0f32, 1.0f32 / gh.to_f32(), 2.0f32)
+        from = TEX_GLOW + a
+        fw = gw
+        fh = gh
+    }
+    g.bind_fbo(0u32)
+    g.viewport(0u32, 0u32, w, h)
+    g.use_program(PROG_FILM)
+    g.uniform_4f("u_lens", lens.rain, lens.yaw, lens.pitch, lens.time)
+    g.uniform_1f("u_aspect", w.to_f32() / h.to_f32())
+    g.bind_texture(0u32, TEX_SCENE, "u_scene")
+    g.bind_texture(1u32, TEX_GLOW, "u_close")
+    g.bind_texture(2u32, TEX_GLOW + 2u32, "u_wide")
+    g.draw_fullscreen()
+}
+
+/// `step` 1 keeps only the bright light, 0 only shrinks, 2 blurs along (`dx`, `dy`).
+priv fn spread(mut g: web.GpuBuf, from: u32, to: u32, w: u32, h: u32, dx: f32, dy: f32, step: f32) {
+    g.bind_fbo(to)
+    g.viewport(0u32, 0u32, w, h)
+    g.uniform_3f("u_step", dx, dy, step)
+    g.bind_texture(0u32, from, "u_from")
+    g.draw_fullscreen()
+}
+
+const SPREAD_FRAG: str = r#"#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_from;
+uniform vec3 u_step;
+out vec4 o_col;
+vec3 light(vec2 uv) { vec3 s = texture(u_from, uv).rgb; return min(s * s * 8.0, vec3(12.0)); }
+void main() {
+  vec3 c;
+  if (u_step.z > 1.5) {
+    c = light(v_uv) * 0.227;
+    c += (light(v_uv + u_step.xy * 1.385) + light(v_uv - u_step.xy * 1.385)) * 0.316;
+    c += (light(v_uv + u_step.xy * 3.231) + light(v_uv - u_step.xy * 3.231)) * 0.0703;
+  } else {
+    c = (light(v_uv + u_step.xy) + light(v_uv - u_step.xy) + light(v_uv + u_step.xy * vec2(1.0, -1.0)) + light(v_uv + u_step.xy * vec2(-1.0, 1.0))) * 0.25;
+    if (u_step.z > 0.5) {
+      float top = max(c.r, max(c.g, c.b));
+      c *= smoothstep(0.85, 2.6, top);
+    }
+  }
+  o_col = vec4(sqrt(c * 0.125), 1.0);
+}
+"#
+
+const FILM_FRAG: str = r#"#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_scene;
+uniform sampler2D u_close;
+uniform sampler2D u_wide;
+uniform vec4 u_lens;     // x: rain 0..1, y: yaw, z: pitch, w: seconds
+uniform float u_aspect;
+out vec4 o_col;
+vec3 light(sampler2D t) { vec3 s = texture(t, v_uv).rgb; return s * s * 8.0; }
+float hash(vec2 p) { p = fract(p * vec2(0.1031, 0.1130)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+// One sheet of rain: thin leaning streaks, each on its own beat.
+float rain(vec2 p, float k, float fall) {
+  vec2 q = vec2((p.x + p.y * 0.14) * k, p.y * k * 0.075 + u_lens.w * fall);
+  float lane = floor(q.x);
+  q.y += hash(vec2(lane, k)) * 19.0;
+  float r = hash(vec2(lane, floor(q.y)));
+  vec2 f = fract(q);
+  return step(0.55, r) * (1.0 - smoothstep(0.03, 0.11, abs(f.x - 0.5))) * smoothstep(0.0, 0.25, f.y) * (1.0 - smoothstep(0.35, 0.60, f.y));
+}
+void main() {
+  vec3 c = light(u_scene);
+  c += light(u_close) * 0.10 + light(u_wide) * 0.13;
+  if (u_lens.x > 0.01) {
+    vec2 p = vec2(v_uv.x * u_aspect + u_lens.y * 0.9, v_uv.y - u_lens.z * 0.9);
+    float fell = rain(p, 26.0, 2.3) * 0.55 + rain(p + 3.7, 48.0, 2.9) * 0.40 + rain(p + 9.1, 90.0, 3.6) * 0.28;
+    float grey = dot(c, vec3(0.3, 0.6, 0.1));
+    c = mix(c, vec3(grey) * vec3(0.88, 0.97, 1.08) + 0.02, 0.35 * u_lens.x);
+    c += vec3(0.50, 0.56, 0.62) * fell * 0.42 * u_lens.x;
+  }
+  // Middle tones stay as painted; bright light rolls off instead of being cut.
+  c *= 0.97;
+  vec3 over = max(c - 0.52, 0.0);
+  c = min(c, 0.52) + 0.48 * (1.0 - exp(-over / 0.62));
+  c = pow(c, vec3(0.4545));
+  float l = dot(c, vec3(0.3, 0.6, 0.1));
+  c = mix(vec3(l), c, 1.06);
+  // Warm lights and cool, slightly violet shadows, as late sun gives.
+  c += mix(vec3(-0.004, -0.002, 0.014), vec3(0.016, 0.006, -0.012), smoothstep(0.15, 0.80, l));
+  vec2 e = v_uv - 0.5;
+  c *= 1.0 - 0.22 * dot(e, e);
+  c += (hash(gl_FragCoord.xy + fract(u_lens.w) * 61.0) - 0.5) / 255.0;
+  o_col = vec4(clamp(c, 0.0, 1.0), 1.0);
+}
+"#
