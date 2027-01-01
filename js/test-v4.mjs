@@ -182,6 +182,15 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
   assert.equal(eEsc.prevented, false);
   assert.equal(fired.length, 3);
 
+  // By its place, and with any modifier
+  net.setShortcuts([{ id: "left", key: "*@KeyA", flags: 16 }, { id: "star", key: "*", flags: 1 }, { id: "at", key: "@", flags: 16 }], 1);
+  const was = fired.length, press = (over) => winListeners.get("keydown")(mkEv(over));
+  press({ key: "q", code: "KeyA", ctrlKey: true });
+  press({ key: "a", code: "KeyQ" });
+  press({ key: "*", code: "Digit8", shiftKey: true });
+  press({ key: "@", code: "KeyL" });
+  assert.deepEqual(fired.slice(was).map((f) => f.id), ["left", "star", "at"]);
+
   // stopAll removes both listeners
   net.stopAll();
   assert.equal(winListeners.size, 0);

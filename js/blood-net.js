@@ -60,12 +60,10 @@ export function createNet(host, emitTrace) {
       if (!!(f & 128) !== isUp) continue;
       if (e.repeat && !(f & 64)) continue;
       if ((f & 32) && editable) continue;
-      if (!!e.shiftKey !== !!(f & 1)) continue;
-      if (!!e.ctrlKey !== !!(f & 2)) continue;
-      if (!!e.altKey !== !!(f & 4)) continue;
-      if (!!e.metaKey !== !!(f & 8)) continue;
-      const sk = s.key.length === 1 ? s.key.toLowerCase() : s.key;
-      if (ek !== sk) continue;
+      // `*` before the key: with any modifier. `@`: the key by its place.
+      const [, free, place, key] = s.key.match(/^(\*(?=.))?(@(?=.))?(.*)$/s);
+      if (!free && (!!e.shiftKey !== !!(f & 1) || !!e.ctrlKey !== !!(f & 2) || !!e.altKey !== !!(f & 4) || !!e.metaKey !== !!(f & 8))) continue;
+      if (place ? e.code !== key : ek !== (key.length === 1 ? key.toLowerCase() : key)) continue;
       if (f & 16) e.preventDefault?.();
       host.sendShortcut(s.id, e);
       return;

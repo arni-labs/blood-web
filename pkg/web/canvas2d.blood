@@ -67,6 +67,7 @@ pub const C2D_OP_SMOOTHING: u8 = 51u8
 pub const C2D_OP_FILTER: u8 = 52u8
 pub const C2D_OP_DRAW_OFFSCREEN_SUB: u8 = 53u8
 pub const C2D_OP_LINEAR_GRAD_STROKE: u8 = 54u8
+pub const C2D_OP_DRAW_PICTURE: u8 = 55u8
 
 /// Reusable encoder for `BWC2` v1 command buffers.
 pub struct Canvas2d {
@@ -559,6 +560,18 @@ pub fn Canvas2d.linear_grad_stroke(
         c2d_f(mut c, stops[i])
         i += 1u64
     }
+    c.count += 1u32
+}
+
+/// Draws a part of the picture that the page shows as `<img id="…">`, in the picture's own pixels (`web.browser.on_media`
+/// says how large it is). Nothing is drawn before it has loaded. The `<img>` may be out of sight, not `display: none`.
+pub fn Canvas2d.draw_picture(
+    mut c: Canvas2d, id: str, sx: f32, sy: f32, sw: f32, sh: f32, dx: f32, dy: f32, dw: f32, dh: f32
+) {
+    c.ops.push_byte(C2D_OP_DRAW_PICTURE)
+    c2d_str_ref(mut c, id)
+    c2d_rect4(mut c, sx, sy, sw, sh)
+    c2d_rect4(mut c, dx, dy, dw, dh)
     c.count += 1u32
 }
 

@@ -437,7 +437,9 @@ pub fn View.on_shortcut<M>(
     }
     v.core.feat_mask = v.core.feat_mask | FEAT_NET
     if !v.core.is_ssr() {
-        v.core.shortcut_decls.push(ShortcutDecl { id: id.clone(), key: key.clone(), flags: o.flags() })
+        let free = if o.any_modifier { "*" } else { "" }
+        let place = if o.place { "@" } else { "" }
+        v.core.shortcut_decls.push(ShortcutDecl { id: id.clone(), key: "$free$place$key", flags: o.flags() })
     }
 }
 

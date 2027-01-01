@@ -47,3 +47,8 @@ test "what the browser heard is read whole" {
     let said = std.json.decode<Heard>(r#"{"step":"Said","text":"a small boat"}"#)?
     assert said == Heard { step: .Said, text: "a small boat" }
 }
+
+test "what a sound says of itself is read whole" {
+    let m = std.json.decode<Media>(r#"{"width":0,"height":0,"at":1.25,"long":30.5,"playing":true,"ended":false,"muted":false,"failed":false}"#)?
+    assert m == Media { at: 1.25, long: 30.5, playing: true }
+}

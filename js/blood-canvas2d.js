@@ -233,11 +233,18 @@ export function applyCanvas2d(canvas, bytes) {
         if (c) ctx.drawImage(c, sx, sy, sw, sh, dx, dy, dw, dh);
         break;
       }
+      case 55: { // draw_picture(id, sx, sy, sw, sh, dx, dy, dw, dh)
+        const el = main.ownerDocument.getElementById(sref()), at = [f(), f(), f(), f(), f(), f(), f(), f()];
+        if (el && (el.naturalWidth || el.width || el.videoWidth)) ctx.drawImage(el, ...at);
+        break;
+      }
       default:
         throw new Error(`blood-canvas2d: unknown opcode ${op}`);
     }
   }
   return count;
 }
+
+applyCanvas2d.slot = (canvas, n) => offscreen.get(canvas)?.get(n);
 
 if (typeof window !== "undefined") (window.__bw_caps ||= {}).canvas2d = applyCanvas2d;

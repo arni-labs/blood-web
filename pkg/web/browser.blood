@@ -142,6 +142,37 @@ pub fn on_dictation<M>(mut v: web.View<M>, send: (move Heard) -> M) {
     }
 }
 
+/// What a picture, a sound or a film on the page says of itself. Times are in seconds.
+@derive(Copy, Eq, Show, Default, std.Json, web.Wire)
+pub struct Media {
+    /// In its own pixels; 0 until it has loaded.
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    pub at: f64 = 0.0
+    /// 0 until the browser knows.
+    pub long: f64 = 0.0
+    pub playing: bool = false
+    pub ended: bool = false
+    pub muted: bool = false
+    pub failed: bool = false
+}
+
+/// Follows the `<img>`, `<audio>` or `<video>` with that id while `draw` mentions it: each time something changes, and once
+/// a frame while it plays.
+pub fn on_media<M>(mut v: web.View<M>, id: str, send: Media -> M) {
+    web.net.events(mut v, "browser:media:$id", "port:browser/media/${web.percent_encode(id)}", events: ["media"]) { move ev =>
+        let words = if ev is .Event { data, .. } { data.clone() } else { "" }
+        send(match try { std.json.decode<Media>(words)? } { .Ok(m) => m, .Err(_) => Media {} })
+    }
+}
+
+/// Plays the `<audio>` or `<video>` with that id. Do it on a press; `on_done(key)` says if the browser let it.
+pub fn play<M>(mut c: web.Cmds<M>, key: str, id: str) { c.fetch(key, "port:browser/play/${web.percent_encode(id)}") }
+
+pub fn pause<M>(mut c: web.Cmds<M>, id: str) { c.fetch("browser:pause", "port:browser/pause/${web.percent_encode(id)}") }
+
+pub fn seek<M>(mut c: web.Cmds<M>, id: str, seconds: f64) { c.fetch("browser:seek", "port:browser/seek/${web.percent_encode(id)}?at=$seconds") }
+
 /// Lets what is in the element with that id slide to its new place, while `draw` mentions it. Each thing that can move has
 /// a `data-slide` with its own name and a `data-lane` with the name of where it is: a card that goes to another lane
 /// slides there, and a new one fades in. In the first `after` milliseconds nothing does, as the page is still filling.
@@ -212,6 +243,21 @@ pub fn ask_picture<M>(mut c: web.Cmds<M>, key: str, id: str, mime: str = "image/
 }
 
 pub fn on_picture<M>(mut v: web.View<M>, key: str, send: (move Option<str>) -> M) { on_kept(mut v, key, send) }
+
+/// A part of a canvas, in its own pixels. `slot`: of what `offscreen_begin(slot, …)` drew there, and not of what it shows.
+@derive(Copy)
+pub struct Part { pub x: i64 = 0, pub y: i64 = 0, pub w: i64, pub h: i64, pub slot: Option<u32> = .None }
+
+/// Asks for the colours of a part of the canvas with that id. `on_pixels(key)` gives them row by row, four bytes each: red,
+/// green, blue, alpha; `None` when there is no such canvas or it holds another site's picture.
+pub fn ask_pixels<M>(mut c: web.Cmds<M>, key: str, id: str, part: Part) {
+    let slot = if part.slot is .Some(n) { "&slot=$n" } else { "" }
+    c.fetch(key, "port:browser/pixels/${web.percent_encode(id)}?x=${part.x}&y=${part.y}&w=${part.w}&h=${part.h}$slot")
+}
+
+pub fn on_pixels<M>(mut v: web.View<M>, key: str, send: (move Option<Vec<u8>>) -> M) {
+    v.on_fetch(key) { move r => send(if move r is .Ok(reply) { .Some(reply.body.clone()) } else { .None }) }
+}
 
 /// Keeps `text` under `name` in this browser, until it is forgotten.
 pub fn keep<M>(mut c: web.Cmds<M>, name: str, text: str) {

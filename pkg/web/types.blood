@@ -447,6 +447,10 @@ pub struct ShortcutOptions {
     pub repeat: bool = false
     /// Listen on `keyup` instead of `keydown`.
     pub keyup: bool = false
+    /// The key by where it lies and not by what it writes: `"KeyW"` is the key above S on every keyboard (`KeyboardEvent.code`).
+    pub place: bool = false
+    /// With any modifier held, or none: a game's keys. `shift`, `ctrl`, `alt` and `meta` say nothing then.
+    pub any_modifier: bool = false
 }
 
 pub fn ShortcutOptions.flags(o: ShortcutOptions) -> u8 {

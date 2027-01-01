@@ -186,6 +186,24 @@
     };
   }
 
+  // A picture says its size once; sound and film say where they are, each frame while they play.
+  function media(el, stream) {
+    let last = "", frame = 0;
+    const on = ["load", "error", "loadedmetadata", "durationchange", "play", "playing", "pause", "waiting", "seeking", "seeked", "ended", "volumechange", "ratechange"];
+    const tell = () => {
+      const now = JSON.stringify({
+        width: el.naturalWidth || el.videoWidth || 0, height: el.naturalHeight || el.videoHeight || 0, at: el.currentTime ?? 0, long: Number.isFinite(el.duration) ? el.duration : 0,
+        playing: el.paused === false, ended: !!el.ended, muted: !!el.muted, failed: !!el.error || (el.complete === true && !!el.currentSrc && !el.naturalWidth),
+      });
+      if (now !== last) stream.dispatchEvent(new MessageEvent("media", { data: (last = now) }));
+      cancelAnimationFrame(frame);
+      if (el.paused === false) frame = requestAnimationFrame(tell);
+    };
+    for (const type of on) el.addEventListener(type, tell);
+    tell();
+    return () => { cancelAnimationFrame(frame); for (const type of on) el.removeEventListener(type, tell); };
+  }
+
   // The browser stops listening after a silence; the page goes on until it says so.
   function dictate(stream) {
     const Speech = globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition;
@@ -265,6 +283,19 @@
         else if (el?.open === (what === "hide")) what === "show" ? el.showModal() : el.close();
         return text("", el ? 200 : 404);
       }
+      if (what === "play") {
+        try { await document.getElementById(name).play(); return text(""); } catch { return text("", 403); }
+      }
+      if (what === "pause" || what === "seek") {
+        const el = document.getElementById(name);
+        if (what === "pause") el?.pause?.(); else if (el) el.currentTime = +q.get("at");
+        return text("", el ? 200 : 404);
+      }
+      if (what === "pixels") {
+        const el = document.getElementById(name), slot = q.get("slot"), from = slot === null ? el : globalThis.__bw_caps?.canvas2d?.slot(el, +slot);
+        if (!from) return text("", 404);
+        try { const px = from.getContext("2d").getImageData(...["x", "y", "w", "h"].map((k) => +q.get(k))).data; return { status: 200, arrayBuffer: async () => px.buffer }; } catch { return text("", 403); }
+      }
       if (what === "picture") {
         const el = document.getElementById(name);
         try { return text(el.toDataURL(q.get("type"), +q.get("quality"))); } catch { return text("", el ? 403 : 404); }
@@ -300,7 +331,7 @@
         return stream;
       }
       if (pathname === "/dictation") { stream.close = dictate(stream); return stream; }
-      const watch = { box, slide, track }[pathname.split("/")[1]];
+      const watch = { box, slide, track, media }[pathname.split("/")[1]];
       if (watch) {
         const id = decodeURIComponent(pathname.slice(pathname.indexOf("/", 1) + 1));
         // The element comes with a later patch, and another one may take its place.

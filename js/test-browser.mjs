@@ -158,6 +158,7 @@ const server = Bun.serve({
     const url = new URL(req.url);
     await sleep(Number(url.searchParams.get("delay")) || 0);
     if (url.pathname === "/blood-dom.js") return new Response(Bun.file(join(here, "blood-dom.js")), { headers: { "content-type": "text/javascript" } });
+    if (url.pathname === "/blood-browser.js" || url.pathname === "/blood-canvas2d.js") return new Response(Bun.file(join(here, url.pathname)), { headers: { "content-type": "text/javascript" } });
     if (url.pathname === "/harness.js") return new Response(HARNESS, { headers: { "content-type": "text/javascript" } });
     if (url.pathname === "/counter.wasm") return new Response(Bun.file(COUNTER_WASM), { headers: { "content-type": "application/wasm" } });
     if (url.pathname === "/fake.wasm") return new Response(EMPTY_WASM, { headers: { "content-type": "application/wasm" } });
@@ -839,6 +840,39 @@ const tests = [
       return { afterInner, afterOuter: got, errors: h.errors };
     });
     eq(r, { afterInner: [], afterOuter: [[0, 17]], errors: [] }, "scroll target-only");
+  }],
+  ["a picture on the page is drawn on a canvas, its colours are read, and a sound says where it is", "/blank", async (p) => {
+    for (const type of ["mousePressed", "mouseReleased"]) await p.mouse(type, 5, 5, { button: "left", clickCount: 1 });
+    const r = await p.run(async ({ h }) => {
+      await import("/blood-browser.js");
+      const { applyCanvas2d } = await import("/blood-canvas2d.js"), port = globalThis.__bwPorts.browser;
+      (window.__bw_caps ||= {}).canvas2d = applyCanvas2d;
+      const red = Object.assign(document.createElement("canvas"), { width: 4, height: 2 }), g = red.getContext("2d");
+      g.fillStyle = "#f00"; g.fillRect(0, 0, 2, 2); g.fillStyle = "#00f"; g.fillRect(2, 0, 2, 2);
+      const wav = new DataView(new ArrayBuffer(44 + 4000)), put = (at, s) => [...s].forEach((c, i) => wav.setUint8(at + i, c.charCodeAt(0)));
+      put(0, "RIFF"); wav.setUint32(4, 4036, true); put(8, "WAVEfmt "); wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true);
+      wav.setUint32(24, 8000, true); wav.setUint32(28, 8000, true); wav.setUint16(32, 1, true); wav.setUint16(34, 8, true); put(36, "data"); wav.setUint32(40, 4000, true);
+      for (let i = 44; i < 4044; i++) wav.setUint8(i, 128);
+      const sound = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+      document.body.append(h.div(`<img id="pic" src="${red.toDataURL()}"><canvas id="c" width="4" height="4"></canvas><audio id="a" src="${sound}" muted></audio>`));
+      const said = { pic: [], a: [] }, all = ["pic", "a"].map((id) => { const s = port.events(`/media/${id}`); s.addEventListener("media", (e) => said[id].push(JSON.parse(e.data))); return s; });
+      const until = async (f) => { for (let i = 0; i < 200 && !f(); i++) await new Promise((ok) => setTimeout(ok, 20)); };
+      await until(() => said.pic.at(-1)?.width && said.a.at(-1)?.long);
+      const f4 = (...all) => all.flatMap((v) => [...new Uint8Array(new Float32Array([v]).buffer)]);
+      const ops = [55, 0, 3, ...f4(2, 0, 2, 2, 0, 0, 4, 4), 44, 1, 2, 1, 25, 0, 255, 0, ...f4(1), 3, ...f4(0, 0, 2, 1), 45], frame = new Uint8Array(16 + ops.length + 3), dv = new DataView(frame.buffer);
+      dv.setUint32(0, 0x32435742, true); dv.setUint16(4, 1, true); dv.setUint32(8, ops.length, true); dv.setUint32(12, 3, true); frame.set(ops, 16); frame.set([112, 105, 99], 16 + ops.length);
+      applyCanvas2d(document.getElementById("c"), frame);
+      const px = async (q) => { const a = await port.fetch(`/pixels/c?${q}`, {}); return [a.status, ...new Uint8Array(await a.arrayBuffer())]; };
+      const shown = await px("x=1&y=1&w=1&h=1"), kept = await px("x=0&y=0&w=2&h=1&slot=1"), none = (await px("x=0&y=0&w=1&h=1&slot=9"))[0];
+      const played = (await port.fetch("/play/a", {})).status;
+      await until(() => said.a.at(-1).ended);
+      await port.fetch("/seek/a?at=0.2", {});
+      await until(() => said.a.at(-1).at === 0.2);
+      const a = said.a, last = a.at(-1);
+      all.forEach((s) => s.close());
+      return { pic: [said.pic.at(-1).width, said.pic.at(-1).height], shown, kept, none, played, long: last.long, at: last.at, middle: a.filter((m) => m.playing && m.at > 0 && m.at < 0.5).length > 3, ended: a.some((m) => m.ended && !m.playing), errors: h.errors };
+    });
+    eq(r, { pic: [4, 2], shown: [200, 0, 0, 255, 255], kept: [200, 0, 255, 0, 255, 0, 255, 0, 255], none: 404, played: 200, long: 0.5, at: 0.2, middle: true, ended: true, errors: [] }, "media and pixels");
   }],
 ];
 
