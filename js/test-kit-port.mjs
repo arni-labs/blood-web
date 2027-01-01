@@ -55,6 +55,7 @@ const ask = async (path, body, type = "") => {
   assert.equal((await ask("/list/slot?q=%7B%7D&id=s1")).rows.length, 1);
   assert.equal((await ask("/list/slot?q=%7B%7D&id=gone")).rows.length, 0);
   assert.deepEqual(did, []);
+  const feed = port.events("/shown/slot?q=%7B%7D&can=1");
   // Only a list that says so has the kit ask for each row's moves.
   await ask("/list/slot?q=%7B%7D&can=1");
   await ask("/list/slot?q=%7B%7D&id=s1&can=1");
@@ -67,6 +68,31 @@ const ask = async (path, body, type = "") => {
   drew();
   assert.deepEqual(did, []);
   rec.asked = false;
+  feed.close();
+}
+// Replacing a list drops unanswered rows. Closing the last copy drops the rest.
+{
+  const path = "/note?q=%7B%22limit%22%3A1%7D&can=1";
+  const first = port.events("/shown" + path), second = port.events("/shown" + path);
+  for (let i = 0; i < 100; i++) {
+    notes[0] = { ...rec, id: String(i) };
+    await ask("/list" + path);
+  }
+  did.length = 0;
+  first.close();
+  drew();
+  assert.deepEqual(did.splice(0), [["can", "99"]]);
+  notes.length = 0;
+  await ask("/list" + path);
+  drew();
+  assert.deepEqual(did, []);
+  notes.push(rec);
+  await ask("/list" + path);
+  did.length = 0;
+  second.close();
+  drew();
+  assert.deepEqual(did, []);
+  notes.length = 0;
 }
 // A list with room for more than a page is read on until it is full or at its end, once for each page.
 {

@@ -26,8 +26,7 @@ pub struct Feed<T> {
     /// How many rows `grow` asked for. 0: as many as the query says.
     priv room: u64
     priv rest: bool
-    /// The kit reads this list on by itself, for as long as it knows that the screen shows it.
-    priv endless: bool
+    priv kit: bool
 }
 
 /// How far the read of a list is.
@@ -41,7 +40,7 @@ priv struct Read {
 }
 
 pub fn Feed.of<T>(move query: Query) -> Feed<T> {
-    Feed { query, rows: [], stage: .Waiting, read: Read {}, room: 0, rest: false, endless: false }
+    Feed { query, rows: [], stage: .Waiting, read: Read {}, room: 0, rest: false, kit: false }
 }
 
 /// Reads the list. While a read is on its way, one more follows it instead of a second beside it.
@@ -49,16 +48,18 @@ pub fn Feed.read<T, M>(mut f: Feed<T>, h: Host, mut c: web.Cmds<M>) {
     let key = query_key(f.query)
     if f.read.going && c.waits_for(key) { f.read.again = true; return }
     f.read = Read { going: true }
-    f.endless = h is .Kit && f.query.limit == 0 && f.query.id == ""
+    f.kit = h is .Kit
     c.fetch(key, query_url(f.query, h, f.wanted(), ""))
 }
 
 /// The name of this list's request, for `web.Probe.answer`.
 pub fn Feed.key<T>(f: Feed<T>) -> str { query_key(f.query) }
 
+priv fn Feed.endless<T>(f: Feed<T>) -> bool { f.kit && f.query.limit == 0 && f.query.id == "" }
+
 /// How many rows to ask for. 0: as many as the kit has read.
 priv fn Feed.wanted<T>(f: Feed<T>) -> u64 {
-    if f.room > f.query.limit { f.room } else if f.query.limit == 0 && !f.endless { PAGE } else { f.query.limit }
+    if f.room > f.query.limit { f.room } else if f.query.limit == 0 && !f.endless() { PAGE } else { f.query.limit }
 }
 
 /// Whether there are more than the list holds.
@@ -67,7 +68,7 @@ pub fn Feed.more<T>(f: Feed<T>) -> bool { f.rest }
 /// Reads on, for `by` more rows. A page that needs every record gives the query a limit of 1,000, and grows in `on`
 /// after `take` for as long as there are `more`.
 pub fn Feed.grow<T, M>(mut f: Feed<T>, h: Host, mut c: web.Cmds<M>, by: u64) {
-    f.room = (if f.endless { f.rows.len() } else { f.wanted() }) + by
+    f.room = (if f.endless() { f.rows.len() } else { f.wanted() }) + by
     // What the read before still brings is not waited for.
     f.read.going = false
     f.read(h, mut c)
@@ -78,14 +79,16 @@ pub fn Feed.on<T, M>(f: Feed<T>, mut v: web.View<M>, send: (move Result<web.Repl
     let key = query_key(f.query)
     v.on_fetch(key, send)
     // Nothing comes here. That it is open tells the kit that the screen shows this list.
-    if f.endless { web.net.events(mut v, "$key:shown", "$PORT/shown/${snake(f.query.thing)}?q=${web.percent_encode(f.query.for_kit())}") { move _ev => send(.Err(.NoContent)) } }
+    if f.endless() || (f.kit && f.query.can) {
+        web.net.events(mut v, "$key:shown", "$PORT/shown/${f.query.kit_path(0)}") { move _ev => send(.Err(.NoContent)) }
+    }
 }
 
 /// Takes what a read brought, and asks for the next page if there is one.
 pub fn Feed.take<T: std.Json + std.Storable, M>(mut f: Feed<T>, h: Host, mut c: web.Cmds<M>, move got: Result<web.Reply, web.FetchErr>) {
     let again = f.read.again
     let wanted = f.wanted()
-    match f.read.page(f.query, h, if f.endless { 0 } else { wanted }, move got) {
+    match f.read.page(f.query, h, if f.endless() { 0 } else { wanted }, move got) {
         .Next(after) => { c.fetch(query_key(f.query), query_url(f.query, h, wanted, after)); return },
         .Failed(why) => { f.stage = .Failed(why); return },
         .All(raw, rest) => {
