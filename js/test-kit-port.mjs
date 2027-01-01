@@ -167,6 +167,20 @@ const ask = async (path, body, type = "") => {
   assert.deepEqual(told, ["25", "50", "75", "100"]);
   stream.close();
 }
+// What UniKon's own elements say reaches the page.
+{
+  const on = new Map(), told = [], of = (at) => ({ getAttribute: (name) => at[name] ?? null });
+  Object.assign(globalThis.document, { addEventListener: (type, fn) => on.set(type, fn), removeEventListener: (type) => on.delete(type) });
+  const stream = port.events("/said");
+  stream.addEventListener("said", (e) => told.push(JSON.parse(e.data)));
+  on.get("k-done")({ type: "k-done", target: of({ thing: "slot", record: "s1", move: "book" }), detail: { ok: true, text: "Booked." } });
+  on.get("k-done")({ type: "k-done", target: of({ thing: "slot", record: "s1", move: "book" }), detail: {} });
+  on.get("k-answer")({ type: "k-answer", target: of({ move: "book" }), detail: { tone: "notnow", text: "Not now.", hint: "" } });
+  const it = { done: true, thing: "slot", id: "s1", name: "book" };
+  assert.deepEqual(told, [{ ...it, ok: true, text: "Booked." }, { ...it, ok: false, text: "" }, { done: false, thing: "", id: "", name: "book", ok: false, text: "Not now." }]);
+  stream.close();
+  assert.equal(on.size, 0);
+}
 // What changed is told once for all that changes together, by name where the kit says it.
 {
   const told = [], stream = port.events("/stream");

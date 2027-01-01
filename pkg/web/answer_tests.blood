@@ -1,0 +1,73 @@
+namespace web
+
+priv const DRAWING: str = "data:image/svg+xml;charset=utf-8,%3Csvg%3E%3C/svg%3E"
+
+@derive(Eq, Show, Wire)
+priv enum Told { Came(str, str) }
+
+priv fn words(move r: Result<Reply, FetchErr>) -> str { if r is .Ok(reply) { reply.text() } else { "lost" } }
+
+/// Each list that came, in turn. The second is listened for only once the first is there.
+priv fn lists() -> Part<str, Told> {
+    Part.new("lists", { s: str, mut v: View<Told> =>
+        v.on_fetch("a") { move r => .Came("a", words(move r)) }
+        if s != "" { v.on_fetch("b") { move r => .Came("b", words(move r)) } }
+        v.p { v => v.text("heard $s") }
+        v.el("img") { v => v.attr("src", DRAWING) }
+        v.el("iframe") { v => v.attr("src", DRAWING) }
+    }, { mut s: str, move m: Told, mut _c: Cmds<Told> =>
+        match move m { .Came(name, said) => s.push("$name$said") }
+    })
+}
+
+priv fn all_lists(mut b: Bundle) { b.add(lists()) }
+
+priv fn ask(op: u32, h: u64, input: [u8]) -> str {
+    let buf: [u8; 4096] = [0u8; 4096]
+    let n = web.abi.serve(all_lists, op, h, 1u32, input, mut buf)
+    std.text.from_utf8_lossy(buf[0..n])
+}
+
+priv fn put_answer(mut out: WireOut, key: str, body: str) {
+    out.str(key)
+    let inner = WireOut.new()
+    inner.u8(1u8)
+    inner.u16(200u16)
+    inner.bytes(std.bytes.of_str(body))
+    out.bytes(inner.into_vec())
+}
+
+test "answers that come together are each heard, and drawn once" {
+    let empty: [u8; 0] = []
+    let scratch: [u8; 16] = [0u8; 16]
+    let h = web.abi.serve(all_lists, ABI_INIT, 0u64, 0u32, empty, mut scratch)
+    let open = WireOut.new()
+    open.str("lists")
+    open.u8(0u8)
+    open.bytes(empty)
+    let _ = ask(ABI_OPEN, h, open.into_vec())
+    let drawn = ask(ABI_COMMIT, h, empty)
+    assert drawn.contains("heard ")
+    let came = WireOut.new()
+    came.u8(IN_FETCHES)
+    came.u32(3u32)
+    put_answer(mut came, "a", "1")
+    put_answer(mut came, "b", "2")
+    put_answer(mut came, "nobody", "3")
+    let patch = ask(ABI_EVENT, h, came.into_vec())
+    assert patch.contains("heard a1b2")
+    assert !patch.contains("heard a1b2heard")
+}
+
+test "a drawing held in an address is shown by an image and by nothing else" {
+    let html = render_html { v =>
+        v.el("img") { v => v.attr("src", DRAWING) }
+        v.el("iframe") { v => v.attr("src", DRAWING) }
+        v.el("a") { v => v.attr("href", DRAWING) }
+        v.el("img") { v => v.attr("src", "data:image/svg+xmlx,<b>") }
+    }
+    assert html.contains("<img src=\"data:image/svg+xml;")
+    assert html.contains("<iframe></iframe>")
+    assert html.contains("<a></a>")
+    assert !html.contains("svg+xmlx")
+}

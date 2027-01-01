@@ -193,6 +193,15 @@
         };
         return stream;
       }
+      if (path === "/said") {
+        const tell = ({ type, target, detail: d }) => {
+          const at = (name) => target.getAttribute?.(name) ?? "";
+          stream.dispatchEvent(new MessageEvent("said", { data: JSON.stringify({ done: type === "k-done", thing: at("thing"), id: at("record"), name: at("move"), ok: d?.ok ?? d?.tone === "ok", text: d?.text ?? "" }) }));
+        };
+        for (const type of ["k-answer", "k-done"]) document.addEventListener(type, tell);
+        stream.close = () => { for (const type of ["k-answer", "k-done"]) document.removeEventListener(type, tell); };
+        return stream;
+      }
       if (path.startsWith("/sent/")) {
         const id = decodeURIComponent(path.slice(6)), all = hearing.get(id) ?? new Set();
         hearing.set(id, all.add(stream));

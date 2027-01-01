@@ -841,6 +841,32 @@ const tests = [
     });
     eq(r, { afterInner: [], afterOuter: [[0, 17]], errors: [] }, "scroll target-only");
   }],
+  ["a page that draws by its size isn't an error, and it hears what comes into sight and that the keyboard went away", "/blank", async (p) => {
+    const r = await p.run(async ({ h }) => {
+      await import("/blood-browser.js");
+      const port = globalThis.__bwPorts.browser, loops = [];
+      window.addEventListener("error", (e) => loops.push(e.message));
+      const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+      document.body.append(h.div(`<div id="b" style="width:200px"><i style="display:block;height:10px"></i></div><div style="height:3000px"></div><p id="far">far</p>`));
+      const bar = document.querySelector("#b i"), box = port.events("/box/b"), far = port.events("/sight/far"), away = port.events("/away"), sizes = [], seen = [];
+      let gone = 0;
+      box.addEventListener("box", (e) => { const { width } = JSON.parse(e.data); sizes.push(width); bar.style.height = `${width / 2}px`; });
+      far.addEventListener("sight", (e) => seen.push(e.data));
+      away.addEventListener("away", () => { gone += 1; });
+      await wait(100);
+      document.getElementById("b").style.width = "300px";
+      await wait(100);
+      document.getElementById("far").scrollIntoView();
+      await wait(100);
+      scrollTo(0, 0);
+      await wait(100);
+      dispatchEvent(new Event("blur"));
+      for (const s of [box, far, away]) s.close();
+      dispatchEvent(new Event("blur"));
+      return { last: sizes.at(-1), high: bar.style.height, seen, gone, loops };
+    });
+    eq(r, { last: 300, high: "150px", seen: ["false", "true", "false"], gone: 1, loops: [] }, "size, sight, away");
+  }],
   ["a picture on the page is drawn on a canvas, its colours are read, and a sound says where it is", "/blank", async (p) => {
     for (const type of ["mousePressed", "mouseReleased"]) await p.mouse(type, 5, 5, { button: "left", clickCount: 1 });
     const r = await p.run(async ({ h }) => {

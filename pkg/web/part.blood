@@ -23,6 +23,8 @@ pub const IN_TIMER: u8 = 5u8
 pub const IN_ROUTE: u8 = 6u8
 pub const IN_REFRESH_ALL: u8 = 7u8
 pub const IN_SHORTCUT: u8 = 8u8
+/// Several answers to `c.fetch` that came together: each is heard in turn, then the page is drawn once.
+pub const IN_FETCHES: u8 = 9u8
 
 @derive(Copy, Eq, Show)
 pub struct FrameInfo {
@@ -343,6 +345,20 @@ priv fn run_event<S: Wire + Storable, M: Storable, P>(
         return run_commit(mut entry, part, false)
     }
 
+    if kind == IN_FETCHES {
+        let .Some(state) = std.hot.try_box_take<S>(entry.state_box) else { return [] }
+        let draws = false
+        for _n in 0..(r.u32() ?? 0u32) {
+            let key = r.str() ?? ""
+            let pl = r.bytes() ?? []
+            forget(mut entry.asked, key)
+            if hear(mut entry, part, mut state, .Fetch { key }, pl) { draws = true }
+        }
+        let out = if draws { run_commit_with_state(mut entry, part, state, false) } else { [] }
+        let _ = std.hot.try_box_put<S>(entry.state_box, move state)
+        return out
+    }
+
     let (target, payload): (RouteTarget, Vec<u8>) = if kind == IN_DOM {
         let _epoch = r.u32() ?? 0u32
         let ev_code = r.u8() ?? 0u8
@@ -373,6 +389,13 @@ priv fn run_event<S: Wire + Storable, M: Storable, P>(
     }
 
     let .Some(state) = std.hot.try_box_take<S>(entry.state_box) else { return [] }
+    let out = if hear(mut entry, part, mut state, move target, move payload) { run_commit_with_state(mut entry, part, state, false) } else { [] }
+    let _ = std.hot.try_box_put<S>(entry.state_box, move state)
+    out
+}
+
+/// Brings one event to whoever `draw` has listening for it. True when the page is to be drawn.
+priv fn hear<S: Storable, M: Storable, P>(mut entry: IslandEntry, part: Part<S, M, P>, mut state: S, move target: RouteTarget, move payload: Vec<u8>) -> bool {
     let store = std.mem.replace(mut entry.store, Store.new())
     let memos = std.mem.replace(mut entry.rec.memos, MemoStore.new())
     let v = View.from_core<M>(ViewCore.new_route_with(move store, move memos, move target, move payload))
@@ -383,20 +406,11 @@ priv fn run_event<S: Wire + Storable, M: Storable, P>(
     entry.store = move r_store
     entry.rec.memos = move r_memos
 
-    if routed.is_empty() && !local_dirty {
-        let _ = std.hot.try_box_put<S>(entry.state_box, move state)
-        return []
-    }
-
+    if routed.is_empty() && !local_dirty { return false }
     let all_skip = settle(mut state, part.on, move routed, mut entry.store, mut entry.pending_cmds, mut entry.asked) && !local_dirty
-    if all_skip && entry.pending_cmds.is_empty() {
-        let _ = std.hot.try_box_put<S>(entry.state_box, move state)
-        return []
-    }
+    if all_skip && entry.pending_cmds.is_empty() { return false }
     entry.dirty = true
-    let out = run_commit_with_state(mut entry, part, state, false)
-    let _ = std.hot.try_box_put<S>(entry.state_box, move state)
-    out
+    true
 }
 
 /// Hears `queue`, and what each message sends in turn. False once one of them wants a draw.

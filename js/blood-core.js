@@ -340,12 +340,14 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
   function fireOn(cur, evCode, name, e) {
     // A press that asks the browser for a new tab, a window or a download stays the browser's, though the page takes the plain one.
     const browsers = evCode === 1 && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) && cur.href;
+    // `data-keys` names the only keys that a listener with `prevent` keeps from the browser.
+    const others = evCode === 10 && cur.dataset?.keys && (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || !cur.dataset.keys.split(" ").includes(e.key));
     let stopped = false;
     if (cur.__bk === evCode) {
       const flags = cur.__bf;
       if (flags & 4 && e.target !== cur) return false;
       if (flags & 1 && browsers) return true;
-      if (flags & 1) e.preventDefault?.();
+      if (flags & 1 && !others) e.preventDefault?.();
       if (flags & 2) { e.stopPropagation?.(); stopped = true; }
       dispatchDom(evCode, name, e, cur, cur.__bs);
     } else {
@@ -356,7 +358,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
             const flags = bl[i + 1];
             if (flags & 4 && e.target !== cur) continue;
             if (flags & 1 && browsers) return true;
-            if (flags & 1) e.preventDefault?.();
+            if (flags & 1 && !others) e.preventDefault?.();
             if (flags & 2) { e.stopPropagation?.(); stopped = true; }
             dispatchDom(evCode, name, e, cur, bl[i + 2]);
           }
@@ -428,11 +430,14 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
       applyPatch(patch, "frame", true);
       return true;
     },
-    sendFetch(key, ok, status, body) {
-      const inner = new Writer(8 + body.byteLength).u8(ok).u16(status).bytes(body).done();
-      const msg = new Writer(16 + key.length + inner.byteLength).u8(2).str(key).bytes(inner).done();
-      const patch = rt.call(ABI.EVENT, islandId, msg, `FETCH:${key}`);
-      if (patch.byteLength) applyPatch(patch, `fetch:${key}`);
+    // `all`: [{ key, ok, status, body }] that came together. They are drawn once.
+    sendFetches(all) {
+      const w = new Writer(16 + all.reduce((n, a) => n + 16 + a.key.length + a.body.byteLength, 0));
+      if (all.length === 1) w.u8(2); else w.u8(9).u32(all.length);
+      for (const a of all) w.str(a.key).bytes(new Writer(8 + a.body.byteLength).u8(a.ok).u16(a.status).bytes(a.body).done());
+      const keys = all.map((a) => a.key).join(" ");
+      const patch = rt.call(ABI.EVENT, islandId, w.done(), `FETCH:${keys}`);
+      if (patch.byteLength) applyPatch(patch, `fetch:${keys}`);
     },
     sendLoad(key, ok, status, body) {
       const msg = new Writer(16 + key.length + body.byteLength).u8(3).str(key).u8(ok).u16(status).bytes(body).done();

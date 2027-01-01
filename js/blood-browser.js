@@ -134,11 +134,13 @@
       const now = JSON.stringify({ width: el.clientWidth, height: el.clientHeight, full_width: el.scrollWidth, full_height: el.scrollHeight });
       if (now !== last) stream.dispatchEvent(new MessageEvent("box", { data: (last = now) }));
     };
-    const size = new ResizeObserver(tell), inside = new MutationObserver(tell);
+    // What is drawn from a size may change it again, which the browser calls an error in the same frame.
+    let frame = 0;
+    const size = new ResizeObserver(() => { frame ||= requestAnimationFrame(() => { frame = 0; tell(); }); }), inside = new MutationObserver(tell);
     size.observe(el);
     inside.observe(el, { childList: true, characterData: true, subtree: true });
     tell();
-    return () => { size.disconnect(); inside.disconnect(); };
+    return () => { cancelAnimationFrame(frame); size.disconnect(); inside.disconnect(); };
   }
 
   // A press belongs to the element until it ends, wherever the pointer goes. What can be pressed inside it keeps its own.
@@ -229,6 +231,12 @@
       start();
     });
     return () => { wanted = false; ear?.abort(); };
+  }
+
+  function sight(el, stream) {
+    const look = new IntersectionObserver((seen) => stream.dispatchEvent(new MessageEvent("sight", { data: String(seen.at(-1).isIntersecting) })));
+    look.observe(el);
+    return () => look.disconnect();
   }
 
   // Where each thing stood after the last patch is where it slides from after this one, before the browser paints.
@@ -330,8 +338,14 @@
         stream.close = () => { cancelAnimationFrame(wait); look.disconnect(); if (foot) foot.remove(); };
         return stream;
       }
+      if (pathname === "/away") {
+        const tell = () => stream.dispatchEvent(new MessageEvent("away", { data: "" }));
+        addEventListener("blur", tell);
+        stream.close = () => removeEventListener("blur", tell);
+        return stream;
+      }
       if (pathname === "/dictation") { stream.close = dictate(stream); return stream; }
-      const watch = { box, slide, track, media }[pathname.split("/")[1]];
+      const watch = { box, slide, track, media, sight }[pathname.split("/")[1]];
       if (watch) {
         const id = decodeURIComponent(pathname.slice(pathname.indexOf("/", 1) + 1));
         // The element comes with a later patch, and another one may take its place.

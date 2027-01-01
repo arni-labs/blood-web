@@ -55,9 +55,10 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
     calls.push(entry);
   });
   const replies = [];
+  let times = 0;
   const net = createNet({
     isCurrentGen: () => true,
-    sendFetch: (key, ok, status) => replies.push({ key, ok, status }),
+    sendFetches: (all) => { times += 1; for (const { key, ok, status } of all) replies.push({ key, ok, status }); },
     sendLoad: (key, ok, status) => replies.push({ key, ok, status }),
     sendSse() {},
     sendTimer() {},
@@ -73,7 +74,9 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
   calls[0].resolve({ status: 201, arrayBuffer: async () => new ArrayBuffer(0) });
   calls[1].resolve({ status: 201, arrayBuffer: async () => new ArrayBuffer(0) });
   await Promise.all([p1, p2]);
+  await new Promise((r) => setTimeout(r));
   assert.equal(replies.length, 2);
+  assert.equal(times, 1, "what came together is handed on at once");
 
   const g1 = net.runFetch(1, "meta", "GET", "/api/meta", "", new Uint8Array(0), [], 1);
   const g2 = net.runFetch(1, "meta", "GET", "/api/meta", "", new Uint8Array(0), [], 1);
@@ -82,6 +85,19 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
   calls[3].resolve({ status: 200, arrayBuffer: async () => new ArrayBuffer(0) });
   await Promise.all([g1, g2]);
   assert.equal(replies.length, 3);
+
+  // An answer that came and isn't handed on yet gives way to a newer question, or to none.
+  const again = (key) => { const n = calls.length, done = net.runFetch(0, key, "GET", "/api/rows", "", new Uint8Array(0), [], 1); return [calls[n], done]; };
+  const ok = (call, status) => call.resolve({ status, arrayBuffer: async () => new ArrayBuffer(0) });
+  const [r1, w1] = again("rows"), [s1, x1] = again("gone");
+  ok(r1, 200); ok(s1, 200);
+  await Promise.all([w1, x1]);
+  const [r2, w2] = again("rows");
+  net.abortFetch("gone");
+  ok(r2, 201);
+  await w2;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(replies.slice(3), [{ key: "rows", ok: 1, status: 201 }]);
 }
 
 // 4. blood-net: openSse subscribes only to requested event names (defaulting to ["message"]).
@@ -266,7 +282,7 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
   u8(12); u32(2); u16(1); u8(1); u8(3); u64(20);
   u8(4); u32(1); u32(2);
   u8(1); u32(3); str("input"); u64(103);
-  u8(12); u32(3); u16(1); u8(12); u8(0); u64(30);
+  u8(12); u32(3); u16(2); u8(12); u8(0); u64(30); u8(10); u8(1); u64(40);
   u8(4); u32(1); u32(3);
   u8(4); u32(0); u32(1);
   const mountPatch = mkPatch(1, 10, new Uint8Array(bytes), arena);
@@ -321,6 +337,12 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
     assert.equal(inp._bwComposing, false);
     assert.equal(events.length, 2);
     assert.deepEqual(events[1], { ev: 12, hid: 30 });
+
+    // `data-keys`: only these keys, with nothing else held, are kept from the browser. All of them are heard.
+    inp.dataset = { keys: "Enter" };
+    const kept = (e) => { let p = false; root.listeners.get("keydown")({ target: inp, preventDefault() { p = true; }, ...e }); return p; };
+    assert.deepEqual([kept({ key: "Enter" }), kept({ key: "Enter", shiftKey: true }), kept({ key: "a" }), kept({ key: "Enter", isComposing: true })], [true, false, false, false]);
+    assert.equal(events.splice(2).length, 4);
 
     // Remove div: clears descendant __bh handles (no stale dispatch).
     nextReply = rmPatch;
@@ -582,7 +604,7 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
   globalThis.__bwAddress = (s) => s.replace("/_m/", "https://host.test/files/");
   globalThis.fetch = async (url) => { asked.push(url); return { status: 200, arrayBuffer: async () => new ArrayBuffer(0) }; };
   const parentNode = { addEventListener: (_, fn) => clicks.push(fn), removeEventListener: () => clicks.pop() };
-  const net = createNet({ root: { parentNode, contains: () => true }, isCurrentGen: () => true, sendRoute: (p) => routes.push(p), sendFetch() {} }, () => {});
+  const net = createNet({ root: { parentNode, contains: () => true }, isCurrentGen: () => true, sendRoute: (p) => routes.push(p), sendFetches() {} }, () => {});
   net.setRouteSub(true);
   const press = (href) => {
     const a = { getAttribute: () => href, hasAttribute: () => false };

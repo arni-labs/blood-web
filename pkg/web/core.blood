@@ -320,6 +320,13 @@ pub fn ViewCore.set_attr_known(mut c: ViewCore, name: str, val: str) {
     c.tree.set_attr(idx, name, val)
 }
 
+/// Whether the element that is open is an `<img>`.
+priv fn ViewCore.in_img(c: ViewCore) -> bool {
+    if c.is_ssr() { return c.ssr.in_img() }
+    let idx = c.open_stack[c.open_stack.len() - 1u64].to_u64()
+    c.tree.span_eq_str(c.tree.nodes[idx].text, "img")
+}
+
 @inline(never)
 pub fn ViewCore.set_attr(mut c: ViewCore, name: str, val: str) {
     if c.is_route() { return }
@@ -328,7 +335,7 @@ pub fn ViewCore.set_attr(mut c: ViewCore, name: str, val: str) {
         c.faults.push(Fault { what: "unsafe attr: ${name}", path: "", part: "" })
         return
     }
-    if is_url_attr(name) && !is_safe_url(val) {
+    if is_url_attr(name) && !is_safe_url(val) && !(name == "src" && is_svg_picture(val) && c.in_img()) {
         c.faults.push(Fault { what: "unsafe url in ${name}", path: "", part: "" })
         return
     }

@@ -77,7 +77,7 @@ pub fn escape_html(s: str) -> str {
 priv const PICTURES: [str; 5] = ["data:image/png;", "data:image/jpeg;", "data:image/webp;", "data:image/gif;", "data:image/avif;"]
 
 /// Returns true for `https:`, `http:`, `mailto:`, `tel:`, relative/fragment/query URLs, and a
-/// picture held in the address itself (`data:image/png;base64,…`; not SVG, which can hold script).
+/// picture held in the address itself (`data:image/png;base64,…`; not SVG, which can hold script: see `is_svg_picture`).
 pub fn is_safe_url(raw: str) -> bool {
     let s = raw.trim()
     if s.is_empty() { return true }
@@ -103,6 +103,10 @@ priv fn is_picture(url: str) -> bool {
     for start in PICTURES { if starts_with_ci(url, start) { return true } }
     false
 }
+
+/// An SVG held in the address itself. In the `src` of an `<img>` it is only a picture: its scripts don't run and it loads
+/// nothing. Anywhere else it could be a page.
+pub fn is_svg_picture(url: str) -> bool { starts_with_ci(url, "data:image/svg+xml,") || starts_with_ci(url, "data:image/svg+xml;") }
 
 /// Validates an HTML/SVG attribute name, refusing `on*` handlers and `srcdoc`.
 pub fn is_safe_attr_name(name: str) -> bool {

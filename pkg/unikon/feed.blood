@@ -191,6 +191,28 @@ pub fn live<M>(mut v: web.View<M>, h: Host, send: (move Heard) -> M) {
     }
 }
 
+/// What one of UniKon's own elements (`<k-key>`, `<k-form>`) said after a press.
+@derive(Eq, Show, std.Json, web.Wire)
+pub struct Said {
+    /// A `<k-form>` is through: it was sent, or closed with nothing sent (then `ok` is false). Draw it no longer.
+    pub done: bool = false
+    pub thing: str = ""
+    pub id: str = ""
+    /// The move.
+    pub name: str = ""
+    pub ok: bool = false
+    /// What UniKon says to the person about it. It stands beside the element already.
+    pub text: str = ""
+}
+
+/// Hears UniKon's own elements on the page while `draw` mentions it.
+pub fn on_said<M>(mut v: web.View<M>, send: (move Said) -> M) {
+    web.net.events(mut v, "unikon:said", "$PORT/said", events: ["said"]) { move ev =>
+        let words = if ev is .Event { data, .. } { data.clone() } else { "" }
+        send(match try { std.json.decode<Said>(words)? } { .Ok(s) => move s, .Err(_) => Said {} })
+    }
+}
+
 /// A machine tells of several moves at a time in `moves`, a node of one.
 priv fn things_of(data: str) -> Vec<str> {
     let read: Result<Vec<str>, std.json.Bad> = try {

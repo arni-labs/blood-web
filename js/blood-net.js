@@ -35,6 +35,7 @@ export function createNet(host, emitTrace) {
   const fetches = new Map(); // `${kind}:${key}` -> Set<AbortController>
   const streams = new Map(); // key -> EventSource
   const timers = new Map();  // key -> timeoutId
+  let came = null;           // the answers to `c.fetch` that are not handed on yet
   let routeOff = null;
   let clicks = null;
   let shortcuts = [];
@@ -123,6 +124,22 @@ export function createNet(host, emitTrace) {
     }
   }
 
+  // Lists that are asked for together come together. All that came by the end of this task is handed on at once.
+  // A message channel, as the browser holds timers back where the page is out of sight.
+  function hand(answer) {
+    if (came) { came.push(answer); return; }
+    came = [answer];
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      const all = came.filter((a) => !a.signal.aborted && host.isCurrentGen(a.gen));
+      came = null;
+      for (const a of all) a.release();
+      if (all.length) host.sendFetches(all);
+    };
+    port2.postMessage(0);
+  }
+
   async function runFetch(kind, key, method, url, contentType, bodyBytes, extraHeaders, gen) {
     const mapKey = `${kind}:${key}`;
     // Reads (v.load and GET/HEAD) are latest-wins; concurrent mutations (POST/PATCH/DELETE)
@@ -167,24 +184,24 @@ export function createNet(host, emitTrace) {
       const resp = await (to ? to.port.fetch(to.path, init) : fetch(url, init));
       const buf = new Uint8Array(await resp.arrayBuffer());
       const ms = Math.round(performance.now() - t0);
-      release();
-      if (!host.isCurrentGen(gen)) return;
+      if (kind === 1) release();
+      if (!host.isCurrentGen(gen)) { release(); return; }
       emitTrace("http", () => ({
         method, url, status: resp.status, bytes: buf.byteLength, ms,
         kind: kind === 1 ? "v.load" : "c.fetch",
         preview: new TextDecoder().decode(buf.subarray(0, 180)),
       }));
       if (kind === 1) host.sendLoad(key, 1, resp.status, buf);
-      else host.sendFetch(key, 1, resp.status, buf);
+      else hand({ key, ok: 1, status: resp.status, body: buf, signal: ac.signal, gen, release });
     } catch (err) {
-      release();
+      if (kind === 1 || !host.isCurrentGen(gen)) release();
       if (!host.isCurrentGen(gen)) return;
       const aborted = err?.name === "AbortError";
-      if (aborted) return;
+      if (aborted) { release(); return; }
       const ms = Math.round(performance.now() - t0);
       emitTrace("http", { method, url, status: 0, bytes: 0, ms, kind: "error", preview: String(err) });
       if (kind === 1) host.sendLoad(key, 0, 0, new Uint8Array(0));
-      else host.sendFetch(key, 0, 0, new Uint8Array(0));
+      else hand({ key, ok: 0, status: 0, body: new Uint8Array(0), signal: ac.signal, gen, release });
     }
   }
 
