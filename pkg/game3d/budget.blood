@@ -1,0 +1,126 @@
+/// Adaptive 60 FPS Frame-Budget Controller for Pure-Blood 3D games (`caps: []`).
+/// Adapted from the hysteresis budget controller pattern in `poteto/grok-5-aaa-experiments` (MIT).
+/// Scales internal render resolution, shadow-map refresh cadence, and GPU particle counts smoothly
+/// so 3D worlds stay fluid on phones, iPads, and desktops without oscillating.
+namespace game3d
+
+@derive(Copy, Eq, Show, web.Wire)
+pub struct BudgetStep {
+    pub tier: u32
+    pub render_w: u32
+    pub render_h: u32
+    pub res_scale: f32
+    pub draw_shadow: bool
+    pub particle_count: u32
+    pub ema_ms: f32
+}
+
+@derive(Copy, Eq, Show, web.Wire)
+pub struct FrameBudget {
+    pub target_ms: f32 = 15.5f32
+    pub limit_ms: f32 = 17.5f32
+    pub recover_ms: f32 = 12.0f32
+    pub ema_ms: f32 = 16.0f32
+    pub tier: u32 = 0u32
+    pub frame: u32 = 0u32
+    pub over_streak: u32 = 0u32
+    pub under_streak: u32 = 0u32
+    pub base_particles: u32 = 1024u32
+    pub locked_tier: i32 = -1i32
+}
+
+impl Default for FrameBudget {
+    fn default() -> FrameBudget { FrameBudget {} }
+}
+
+pub fn FrameBudget.new(target_fps: f32, base_particles: u32) -> FrameBudget {
+    let fps = if target_fps >= 30.0f32 && target_fps <= 144.0f32 { target_fps } else { 60.0f32 }
+    let target = 1000.0f32 / fps
+    FrameBudget {
+        target_ms: target * 0.93f32,
+        limit_ms: target * 1.12f32,
+        recover_ms: target * 0.74f32,
+        ema_ms: target,
+        tier: 0u32,
+        frame: 0u32,
+        over_streak: 0u32,
+        under_streak: 0u32,
+        base_particles: if base_particles > 0u32 { base_particles } else { 256u32 },
+        locked_tier: -1i32,
+    }
+}
+
+/// Starts at Balanced tier (`1`) on phone-sized viewports for instant smooth mobile startup.
+pub fn FrameBudget.for_viewport(css_w: f32, css_h: f32, base_particles: u32) -> FrameBudget {
+    let b = FrameBudget.new(60.0f32, base_particles)
+    if css_w > 0.0f32 && css_w < 640.0f32 {
+        b.tier = 1u32
+    }
+    let _ = css_h
+    b
+}
+
+pub fn FrameBudget.scale_for_tier(tier: u32) -> f32 {
+    if tier == 0u32 { 1.0f32 }
+    else if tier == 1u32 { 0.86f32 }
+    else if tier == 2u32 { 0.72f32 }
+    else { 0.60f32 }
+}
+
+/// Observes the latest frame delta (`dt_s` in seconds) and returns the budgeted render size,
+/// shadow cadence, and particle count for this frame.
+pub fn FrameBudget.observe(mut b: FrameBudget, dt_s: f32, css_w: f32, css_h: f32, dpr: f32) -> BudgetStep {
+    b.frame += 1u32
+    let raw_ms = dt_s * 1000.0f32
+    let clamped_ms = if raw_ms < 2.0f32 { 2.0f32 } else if raw_ms > 100.0f32 { 100.0f32 } else { raw_ms }
+    b.ema_ms = b.ema_ms * 0.86f32 + clamped_ms * 0.14f32
+
+    if b.locked_tier >= 0i32 && b.locked_tier <= 3i32 {
+        b.tier = b.locked_tier.to_u32()
+    } else if b.frame > 18u32 {
+        if b.ema_ms > b.limit_ms {
+            b.over_streak += 1u32
+            b.under_streak = 0u32
+            if b.over_streak >= 16u32 && b.tier < 3u32 {
+                b.tier += 1u32
+                b.over_streak = 0u32
+            }
+        } else if b.ema_ms < b.recover_ms {
+            b.under_streak += 1u32
+            b.over_streak = 0u32
+            if b.under_streak >= 90u32 && b.tier > 0u32 {
+                b.tier -= 1u32
+                b.under_streak = 0u32
+            }
+        } else {
+            b.over_streak = 0u32
+            b.under_streak = 0u32
+        }
+    }
+
+    let eff_dpr = if dpr > 2.0f32 { 2.0f32 } else if dpr < 1.0f32 { 1.0f32 } else { dpr }
+    let scale = FrameBudget.scale_for_tier(b.tier)
+    let cw = if css_w > 1.0f32 { css_w } else { 1280.0f32 }
+    let ch = if css_h > 1.0f32 { css_h } else { 720.0f32 }
+    let rw_f = cw * eff_dpr * scale
+    let rh_f = ch * eff_dpr * scale
+    // Round to even pixel counts and keep sane bounds.
+    let rw = ((if rw_f < 320.0f32 { 320.0f32 } else if rw_f > 2560.0f32 { 2560.0f32 } else { rw_f }).to_u32()) & ~1u32
+    let rh = ((if rh_f < 240.0f32 { 240.0f32 } else if rh_f > 1440.0f32 { 1440.0f32 } else { rh_f }).to_u32()) & ~1u32
+
+    let shadow_cadence = if b.tier <= 1u32 { 1u32 } else if b.tier == 2u32 { 2u32 } else { 3u32 }
+    let draw_shadow = (b.frame <= 3u32) || ((b.frame % shadow_cadence) == 0u32)
+    let p_num = if b.tier == 0u32 { 4u32 } else if b.tier == 1u32 { 3u32 } else if b.tier == 2u32 { 2u32 } else { 1u32 }
+    let p_count = ((b.base_particles * p_num) / 4u32)
+    let particle_count = if p_count < 64u32 { 64u32 } else { p_count }
+
+    BudgetStep {
+        tier: b.tier,
+        render_w: rw,
+        render_h: rh,
+        res_scale: scale,
+        draw_shadow,
+        particle_count,
+        ema_ms: b.ema_ms,
+    }
+}

@@ -33,6 +33,31 @@ const NONE_ID = 0xffffffff;
 const td = new TextDecoder("utf-8");
 const states = new WeakMap();
 
+const DEBUG_VIEW_MAP = { beauty: 0, lighting: 1, "lighting-only": 1, normals: 2, depth: 3, wireframe: 4, bounce: 5, albedo: 6 };
+function parseDebugView(v) {
+  if (typeof v === "number" && Number.isFinite(v)) return Math.max(0, Math.min(6, v | 0));
+  if (typeof v === "string") {
+    const k = v.trim().toLowerCase();
+    if (k in DEBUG_VIEW_MAP) return DEBUG_VIEW_MAP[k];
+    const n = Number(k);
+    if (Number.isFinite(n)) return Math.max(0, Math.min(6, n | 0));
+  }
+  return 0;
+}
+let globalDebugView = (() => {
+  try {
+    if (typeof window !== "undefined" && window.location?.search) {
+      const v = new URLSearchParams(window.location.search).get("view");
+      if (v) return parseDebugView(v);
+    }
+  } catch {}
+  return 0;
+})();
+if (typeof window !== "undefined") {
+  window.__bwSetDebugView = (mode) => { globalDebugView = parseDebugView(mode); return globalDebugView; };
+  window.__bwGetDebugView = () => globalDebugView;
+}
+
 const VERT_FORMATS = [
   "float32", "float32x2", "float32x3", "float32x4",
   "uint32", "uint32x2", "uint32x3", "uint32x4",
@@ -357,7 +382,12 @@ function execBatch(st, bytes) {
       const id = u(), offset = u(), raw = blobRef();
       const buf = st.buffers.get(id);
       if (buf && raw.byteLength > 0) {
-        if ((raw.byteLength & 3) === 0) {
+        if (id === 1 && offset === 0 && globalDebugView > 0 && raw.byteLength >= 216) {
+          const copy = new Uint8Array((raw.byteLength + 3) & ~3);
+          copy.set(raw);
+          new DataView(copy.buffer).setFloat32(212, globalDebugView, true);
+          dev.queue.writeBuffer(buf, 0, copy);
+        } else if ((raw.byteLength & 3) === 0) {
           dev.queue.writeBuffer(buf, offset, raw.buffer, raw.byteOffset, raw.byteLength);
         } else {
           const padded = new Uint8Array((raw.byteLength + 3) & ~3);

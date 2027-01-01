@@ -210,6 +210,23 @@ pub fn TerrainField.ground_player(tf: TerrainField, mut w: World, max_r: f32, mi
     if w.cam.eye.y < cg { w.cam.eye.y = cg }
 }
 
+/// Evaluates the biome surface albedo at `(x, y, z)` for a given `slope = 1 - normal.y`.
+pub fn TerrainField.color_at(tf: TerrainField, x: f32, y: f32, z: f32, slope: f32) -> Vec3 {
+    let tx = tf.trail_x(z)
+    let mottle = tf_fbm(x * 0.14f32 + 5.1f32, z * 0.14f32 + 11.7f32)
+    let strata = std.f32.sin(y * 1.45f32 + mottle * 2.2f32) * 0.5f32 + 0.5f32
+    let d_trail = absf(x - tx)
+    let trail_w = if tf.biome == BIOME_CANYON { 1.0f32 - tf_sstep(1.6f32, 4.4f32, d_trail) }
+        else if tf.biome == BIOME_COASTAL { 1.0f32 - tf_sstep(0.15f32, 1.35f32, y) }
+        else { 0.0f32 }
+    let rock_w = tf_sstep(0.14f32, 0.36f32, slope)
+    let snow_w = tf_sstep(tf.snow_line - 2.5f32, tf.snow_line + 3.5f32, y) * (1.0f32 - tf_sstep(0.35f32, 0.65f32, slope))
+    let gcol = tf.grass_col.lerp(tf.accent_col, clampf((mottle - 0.35f32) * 1.3f32, 0.0f32, 0.55f32))
+    let rcol = tf.rock_col.scale(0.76f32 + 0.34f32 * strata + (mottle - 0.5f32) * 0.18f32)
+    let flat_col = gcol.lerp(tf.path_col, trail_w * 0.78f32)
+    flat_col.lerp(rcol, rock_w).lerp(tf.accent_col, snow_w)
+}
+
 /// Adds the sculpted continuous multi-biome terrain mesh to `mb` (slope-blended cliff strata + meadow + footpath).
 pub fn TerrainField.add_to_mesh(tf: TerrainField, mut mb: MeshBuilder, grid_res: u32 = 88u32) {
     let n = if grid_res < 16u32 { 16u32 } else { grid_res }
@@ -220,28 +237,14 @@ pub fn TerrainField.add_to_mesh(tf: TerrainField, mut mb: MeshBuilder, grid_res:
     for iz in 0u32..(n + 1u32) {
         let vz = iz.to_f32() / nf
         let z = -tf.half_extent + vz * span
-        let tx = tf.trail_x(z)
         for ix in 0u32..(n + 1u32) {
             let vx = ix.to_f32() / nf
             let x = -tf.half_extent + vx * span
             let y = tf.height_at(x, z)
             let norm = tf.normal_at(x, z)
             let slope = 1.0f32 - norm.y
-            let mottle = tf_fbm(x * 0.14f32 + 5.1f32, z * 0.14f32 + 11.7f32)
-            let strata = std.f32.sin(y * 1.45f32 + mottle * 2.2f32) * 0.5f32 + 0.5f32
-
-            // Path / shoreline tint
-            let d_trail = absf(x - tx)
-            let trail_w = if tf.biome == BIOME_CANYON { 1.0f32 - tf_sstep(1.6f32, 4.4f32, d_trail) }
-                else if tf.biome == BIOME_COASTAL { 1.0f32 - tf_sstep(0.15f32, 1.35f32, y) }
-                else { 0.0f32 }
+            let col = tf.color_at(x, y, z, slope)
             let rock_w = tf_sstep(0.14f32, 0.36f32, slope)
-            let snow_w = tf_sstep(tf.snow_line - 2.5f32, tf.snow_line + 3.5f32, y) * (1.0f32 - tf_sstep(0.35f32, 0.65f32, slope))
-
-            let gcol = tf.grass_col.lerp(tf.accent_col, clampf((mottle - 0.35f32) * 1.3f32, 0.0f32, 0.55f32))
-            let rcol = tf.rock_col.scale(0.76f32 + 0.34f32 * strata + (mottle - 0.5f32) * 0.18f32)
-            let flat_col = gcol.lerp(tf.path_col, trail_w * 0.78f32)
-            let col = flat_col.lerp(rcol, rock_w).lerp(tf.accent_col, snow_w)
             let mat_kind = if rock_w > 0.45f32 { 1.0f32 } else { 0.0f32 }
             mb.push_v(vec3(x, y, z), norm, col.x, col.y, col.z, 1.0f32, 0u32, mat_kind, 0.0f32)
         }

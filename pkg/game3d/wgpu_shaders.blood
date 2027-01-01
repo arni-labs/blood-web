@@ -1,4 +1,7 @@
-/// WGSL shader modules for `game3d` hardware WebGPU PBR + 72-bone skinning + compute particles.
+/// WGSL shader modules for `game3d` hardware WebGPU PBR + 72-bone skinning + baked physical
+/// Rayleigh/Mie sky + `@compute` indirect bounce GI + diagnostic view modes + compute particles.
+/// Physical sky, bounce-light sampling, and diagnostic view modes adapted from
+/// `poteto/grok-5-aaa-experiments` (MIT License, Copyright (c) 2026 Lauren Tan).
 namespace game3d
 
 pub const WGPU_SKY_WGSL: str = r#"
@@ -15,8 +18,11 @@ struct FrameUniforms {
   pt0_col: vec4<f32>,
   pt1_pos_rad: vec4<f32>,
   pt1_col: vec4<f32>,
+  gi_bounds: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u_frame: FrameUniforms;
+@group(0) @binding(1) var u_sky_tex: texture_2d<f32>;
+@group(0) @binding(2) var u_linear_samp: sampler;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -33,50 +39,27 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   return out;
 }
 
-fn hash2(p: vec2<f32>) -> f32 {
-  let h = dot(p, vec2<f32>(127.1, 311.7));
-  return fract(sin(h) * 43758.5453123);
-}
-
-fn noise2(p: vec2<f32>) -> f32 {
-  let i = floor(p);
-  let f = fract(p);
-  let u = f * f * (3.0 - 2.0 * f);
-  return mix(
-    mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), u.x),
-    mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), u.x),
-    u.y
-  );
-}
-
-fn fbm(p_in: vec2<f32>) -> f32 {
-  var p = p_in;
-  var v = 0.0;
-  var a = 0.5;
-  for (var i = 0; i < 4; i = i + 1) {
-    v = v + a * noise2(p);
-    p = p * 2.07 + vec2<f32>(13.7, 7.1);
-    a = a * 0.5;
-  }
-  return v;
-}
-
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-  let t = u_frame.fog_params.w;
+  let vm = i32(round(u_frame.fog_params.y));
+  if (vm == 2) { return vec4<f32>(0.5, 0.5, 1.0, 1.0); }
+  if (vm == 3) { return vec4<f32>(0.08, 0.08, 0.09, 1.0); }
+  if (vm == 4) { return vec4<f32>(0.06, 0.07, 0.10, 1.0); }
+  if (vm == 5) { return vec4<f32>(0.03, 0.03, 0.04, 1.0); }
+  if (vm == 6) { return vec4<f32>(0.18, 0.20, 0.24, 1.0); }
+
   let h = clamp(1.0 - in.uv.y, 0.0, 1.0);
-  let sky = mix(u_frame.sky_horizon.rgb, u_frame.sky_zenith.rgb, pow(h, 0.62));
   let yaw = (in.uv.x - 0.5) * 2.4;
-  let rd = normalize(vec3<f32>(yaw, h * 1.15 - 0.08, -1.0));
+  let rd = normalize(vec3<f32>(yaw, h * 1.15 - 0.06, -1.0));
+  let u = fract(atan2(rd.z, rd.x) / 6.2831853 + 0.5);
+  let v = clamp(0.5 - asin(clamp(rd.y, -1.0, 1.0)) / 3.14159265, 0.008, 0.992);
+  var col = textureSampleLevel(u_sky_tex, u_linear_samp, vec2<f32>(u, v), 0.0).rgb;
   let sd = normalize(u_frame.sun_dir.xyz);
-  let sun_dot = max(dot(rd, sd), 0.0);
-  let halo = pow(sun_dot, 8.0) * 0.42 + pow(sun_dot, 96.0) * 1.35;
-  var col = sky + u_frame.sun_col.rgb * halo;
-  if (h > 0.06) {
-    let cuv = vec2<f32>(in.uv.x * 4.5 + t * 0.014, (1.0 / (h + 0.18)) * 0.55);
-    let cl = smoothstep(0.46, 0.78, fbm(cuv));
-    let lit = mix(vec3<f32>(0.55, 0.58, 0.68), u_frame.sun_col.rgb * 1.25, clamp(pow(sun_dot, 2.0) + 0.3, 0.0, 1.0));
-    col = mix(col, lit, cl * smoothstep(0.06, 0.25, h) * 0.62);
+  let sdot = max(dot(rd, sd), 0.0);
+  col = col + u_frame.sun_col.rgb * (pow(sdot, 160.0) * 2.4 + pow(sdot, 18.0) * 0.18);
+  if (vm == 1) {
+    let l = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
+    col = vec3<f32>(l * 0.65);
   }
   let mapped = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
   return vec4<f32>(pow(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), 1.0);
@@ -97,6 +80,7 @@ struct FrameUniforms {
   pt0_col: vec4<f32>,
   pt1_pos_rad: vec4<f32>,
   pt1_col: vec4<f32>,
+  gi_bounds: vec4<f32>,
 };
 
 struct DrawUniforms {
@@ -106,11 +90,18 @@ struct DrawUniforms {
   flags: vec4<f32>,
 };
 
+struct GiCell {
+  bounce_vis: vec4<f32>,
+  sky_rgb_ao: vec4<f32>,
+};
+
 @group(0) @binding(0) var<uniform> u_frame: FrameUniforms;
 @group(0) @binding(1) var<storage, read> u_bones: array<mat4x4<f32>>;
 @group(0) @binding(2) var u_shadow_tex: texture_depth_2d;
 @group(0) @binding(3) var u_shadow_samp: sampler_comparison;
 @group(0) @binding(4) var u_linear_samp: sampler;
+@group(0) @binding(5) var u_sky_tex: texture_2d<f32>;
+@group(0) @binding(6) var<storage, read> u_gi: array<GiCell>;
 
 @group(1) @binding(0) var<uniform> u_draw: DrawUniforms;
 @group(1) @binding(1) var u_albedo_tex: texture_2d<f32>;
@@ -144,11 +135,9 @@ fn skin_mat(j: vec4<f32>, w: vec4<f32>) -> mat4x4<f32> {
 fn vs_shadow(in: VsIn) -> @builtin(position) vec4<f32> {
   var lp = vec4<f32>(in.pos, 1.0);
   if (u_draw.flags.x > 0.5) {
-    let sm = skin_mat(in.joints, in.weights);
-    lp = sm * lp;
+    lp = skin_mat(in.joints, in.weights) * lp;
   }
-  let wp = u_draw.model * lp;
-  return u_frame.light_vp * wp;
+  return u_frame.light_vp * (u_draw.model * lp);
 }
 
 @vertex
@@ -170,20 +159,47 @@ fn vs_main(in: VsIn) -> VsOut {
   return out;
 }
 
+fn sample_sky_ibl(dir: vec3<f32>) -> vec3<f32> {
+  let d = normalize(dir);
+  let u = fract(atan2(d.z, d.x) / 6.2831853 + 0.5);
+  let v = clamp(0.5 - asin(clamp(d.y, -1.0, 1.0)) / 3.14159265, 0.01, 0.99);
+  return textureSampleLevel(u_sky_tex, u_linear_samp, vec2<f32>(u, v), 0.0).rgb;
+}
+
+fn sample_gi(xz: vec2<f32>) -> GiCell {
+  let inv_s = max(u_frame.gi_bounds.z, 0.001);
+  let gx = clamp((xz.x - u_frame.gi_bounds.x) * inv_s * 31.0, 0.0, 31.0);
+  let gz = clamp((xz.y - u_frame.gi_bounds.y) * inv_s * 31.0, 0.0, 31.0);
+  let x0 = u32(floor(gx));
+  let z0 = u32(floor(gz));
+  let x1 = min(x0 + 1u, 31u);
+  let z1 = min(z0 + 1u, 31u);
+  let fx = fract(gx);
+  let fz = fract(gz);
+  let c00 = u_gi[z0 * 32u + x0];
+  let c10 = u_gi[z0 * 32u + x1];
+  let c01 = u_gi[z1 * 32u + x0];
+  let c11 = u_gi[z1 * 32u + x1];
+  return GiCell(
+    mix(mix(c00.bounce_vis, c10.bounce_vis, fx), mix(c01.bounce_vis, c11.bounce_vis, fx), fz),
+    mix(mix(c00.sky_rgb_ao, c10.sky_rgb_ao, fx), mix(c01.sky_rgb_ao, c11.sky_rgb_ao, fx), fz)
+  );
+}
+
 fn sample_shadow(spos: vec4<f32>) -> f32 {
   let ndc = spos.xyz / spos.w;
   let suv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-  let in_bounds = suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0 && ndc.z >= 0.0 && ndc.z <= 1.0;
-  let clamped_uv = clamp(suv, vec2<f32>(0.001), vec2<f32>(0.999));
+  let in_b = suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0 && ndc.z >= 0.0 && ndc.z <= 1.0;
+  let cuv = clamp(suv, vec2<f32>(0.001), vec2<f32>(0.999));
   let z = clamp(ndc.z - 0.0018, 0.0, 1.0);
   let tx = 1.0 / 2048.0;
-  var s = 0.0;
-  s = s + textureSampleCompare(u_shadow_tex, u_shadow_samp, clamped_uv + vec2<f32>(-tx, -tx), z);
-  s = s + textureSampleCompare(u_shadow_tex, u_shadow_samp, clamped_uv + vec2<f32>( tx, -tx), z);
-  s = s + textureSampleCompare(u_shadow_tex, u_shadow_samp, clamped_uv + vec2<f32>(-tx,  tx), z);
-  s = s + textureSampleCompare(u_shadow_tex, u_shadow_samp, clamped_uv + vec2<f32>( tx,  tx), z);
-  s = s * 0.25;
-  return select(1.0, s, in_bounds);
+  let s = 0.25 * (
+    textureSampleCompare(u_shadow_tex, u_shadow_samp, cuv + vec2<f32>(-tx, -tx), z) +
+    textureSampleCompare(u_shadow_tex, u_shadow_samp, cuv + vec2<f32>( tx, -tx), z) +
+    textureSampleCompare(u_shadow_tex, u_shadow_samp, cuv + vec2<f32>(-tx,  tx), z) +
+    textureSampleCompare(u_shadow_tex, u_shadow_samp, cuv + vec2<f32>( tx,  tx), z)
+  );
+  return select(1.0, s, in_b);
 }
 
 fn add_point(wpos: vec3<f32>, N: vec3<f32>, V: vec3<f32>, albedo: vec3<f32>, rough: f32, pos_rad: vec4<f32>, col: vec4<f32>) -> vec3<f32> {
@@ -191,22 +207,43 @@ fn add_point(wpos: vec3<f32>, N: vec3<f32>, V: vec3<f32>, albedo: vec3<f32>, rou
   let Lvec = pos_rad.xyz - wpos;
   let dist = length(Lvec);
   let att = clamp(1.0 - dist / pos_rad.w, 0.0, 1.0);
-  let att2 = att * att;
   let L = Lvec / max(dist, 0.001);
   let H = normalize(V + L);
   let ndl = max(dot(N, L), 0.0);
   let spec = pow(max(dot(N, H), 0.0), mix(64.0, 8.0, rough)) * (1.0 - rough * 0.7) * 0.35;
-  return (albedo * ndl + vec3<f32>(spec)) * col.rgb * att2;
+  return (albedo * ndl + vec3<f32>(spec)) * col.rgb * (att * att);
+}
+
+fn tonemap(c: vec3<f32>) -> vec4<f32> {
+  let m = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
+  return vec4<f32>(pow(clamp(m, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), 1.0);
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let tex = textureSample(u_albedo_tex, u_linear_samp, in.uv);
   if (tex.a < 0.35) { discard; }
-  let albedo = tex.rgb * u_draw.base_color.rgb;
-  let metallic = clamp(u_draw.flags.y, 0.0, 1.0);
-  let rough = clamp(u_draw.flags.z, 0.08, 0.98);
+  let vm = i32(round(u_frame.fog_params.y));
   let N = normalize(in.wnrm);
+  if (vm == 2) { return vec4<f32>(N * 0.5 + 0.5, 1.0); }
+  let dist = length(in.wpos - u_frame.cam_pos.xyz);
+  if (vm == 3) {
+    let d = clamp(1.0 - log2(1.0 + dist * 0.14) / 4.2, 0.04, 0.98);
+    return vec4<f32>(vec3<f32>(d), 1.0);
+  }
+  if (vm == 4) {
+    let fnrm = normalize(cross(dpdx(in.wpos), dpdy(in.wpos)));
+    let edge = clamp(length(fwidth(fnrm)) * 4.5 + length(fwidth(in.wpos)) * 1.4, 0.0, 1.0);
+    let wire = smoothstep(0.28, 0.72, edge);
+    let clay = vec3<f32>(0.10, 0.12, 0.17) + vec3<f32>(0.06) * max(fnrm.y, 0.0);
+    return vec4<f32>(mix(clay, vec3<f32>(0.36, 0.88, 1.0), wire), 1.0);
+  }
+
+  let raw_albedo = tex.rgb * u_draw.base_color.rgb;
+  if (vm == 6) { return vec4<f32>(pow(clamp(raw_albedo, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), 1.0); }
+  let albedo = select(raw_albedo, vec3<f32>(0.55), vm == 1);
+  let metallic = select(clamp(u_draw.flags.y, 0.0, 1.0), 0.0, vm == 1);
+  let rough = select(clamp(u_draw.flags.z, 0.08, 0.98), 0.78, vm == 1);
   let V = normalize(u_frame.cam_pos.xyz - in.wpos);
   let L = normalize(u_frame.sun_dir.xyz);
   let H = normalize(V + L);
@@ -227,19 +264,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let kd = (vec3<f32>(1.0) - F) * (1.0 - metallic);
   let shadow = sample_shadow(in.spos);
 
-  var lit = (kd * albedo / 3.14159265 + spec) * u_frame.sun_col.rgb * ndl * (0.22 + 0.78 * shadow);
-  let hemi = mix(vec3<f32>(0.24, 0.20, 0.17), mix(u_frame.sky_horizon.rgb, u_frame.sky_zenith.rgb, 0.5), N.y * 0.5 + 0.5);
-  let fres = pow(1.0 - ndv, 4.0) * (1.0 - rough * 0.65);
-  lit = lit + albedo * hemi * 0.62 + u_frame.sky_horizon.rgb * fres * 0.35 + u_draw.emissive_mr.rgb;
+  let gi = sample_gi(in.wpos.xz);
+  let up_w = N.y * 0.5 + 0.5;
+  let bounce_light = gi.bounce_vis.rgb * (1.15 - 0.55 * up_w);
+  let sky_light = gi.sky_rgb_ao.rgb * (0.45 + 0.55 * up_w) * gi.sky_rgb_ao.w;
+  if (vm == 5) { return tonemap(bounce_light * 2.2 + sky_light * 0.35); }
+
+  let refl_sky = sample_sky_ibl(reflect(-V, N));
+  let fres = pow(1.0 - ndv, 4.0) * (1.0 - rough * 0.72);
+  var lit = (kd * albedo / 3.14159265 + spec) * u_frame.sun_col.rgb * ndl * (0.14 + 0.86 * shadow);
+  lit = lit + albedo * (sky_light + bounce_light) + refl_sky * fres * (0.28 + 0.55 * metallic) + select(u_draw.emissive_mr.rgb, vec3<f32>(0.0), vm == 1);
   lit = lit + add_point(in.wpos, N, V, albedo, rough, u_frame.pt0_pos_rad, u_frame.pt0_col);
   lit = lit + add_point(in.wpos, N, V, albedo, rough, u_frame.pt1_pos_rad, u_frame.pt1_col);
+  if (vm == 1) { return tonemap(lit); }
 
-  let dist = length(in.wpos - u_frame.cam_pos.xyz);
   let fog = 1.0 - exp(-pow(dist * u_frame.fog_params.x, 1.45));
-  let fog_col = mix(u_frame.sky_horizon.rgb, u_frame.sun_col.rgb * 0.85, pow(max(dot(normalize(in.wpos - u_frame.cam_pos.xyz), L), 0.0), 4.0) * 0.35);
-  let final_hdr = mix(lit, fog_col, clamp(fog, 0.0, 0.88));
-  let mapped = (final_hdr * (2.51 * final_hdr + 0.03)) / (final_hdr * (2.43 * final_hdr + 0.59) + 0.14);
-  return vec4<f32>(pow(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), 1.0);
+  let fog_col = sample_sky_ibl(normalize(vec3<f32>(in.wpos.x - u_frame.cam_pos.x, 0.08 * dist, in.wpos.z - u_frame.cam_pos.z)));
+  return tonemap(mix(lit, fog_col, clamp(fog, 0.0, 0.86)));
 }
 "#
 
@@ -257,11 +298,19 @@ struct FrameUniforms {
   pt0_col: vec4<f32>,
   pt1_pos_rad: vec4<f32>,
   pt1_col: vec4<f32>,
+  gi_bounds: vec4<f32>,
+};
+struct GiCell {
+  bounce_vis: vec4<f32>,
+  sky_rgb_ao: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u_frame: FrameUniforms;
 @group(0) @binding(1) var u_shadow_tex: texture_depth_2d;
 @group(0) @binding(2) var u_shadow_samp: sampler_comparison;
+@group(0) @binding(3) var u_sky_tex: texture_2d<f32>;
+@group(0) @binding(4) var u_linear_samp: sampler;
+@group(0) @binding(5) var<storage, read> u_gi: array<GiCell>;
 
 struct VsIn {
   @location(0) pos: vec3<f32>,
@@ -306,17 +355,56 @@ fn noise2(p: vec2<f32>) -> f32 {
   );
 }
 
+fn sample_gi_t(xz: vec2<f32>) -> GiCell {
+  let inv_s = max(u_frame.gi_bounds.z, 0.001);
+  let gx = clamp((xz.x - u_frame.gi_bounds.x) * inv_s * 31.0, 0.0, 31.0);
+  let gz = clamp((xz.y - u_frame.gi_bounds.y) * inv_s * 31.0, 0.0, 31.0);
+  let x0 = u32(floor(gx));
+  let z0 = u32(floor(gz));
+  let x1 = min(x0 + 1u, 31u);
+  let z1 = min(z0 + 1u, 31u);
+  let fx = fract(gx);
+  let fz = fract(gz);
+  let c00 = u_gi[z0 * 32u + x0];
+  let c10 = u_gi[z0 * 32u + x1];
+  let c01 = u_gi[z1 * 32u + x0];
+  let c11 = u_gi[z1 * 32u + x1];
+  return GiCell(
+    mix(mix(c00.bounce_vis, c10.bounce_vis, fx), mix(c01.bounce_vis, c11.bounce_vis, fx), fz),
+    mix(mix(c00.sky_rgb_ao, c10.sky_rgb_ao, fx), mix(c01.sky_rgb_ao, c11.sky_rgb_ao, fx), fz)
+  );
+}
+
+fn tonemap_t(c: vec3<f32>) -> vec4<f32> {
+  let m = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
+  return vec4<f32>(pow(clamp(m, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), 1.0);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  let vm = i32(round(u_frame.fog_params.y));
   let N = normalize(in.wnrm);
+  if (vm == 2) { return vec4<f32>(N * 0.5 + 0.5, 1.0); }
+  let dist = length(in.wpos - u_frame.cam_pos.xyz);
+  if (vm == 3) {
+    let d = clamp(1.0 - log2(1.0 + dist * 0.14) / 4.2, 0.04, 0.98);
+    return vec4<f32>(vec3<f32>(d), 1.0);
+  }
+  if (vm == 4) {
+    let g = abs(fract(in.wpos.xz * 0.72 - 0.5) - 0.5) / max(fwidth(in.wpos.xz * 0.72), vec2<f32>(0.0001));
+    let line = 1.0 - min(min(g.x, g.y), 1.0);
+    return vec4<f32>(mix(vec3<f32>(0.07, 0.09, 0.13), vec3<f32>(0.24, 0.78, 0.62), line * 0.85), 1.0);
+  }
+
   let L = normalize(u_frame.sun_dir.xyz);
-  let V = normalize(u_frame.cam_pos.xyz - in.wpos);
   let g0 = noise2(in.wpos.xz * 0.45);
   let g1 = noise2(in.wpos.xz * 2.4 + vec2<f32>(5.3, 1.7));
   let strata = sin(in.wpos.y * 2.8 + g0 * 2.2) * 0.5 + 0.5;
   let cliff = smoothstep(0.62, 0.88, 1.0 - N.y);
   let detail = mix(0.84 + 0.30 * g0 * 0.65 + 0.14 * g1, 0.72 + 0.44 * strata, cliff);
-  let albedo = pow(clamp(in.col.rgb * detail, vec3<f32>(0.01), vec3<f32>(1.0)), vec3<f32>(2.2));
+  let raw_albedo = pow(clamp(in.col.rgb * detail, vec3<f32>(0.01), vec3<f32>(1.0)), vec3<f32>(2.2));
+  if (vm == 6) { return vec4<f32>(pow(clamp(raw_albedo, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), 1.0); }
+  let albedo = select(raw_albedo, vec3<f32>(0.55), vm == 1);
 
   let ndc = in.spos.xyz / in.spos.w;
   let suv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
@@ -332,20 +420,27 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   );
   let shadow = select(1.0, s, in_b);
 
+  let gi = sample_gi_t(in.wpos.xz);
+  let up_w = N.y * 0.5 + 0.5;
+  let bounce_l = gi.bounce_vis.rgb * (1.15 - 0.45 * up_w);
+  let sky_l = gi.sky_rgb_ao.rgb * (0.45 + 0.55 * up_w) * gi.sky_rgb_ao.w;
+  if (vm == 5) { return tonemap_t(bounce_l * 2.2 + sky_l * 0.35); }
+
   let ndl = max(dot(N, L), 0.0);
-  let hemi = mix(vec3<f32>(0.22, 0.18, 0.15), mix(u_frame.sky_horizon.rgb, u_frame.sky_zenith.rgb, 0.45), N.y * 0.5 + 0.5);
-  var lit = albedo * (u_frame.sun_col.rgb * ndl * (0.20 + 0.80 * shadow) + hemi * 0.68);
+  var lit = albedo * (u_frame.sun_col.rgb * ndl * (0.14 + 0.86 * shadow) + sky_l + bounce_l);
   if (u_frame.pt0_pos_rad.w > 0.01) {
     let lv = u_frame.pt0_pos_rad.xyz - in.wpos;
     let d = length(lv);
     let att = clamp(1.0 - d / u_frame.pt0_pos_rad.w, 0.0, 1.0);
     lit = lit + albedo * u_frame.pt0_col.rgb * (att * att) * max(dot(N, lv / max(d, 0.001)), 0.0);
   }
-  let dist = length(in.wpos - u_frame.cam_pos.xyz);
+  if (vm == 1) { return tonemap_t(lit); }
   let fog = 1.0 - exp(-pow(dist * u_frame.fog_params.x, 1.45));
-  let hdr = mix(lit, u_frame.sky_horizon.rgb, clamp(fog, 0.0, 0.88));
-  let mapped = (hdr * (2.51 * hdr + 0.03)) / (hdr * (2.43 * hdr + 0.59) + 0.14);
-  return vec4<f32>(pow(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), 1.0);
+  let rd = normalize(vec3<f32>(in.wpos.x - u_frame.cam_pos.x, 0.08 * dist, in.wpos.z - u_frame.cam_pos.z));
+  let fu = fract(atan2(rd.z, rd.x) / 6.2831853 + 0.5);
+  let fv = clamp(0.5 - asin(clamp(rd.y, -1.0, 1.0)) / 3.14159265, 0.01, 0.99);
+  let fog_col = textureSampleLevel(u_sky_tex, u_linear_samp, vec2<f32>(fu, fv), 0.0).rgb;
+  return tonemap_t(mix(lit, fog_col, clamp(fog, 0.0, 0.86)));
 }
 "#
 
@@ -406,6 +501,7 @@ struct FrameUniforms {
   pt0_col: vec4<f32>,
   pt1_pos_rad: vec4<f32>,
   pt1_col: vec4<f32>,
+  gi_bounds: vec4<f32>,
 };
 struct Particle {
   pos_age: vec4<f32>,
@@ -444,6 +540,7 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  if (i32(round(u_frame.fog_params.y)) >= 2) { discard; }
   let r2 = dot(in.q, in.q);
   if (r2 > 1.0) { discard; }
   let glow = exp(-r2 * 4.2) * in.col.a;

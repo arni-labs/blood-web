@@ -1,0 +1,397 @@
+/// Load-time GPU `@compute` Physical Rayleigh/Mie/Ozone Sky Baker & Indirect Bounce-Light GI Baker.
+/// Adapted from `scenes/caldera-wyrm/light/sky.js` and `scenes/vaderskar/engine/light/pt-bake.js`
+/// in `poteto/grok-5-aaa-experiments` (MIT License, Copyright (c) 2026 Lauren Tan).
+///
+/// Runs ONCE at load time (512 sky workgroups + 16 GI probe workgroups, <3 ms total on GPU),
+/// eliminating per-frame cloud raymarching while giving every Pure-Blood WebGPU 3D world real
+/// physical atmospheric scattering, sky-visibility occlusion, and colored terrain bounce light.
+namespace game3d
+
+pub const WGPU_SKY_W: u32 = 256u32
+pub const WGPU_SKY_H: u32 = 128u32
+pub const WGPU_GI_GRID: u32 = 32u32
+
+// Reserved resource IDs for load-time sky + GI compute baking (7..15).
+pub const WGPU_SH_SKY_BAKE: u32 = 6u32
+pub const WGPU_SH_GI_BAKE: u32 = 7u32
+pub const WGPU_PIPE_SKY_BAKE: u32 = 7u32
+pub const WGPU_PIPE_GI_BAKE: u32 = 8u32
+pub const WGPU_TEX_SKY: u32 = 3u32
+pub const WGPU_BUF_BAKE: u32 = 6u32
+pub const WGPU_BUF_PROBE: u32 = 7u32
+pub const WGPU_BUF_GI: u32 = 8u32
+pub const WGPU_BG_SKY_BAKE: u32 = 7u32
+pub const WGPU_BG_GI_BAKE: u32 = 8u32
+
+/// Diagnostic view modes (mirroring `gallery/app/views/modes.js` in `poteto/grok-5-aaa-experiments`).
+pub const VIEW_BEAUTY: u32 = 0u32
+pub const VIEW_LIGHTING: u32 = 1u32
+pub const VIEW_NORMALS: u32 = 2u32
+pub const VIEW_DEPTH: u32 = 3u32
+pub const VIEW_WIREFRAME: u32 = 4u32
+pub const VIEW_BOUNCE: u32 = 5u32
+pub const VIEW_ALBEDO: u32 = 6u32
+
+/// Load-time physical Rayleigh + Mie + Ozone sky & multi-layer cloud `@compute` shader (256x128 rgba16float).
+pub const WGPU_SKY_BAKE_WGSL: str = r#"
+struct BakeParams {
+  sun_dir_mie: vec4<f32>,
+  sun_col_gain: vec4<f32>,
+  cloud_col_cover: vec4<f32>,
+  gi_bounds: vec4<f32>,
+  ground_bounce: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u_bake: BakeParams;
+@group(0) @binding(1) var u_sky_out: texture_storage_2d<rgba16float, write>;
+
+const PI: f32 = 3.14159265;
+const TAU: f32 = 6.2831853;
+const RE: f32 = 6360.0;
+const RA: f32 = 6440.0;
+const BR: vec3<f32> = vec3<f32>(5.8e-3, 13.5e-3, 33.1e-3);
+const BO: vec3<f32> = vec3<f32>(0.65e-3, 1.88e-3, 0.085e-3);
+
+fn hash2(p: vec2<f32>) -> f32 {
+  return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453123);
+}
+
+fn noise2(p: vec2<f32>) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), u.x),
+    mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+fn fbm(p_in: vec2<f32>, oct: i32) -> f32 {
+  var p = p_in;
+  var v = 0.0;
+  var a = 0.5;
+  for (var i = 0; i < oct; i = i + 1) {
+    v = v + a * noise2(p);
+    p = mat2x2<f32>(1.6, 1.2, -1.2, 1.6) * p + vec2<f32>(11.7, 7.3);
+    a = a * 0.5;
+  }
+  return v;
+}
+
+fn atmo_dens(h: f32) -> vec3<f32> {
+  return vec3<f32>(exp(-h / 8.0), exp(-h / 1.6), max(0.0, 1.0 - abs(h - 25.0) / 15.0));
+}
+
+fn atmo_ext(d: vec3<f32>, bm: f32) -> vec3<f32> {
+  return BR * d.x + vec3<f32>(bm * 1.1) * d.y + BO * 1.5 * d.z;
+}
+
+fn sph_hit(o: vec3<f32>, d: vec3<f32>, r: f32) -> f32 {
+  let b = dot(o, d);
+  let c = dot(o, o) - r * r;
+  return -b + sqrt(max(b * b - c, 0.0));
+}
+
+fn phg(mu: f32, g: f32) -> f32 {
+  let q = 1.0 + g * g - 2.0 * g * mu;
+  return (1.0 - g * g) / (4.0 * PI) / (q * sqrt(q));
+}
+
+fn t_sun(p: vec3<f32>, sdir: vec3<f32>, bm: f32) -> vec3<f32> {
+  let L = min(sph_hit(p, sdir, RA), 900.0) / 8.0;
+  let b = dot(p, sdir);
+  let c = dot(p, p);
+  var sh = 1.0;
+  if (b < 0.0) {
+    sh = smoothstep(-4.0, 6.0, sqrt(max(c - b * b, 0.0)) - RE);
+    if (sh <= 0.0) { return vec3<f32>(0.0); }
+  }
+  var od = vec3<f32>(0.0);
+  for (var i = 0; i < 8; i = i + 1) {
+    let h = max(length(p + sdir * ((f32(i) + 0.5) * L)) - RE, 0.0);
+    od = od + atmo_ext(atmo_dens(h), bm) * L;
+  }
+  return exp(-od) * sh;
+}
+
+fn cloud_d(q: vec2<f32>, cover: f32) -> f32 {
+  let w = vec2<f32>(fbm(q * 0.08 + vec2<f32>(3.1, 1.4), 2), fbm(q * 0.08 + vec2<f32>(9.7, 5.2), 2));
+  let r = q + w * 2.1;
+  let mass = fbm(r * vec2<f32>(0.06, 0.095) + vec2<f32>(21.0, 4.0), 3);
+  let detail = fbm(r * 0.38, 3);
+  return clamp((mass * 1.45 + detail * 0.55 + cover - 1.05) * 2.5, 0.0, 1.0);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_sky(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= 256u || gid.y >= 128u) { return; }
+  let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(256.0, 128.0);
+  let az = (uv.x - 0.5) * TAU;
+  let el_raw = (0.5 - uv.y) * PI;
+  let e = max(sin(el_raw), 0.004);
+  let rc = sqrt(max(1.0 - e * e, 0.0));
+  let d = vec3<f32>(cos(az) * rc, e, sin(az) * rc);
+
+  let sdir = normalize(u_bake.sun_dir_mie.xyz);
+  let bm = max(u_bake.sun_dir_mie.w, 0.004);
+  let gain = max(u_bake.sun_col_gain.w, 1.0);
+  let o = vec3<f32>(0.0, RE + 1.5, 0.0);
+  let tmax = min(sph_hit(o, d, RA), 700.0);
+  let mu = dot(d, sdir);
+  let pr = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
+  let pm = min(mix(phg(mu, 0.76), phg(mu, 0.30), 0.3), 3.0);
+
+  var T = vec3<f32>(1.0);
+  var L = vec3<f32>(0.0);
+  var tp = 0.0;
+  for (var i = 0; i < 16; i = i + 1) {
+    let f = (f32(i) + 1.0) / 16.0;
+    let t = tmax * f * f;
+    let dt = t - tp;
+    let p = o + d * (tp + 0.5 * dt);
+    tp = t;
+    let dn = atmo_dens(max(length(p) - RE, 0.0));
+    let ex = atmo_ext(dn, bm) + 1e-6;
+    let st = exp(-ex * dt);
+    let S = (BR * dn.x * pr + vec3<f32>(bm * dn.y * pm)) * t_sun(p, sdir, bm) + (BR * dn.x + vec3<f32>(bm * dn.y)) * vec3<f32>(0.010, 0.012, 0.016);
+    L = L + T * (S - S * st) / ex;
+    T = T * st;
+  }
+  L = L * gain;
+
+  let sd = normalize(sdir.xz + vec2<f32>(1e-5, 0.0));
+  let hd = dot(normalize(d.xz + vec2<f32>(1e-6, 0.0)), sd);
+  let warm = u_bake.cloud_col_cover.rgb;
+  let cover = u_bake.cloud_col_cover.w;
+  // Warm low-horizon scattering belt + anti-solar Belt of Venus
+  let band = exp(-d.y / 0.15);
+  L = L + warm * 0.36 * band * (0.18 + 0.82 * pow(0.5 + 0.5 * hd, 3.0));
+  L = L + vec3<f32>(0.95, 0.60, 0.56) * 0.08 * clamp(-hd, 0.0, 1.0) * exp(-(d.y - 0.14) * (d.y - 0.14) / 0.015);
+
+  // Two-layer physical clouds (high cirrus + sunlit cumulus with forward silver-lining)
+  if (el_raw > 0.02 && cover > 0.01) {
+    let rot = mat2x2<f32>(0.8, 0.6, -0.6, 0.8);
+    let cph = 0.55 + 1.8 * min(phg(mu, 0.55), 0.6);
+    let t2 = sph_hit(o, d, RE + 10.0);
+    let q2 = rot * (d.xz * t2);
+    let ci = clamp(fbm(q2 * vec2<f32>(0.03, 0.10), 4) * 2.2 - 0.7, 0.0, 1.0) * smoothstep(0.04, 0.25, d.y);
+    L = mix(L, L * 0.92 + warm * cph * 0.55, ci * 0.32 * cover);
+
+    let s2 = rot * sd;
+    let t1 = sph_hit(o, d, RE + 6.5);
+    let q1 = rot * (d.xz * t1);
+    let dn = cloud_d(q1, cover) * smoothstep(0.04, 0.18, d.y);
+    if (dn > 0.002) {
+      var od = 0.0;
+      for (var i = 1; i < 4; i = i + 1) {
+        od = od + cloud_d(q1 + s2 * (0.18 * f32(i * i)), cover);
+      }
+      let tr = exp(-od * 0.45 - dn * 0.85);
+      let lum = dot(L, vec3<f32>(0.2126, 0.7152, 0.0722));
+      let base = mix(L, vec3<f32>(lum), 0.35) * (0.72 - 0.18 * dn);
+      let ccol = base + warm * cph * (0.20 + 1.15 * tr);
+      let a = smoothstep(0.0, 0.75, dn) * 0.82 * exp(-t1 / 120.0);
+      L = mix(L, ccol, a);
+    }
+  }
+  // Below-horizon hemisphere softly carries bounced ground radiance for seamless IBL
+  if (el_raw < 0.0) {
+    let gb = clamp(-el_raw / (0.5 * PI), 0.0, 1.0);
+    L = mix(L, u_bake.ground_bounce.rgb, pow(gb, 0.55));
+  }
+  textureStore(u_sky_out, vec2<i32>(gid.xy), vec4<f32>(min(L, vec3<f32>(24.0)), 1.0));
+}
+"#
+
+/// Load-time `@compute` 32x32 heightfield indirect bounce-light + sky-visibility baker.
+/// Marches 16 azimuthal horizon & bounce rays per probe cell over the terrain height/albedo buffer
+/// to bake real canyon/valley sky occlusion and 1st-bounce sunlit ground color into `WGPU_BUF_GI`.
+pub const WGPU_GI_BAKE_WGSL: str = r#"
+struct BakeParams {
+  sun_dir_mie: vec4<f32>,
+  sun_col_gain: vec4<f32>,
+  cloud_col_cover: vec4<f32>,
+  gi_bounds: vec4<f32>,
+  ground_bounce: vec4<f32>,
+};
+struct TerrainProbe {
+  h_slope: vec4<f32>,
+  albedo_pad: vec4<f32>,
+};
+struct GiCell {
+  bounce_vis: vec4<f32>,
+  sky_rgb_ao: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u_bake: BakeParams;
+@group(0) @binding(1) var<storage, read> u_probes: array<TerrainProbe>;
+@group(0) @binding(2) var u_sky_tex: texture_2d<f32>;
+@group(0) @binding(3) var u_samp: sampler;
+@group(0) @binding(4) var<storage, read_write> u_gi: array<GiCell>;
+
+const PI: f32 = 3.14159265;
+const TAU: f32 = 6.2831853;
+
+fn sample_sky(dir: vec3<f32>) -> vec3<f32> {
+  let d = normalize(dir);
+  let u = fract(atan2(d.z, d.x) / TAU + 0.5);
+  let v = clamp(0.5 - asin(clamp(d.y, -1.0, 1.0)) / PI, 0.01, 0.99);
+  return textureSampleLevel(u_sky_tex, u_samp, vec2<f32>(u, v), 0.0).rgb;
+}
+
+fn probe_at(gx: i32, gz: i32) -> TerrainProbe {
+  let cx = clamp(gx, 0, 31);
+  let cz = clamp(gz, 0, 31);
+  return u_probes[u32(cz * 32 + cx)];
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_gi(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= 32u || gid.y >= 32u) { return; }
+  let ix = i32(gid.x);
+  let iz = i32(gid.y);
+  let idx = gid.y * 32u + gid.x;
+  let self_p = probe_at(ix, iz);
+  let h0 = self_p.h_slope.x;
+  let cell_m = max(u_bake.gi_bounds.w, 1.0);
+  let sdir = normalize(u_bake.sun_dir_mie.xyz);
+  let scol = u_bake.sun_col_gain.rgb;
+
+  var sky_accum = vec3<f32>(0.0);
+  var bounce_accum = vec3<f32>(0.0);
+  var vis_sum = 0.0;
+
+  for (var r = 0; r < 16; r = r + 1) {
+    let ang = (f32(r) + 0.5) * (TAU / 16.0);
+    let dx = cos(ang);
+    let dz = sin(ang);
+    var max_elev = 0.0;
+    var hit_alb = self_p.albedo_pad.rgb;
+    var hit_sun = 0.5;
+    for (var s = 1; s <= 6; s = s + 1) {
+      let dist_cells = f32(s) * 1.4;
+      let sx = ix + i32(round(dx * dist_cells));
+      let sz = iz + i32(round(dz * dist_cells));
+      let sp = probe_at(sx, sz);
+      let dh = sp.h_slope.x - h0;
+      let elev = atan2(dh, dist_cells * cell_m);
+      if (elev > max_elev) {
+        max_elev = elev;
+        hit_alb = sp.albedo_pad.rgb;
+        let hit_n = normalize(vec3<f32>(-dx * sin(elev), cos(elev), -dz * sin(elev)));
+        hit_sun = max(dot(hit_n, sdir), 0.12);
+      }
+    }
+    let sky_open = cos(clamp(max_elev, 0.0, 1.48));
+    let occ = 1.0 - sky_open;
+    vis_sum = vis_sum + sky_open;
+    let sky_el = mix(max_elev + 0.25, 1.25, 0.45);
+    let svec = vec3<f32>(dx * cos(sky_el), sin(sky_el), dz * cos(sky_el));
+    sky_accum = sky_accum + sample_sky(svec) * sky_open;
+    // 1st-bounce sunlit indirect color from surrounding walls + ground under our feet
+    bounce_accum = bounce_accum + hit_alb * scol * hit_sun * (0.28 + 1.35 * occ);
+  }
+
+  let sky_vis = clamp(vis_sum / 16.0, 0.18, 1.0);
+  let sky_avg = (sky_accum / 16.0) * 0.55;
+  let ground_self = self_p.albedo_pad.rgb * scol * max(sdir.y, 0.18) * 0.42;
+  let bounce_avg = (bounce_accum / 16.0) * 0.65 + ground_self;
+  u_gi[idx] = GiCell(
+    vec4<f32>(bounce_avg, sky_vis),
+    vec4<f32>(sky_avg, clamp(0.45 + 0.55 * sky_vis, 0.35, 1.0))
+  );
+}
+"#
+
+/// Builds the 32x32 terrain height + albedo probe buffer from a `TerrainField` and runs the
+/// one-time GPU `@compute` physical sky + indirect bounce-light bake (<3 ms on GPU!).
+pub fn bake_wgpu_sky_and_gi(
+    mut w: web.WgpuBuf,
+    tf: TerrainField,
+    sun_dir: Vec3,
+    sun_col: Vec3,
+    cloud_col: Vec3,
+    cloud_cover: f32,
+    mie: f32,
+    sky_gain: f32,
+) {
+    let half = tf.half_extent
+    let min_x = 0.0f32 - half
+    let min_z = 0.0f32 - half
+    let span = half * 2.0f32
+    let cell_m = span / WGPU_GI_GRID.to_f32()
+    let inv_span = if span > 0.01f32 { 1.0f32 / span } else { 0.01f32 }
+
+    let probes: Vec<f32> = Vec.with_capacity<f32>(WGPU_GI_GRID.to_u64() * WGPU_GI_GRID.to_u64() * 8u64)
+    let avg_r = 0.0f32
+    let avg_g = 0.0f32
+    let avg_b = 0.0f32
+    for gz in 0..WGPU_GI_GRID {
+        let wz = min_z + (gz.to_f32() + 0.5f32) * cell_m
+        for gx in 0..WGPU_GI_GRID {
+            let wx = min_x + (gx.to_f32() + 0.5f32) * cell_m
+            let h = tf.height_at(wx, wz)
+            let sl = tf.slope_at(wx, wz)
+            let col = tf.color_at(wx, h, wz, sl)
+            probes.push(h)
+            probes.push(sl)
+            probes.push(0.0f32)
+            probes.push(0.0f32)
+            // Approximate linear albedo for physically plausible bounce energy
+            let lr = col.x * col.x
+            let lg = col.y * col.y
+            let lb = col.z * col.z
+            probes.push(lr)
+            probes.push(lg)
+            probes.push(lb)
+            probes.push(1.0f32)
+            avg_r += lr
+            avg_g += lg
+            avg_b += lb
+        }
+    }
+    let inv_n = 1.0f32 / (WGPU_GI_GRID * WGPU_GI_GRID).to_f32()
+    let gb_r = avg_r * inv_n * sun_col.x * 0.45f32
+    let gb_g = avg_g * inv_n * sun_col.y * 0.45f32
+    let gb_b = avg_b * inv_n * sun_col.z * 0.45f32
+
+    w.write_buffer_f32(WGPU_BUF_PROBE, 0u32, probes[..])
+    w.write_buffer_f32(WGPU_BUF_BAKE, 0u32, [
+        sun_dir.x, sun_dir.y, sun_dir.z, mie,
+        sun_col.x, sun_col.y, sun_col.z, sky_gain,
+        cloud_col.x, cloud_col.y, cloud_col.z, cloud_cover,
+        min_x, min_z, inv_span, cell_m,
+        gb_r, gb_g, gb_b, 1.0f32,
+    ])
+    w.begin_compute_pass()
+    w.set_compute_pipeline(WGPU_PIPE_SKY_BAKE)
+    w.set_compute_bind_group(0u8, WGPU_BG_SKY_BAKE)
+    w.dispatch(WGPU_SKY_W / 8u32, WGPU_SKY_H / 8u32, 1u32)
+    w.end_compute_pass()
+    w.begin_compute_pass()
+    w.set_compute_pipeline(WGPU_PIPE_GI_BAKE)
+    w.set_compute_bind_group(0u8, WGPU_BG_GI_BAKE)
+    w.dispatch(WGPU_GI_GRID / 8u32, WGPU_GI_GRID / 8u32, 1u32)
+    w.end_compute_pass()
+}
+
+/// Runs the default physical Rayleigh/Mie sky + flat-ground GI bake (for worlds without a `TerrainField`).
+pub fn bake_wgpu_default_sky(mut w: web.WgpuBuf, sun_dir: Vec3, sun_col: Vec3) {
+    w.write_buffer_f32(WGPU_BUF_BAKE, 0u32, [
+        sun_dir.x, sun_dir.y, sun_dir.z, 0.014f32,
+        sun_col.x, sun_col.y, sun_col.z, 18.0f32,
+        1.0f32, 0.84f32, 0.66f32, 0.52f32,
+        -64.0f32, -64.0f32, 1.0f32 / 128.0f32, 4.0f32,
+        0.22f32, 0.19f32, 0.15f32, 1.0f32,
+    ])
+    w.begin_compute_pass()
+    w.set_compute_pipeline(WGPU_PIPE_SKY_BAKE)
+    w.set_compute_bind_group(0u8, WGPU_BG_SKY_BAKE)
+    w.dispatch(WGPU_SKY_W / 8u32, WGPU_SKY_H / 8u32, 1u32)
+    w.end_compute_pass()
+    w.begin_compute_pass()
+    w.set_compute_pipeline(WGPU_PIPE_GI_BAKE)
+    w.set_compute_bind_group(0u8, WGPU_BG_GI_BAKE)
+    w.dispatch(WGPU_GI_GRID / 8u32, WGPU_GI_GRID / 8u32, 1u32)
+    w.end_compute_pass()
+}

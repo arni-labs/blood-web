@@ -120,20 +120,32 @@ pub fn init_wgpu_pbr(mut w: web.WgpuBuf, width: u32, height: u32, sample_count: 
     w.create_shader(WGPU_SH_TERRAIN, WGPU_TERRAIN_WGSL)
     w.create_shader(WGPU_SH_PARTICLE_CS, WGPU_PARTICLE_CS_WGSL)
     w.create_shader(WGPU_SH_PARTICLE_RS, WGPU_PARTICLE_RS_WGSL)
+    w.create_shader(WGPU_SH_SKY_BAKE, WGPU_SKY_BAKE_WGSL)
+    w.create_shader(WGPU_SH_GI_BAKE, WGPU_GI_BAKE_WGSL)
 
     w.create_sampler(WGPU_SAMP_LINEAR, web.WGPU_SAMP_LINEAR | web.WGPU_SAMP_REPEAT | web.WGPU_SAMP_ANISO4)
     w.create_sampler(WGPU_SAMP_SHADOW, web.WGPU_SAMP_LINEAR | web.WGPU_SAMP_COMPARE_LESS)
 
     w.create_texture(WGPU_TEX_SHADOW, WGPU_SHADOW_RES, WGPU_SHADOW_RES, web.WGPU_FMT_DEPTH32F, web.WGPU_TEX_SAMPLED | web.WGPU_TEX_RENDER, 1u8, [])
     w.create_texture(WGPU_TEX_WHITE, 1u32, 1u32, web.WGPU_FMT_RGBA8_SRGB, web.WGPU_TEX_SAMPLED | web.WGPU_TEX_COPY_DST, 1u8, [255u8, 255u8, 255u8, 255u8])
+    w.create_texture(WGPU_TEX_SKY, WGPU_SKY_W, WGPU_SKY_H, web.WGPU_FMT_RGBA16F, web.WGPU_TEX_SAMPLED | web.WGPU_TEX_STORAGE, 1u8, [])
 
-    // Frame uniform buffer (288 bytes: 2 mat4 + 10 vec4), 72-bone storage buffer (4608 bytes), shared draw uniform (128 bytes)
-    w.create_buffer(WGPU_BUF_FRAME, 288u32, web.WGPU_BUF_UNIFORM | web.WGPU_BUF_COPY_DST, [])
+    // Frame uniform buffer (304 bytes: 2 mat4 + 11 vec4), 72-bone storage buffer (4608 bytes), shared draw uniform (128 bytes)
+    w.create_buffer(WGPU_BUF_FRAME, 304u32, web.WGPU_BUF_UNIFORM | web.WGPU_BUF_COPY_DST, [])
     let id_bones: Vec<f32> = Vec.with_capacity<f32>(WGPU_MAX_BONES * 16u64)
     let idm = Mat4.ident()
     for _i in 0..WGPU_MAX_BONES { for k in 0..16 { id_bones.push(idm.m[k]) } }
     w.create_buffer_f32(WGPU_BUF_BONES, web.WGPU_BUF_STORAGE | web.WGPU_BUF_COPY_DST, id_bones[..])
     w.create_buffer(WGPU_BUF_DRAW, 128u32, web.WGPU_BUF_UNIFORM | web.WGPU_BUF_COPY_DST, [])
+    // Load-time sky + 32x32 GI probe buffers (32*32*32 = 32768 bytes each)
+    w.create_buffer(WGPU_BUF_BAKE, 80u32, web.WGPU_BUF_UNIFORM | web.WGPU_BUF_COPY_DST, [])
+    let def_probes: Vec<f32> = Vec.with_capacity<f32>(WGPU_GI_GRID.to_u64() * WGPU_GI_GRID.to_u64() * 8u64)
+    for _p in 0..(WGPU_GI_GRID * WGPU_GI_GRID) {
+        def_probes.push(0.0f32); def_probes.push(0.0f32); def_probes.push(0.0f32); def_probes.push(0.0f32)
+        def_probes.push(0.18f32); def_probes.push(0.16f32); def_probes.push(0.12f32); def_probes.push(1.0f32)
+    }
+    w.create_buffer_f32(WGPU_BUF_PROBE, web.WGPU_BUF_STORAGE | web.WGPU_BUF_COPY_DST, def_probes[..])
+    w.create_buffer(WGPU_BUF_GI, WGPU_GI_GRID * WGPU_GI_GRID * 32u32, web.WGPU_BUF_STORAGE | web.WGPU_BUF_COPY_DST, [])
 
     let pcount = if particle_count > 0u32 { particle_count } else { 256u32 }
     let pvals = init_particle_bytes(pcount, origin.x, origin.y, origin.z, radius)
@@ -147,15 +159,23 @@ pub fn init_wgpu_pbr(mut w: web.WgpuBuf, width: u32, height: u32, sample_count: 
     w.create_render_pipeline(WGPU_PIPE_TERRAIN, WGPU_SH_TERRAIN, "vs_main", "fs_main", web.WGPU_LAYOUT_MESH_64, web.WGPU_FMT_CANVAS, web.WGPU_DEPTH_WRITE_LESS, web.WGPU_CULL_BACK, web.WGPU_BLEND_OPAQUE, sc, web.WGPU_TOPO_TRIANGLES)
     w.create_compute_pipeline(WGPU_PIPE_PARTICLE_CS, WGPU_SH_PARTICLE_CS, "cs_main")
     w.create_render_pipeline(WGPU_PIPE_PARTICLE_RS, WGPU_SH_PARTICLE_RS, "vs_main", "fs_main", web.WGPU_LAYOUT_NONE, web.WGPU_FMT_CANVAS, web.WGPU_DEPTH_READ_LESS, web.WGPU_CULL_NONE, web.WGPU_BLEND_ADD, sc, web.WGPU_TOPO_TRIANGLES)
+    w.create_compute_pipeline(WGPU_PIPE_SKY_BAKE, WGPU_SH_SKY_BAKE, "cs_sky")
+    w.create_compute_pipeline(WGPU_PIPE_GI_BAKE, WGPU_SH_GI_BAKE, "cs_gi")
 
     // Shared group-0 bind groups
-    w.create_bind_group(WGPU_BG_SKY, WGPU_PIPE_SKY, false, 0u8, [web.WgpuBind.buffer(0u8, WGPU_BUF_FRAME)])
+    w.create_bind_group(WGPU_BG_SKY, WGPU_PIPE_SKY, false, 0u8, [
+        web.WgpuBind.buffer(0u8, WGPU_BUF_FRAME),
+        web.WgpuBind.texture(1u8, WGPU_TEX_SKY),
+        web.WgpuBind.sampler(2u8, WGPU_SAMP_LINEAR),
+    ])
     w.create_bind_group(WGPU_BG_FRAME, WGPU_PIPE_PBR, false, 0u8, [
         web.WgpuBind.buffer(0u8, WGPU_BUF_FRAME),
         web.WgpuBind.buffer(1u8, WGPU_BUF_BONES),
         web.WgpuBind.texture(2u8, WGPU_TEX_SHADOW),
         web.WgpuBind.sampler(3u8, WGPU_SAMP_SHADOW),
         web.WgpuBind.sampler(4u8, WGPU_SAMP_LINEAR),
+        web.WgpuBind.texture(5u8, WGPU_TEX_SKY),
+        web.WgpuBind.buffer(6u8, WGPU_BUF_GI),
     ])
     w.create_bind_group(WGPU_BG_SHADOW, WGPU_PIPE_SHADOW, false, 0u8, [
         web.WgpuBind.buffer(0u8, WGPU_BUF_FRAME),
@@ -165,6 +185,9 @@ pub fn init_wgpu_pbr(mut w: web.WgpuBuf, width: u32, height: u32, sample_count: 
         web.WgpuBind.buffer(0u8, WGPU_BUF_FRAME),
         web.WgpuBind.texture(1u8, WGPU_TEX_SHADOW),
         web.WgpuBind.sampler(2u8, WGPU_SAMP_SHADOW),
+        web.WgpuBind.texture(3u8, WGPU_TEX_SKY),
+        web.WgpuBind.sampler(4u8, WGPU_SAMP_LINEAR),
+        web.WgpuBind.buffer(5u8, WGPU_BUF_GI),
     ])
     w.create_bind_group(WGPU_BG_PARTICLE_CS, WGPU_PIPE_PARTICLE_CS, true, 0u8, [
         web.WgpuBind.buffer(0u8, WGPU_BUF_SIM_PARAMS),
@@ -174,6 +197,19 @@ pub fn init_wgpu_pbr(mut w: web.WgpuBuf, width: u32, height: u32, sample_count: 
         web.WgpuBind.buffer(0u8, WGPU_BUF_FRAME),
         web.WgpuBind.buffer(1u8, WGPU_BUF_PARTICLES),
     ])
+    w.create_bind_group(WGPU_BG_SKY_BAKE, WGPU_PIPE_SKY_BAKE, true, 0u8, [
+        web.WgpuBind.buffer(0u8, WGPU_BUF_BAKE),
+        web.WgpuBind.texture(1u8, WGPU_TEX_SKY),
+    ])
+    w.create_bind_group(WGPU_BG_GI_BAKE, WGPU_PIPE_GI_BAKE, true, 0u8, [
+        web.WgpuBind.buffer(0u8, WGPU_BUF_BAKE),
+        web.WgpuBind.buffer(1u8, WGPU_BUF_PROBE),
+        web.WgpuBind.texture(2u8, WGPU_TEX_SKY),
+        web.WgpuBind.sampler(3u8, WGPU_SAMP_LINEAR),
+        web.WgpuBind.buffer(4u8, WGPU_BUF_GI),
+    ])
+    // Immediate default physical sky + GI bake so worlds have real scattering even before TerrainField bake.
+    bake_wgpu_default_sky(mut w, Vec3.norm(Vec3 { x: 0.58f32, y: 0.42f32, z: -0.69f32 }), Vec3 { x: 2.3f32, y: 1.72f32, z: 1.15f32 })
 }
 
 /// Uploads a `GlbScene` (zero-copy 80-byte skinned PBR vertices + embedded PNG/JPEG/WebP textures)
@@ -282,6 +318,47 @@ pub fn upload_mesh64_wgpu(mut w: web.WgpuBuf, m: MeshData, base_id: u32) -> Wgpu
     WgpuMesh64 { vbo_id: vbo, ibo_id: ibo, index_count: m.index_count, is_u32: m.is_u32, next_id: base_id + 2u32 }
 }
 
+/// Writes per-frame camera, shadow-map light matrix, sky/sun/fog, 2 point lights, GI bounds, and debug view mode.
+pub fn write_wgpu_frame_ex(
+    mut w: web.WgpuBuf,
+    vp_gl: Mat4,
+    light_vp_gl: Mat4,
+    cam_pos: Vec3,
+    sun_dir: Vec3,
+    sun_col: Vec3,
+    sky_zenith: Vec3,
+    sky_horizon: Vec3,
+    fog_density: f32,
+    time_s: f32,
+    pt0_pos: Vec3,
+    pt0_rad: f32,
+    pt0_col: Vec3,
+    pt1_pos: Vec3,
+    pt1_rad: f32,
+    pt1_col: Vec3,
+    gi_half_extent: f32,
+    debug_view: u32,
+) {
+    let vp = mat4_gl_to_wgpu(vp_gl)
+    let lvp = mat4_gl_to_wgpu(light_vp_gl)
+    let half = if gi_half_extent > 1.0f32 { gi_half_extent } else { 64.0f32 }
+    let f: Vec<f32> = Vec.with_capacity<f32>(76u64)
+    for k in 0..16 { f.push(vp.m[k]) }
+    for k in 0..16 { f.push(lvp.m[k]) }
+    f.push(cam_pos.x); f.push(cam_pos.y); f.push(cam_pos.z); f.push(1.0f32)
+    f.push(sun_dir.x); f.push(sun_dir.y); f.push(sun_dir.z); f.push(0.0f32)
+    f.push(sun_col.x); f.push(sun_col.y); f.push(sun_col.z); f.push(1.0f32)
+    f.push(sky_zenith.x); f.push(sky_zenith.y); f.push(sky_zenith.z); f.push(1.0f32)
+    f.push(sky_horizon.x); f.push(sky_horizon.y); f.push(sky_horizon.z); f.push(1.0f32)
+    f.push(fog_density); f.push(debug_view.to_f32()); f.push(0.0f32); f.push(time_s)
+    f.push(pt0_pos.x); f.push(pt0_pos.y); f.push(pt0_pos.z); f.push(pt0_rad)
+    f.push(pt0_col.x); f.push(pt0_col.y); f.push(pt0_col.z); f.push(1.0f32)
+    f.push(pt1_pos.x); f.push(pt1_pos.y); f.push(pt1_pos.z); f.push(pt1_rad)
+    f.push(pt1_col.x); f.push(pt1_col.y); f.push(pt1_col.z); f.push(1.0f32)
+    f.push(0.0f32 - half); f.push(0.0f32 - half); f.push(1.0f32 / (half * 2.0f32)); f.push(1.0f32)
+    w.write_buffer_f32(WGPU_BUF_FRAME, 0u32, f[..])
+}
+
 /// Writes per-frame camera, shadow-map light matrix, sky/sun/fog, and 2 dynamic point lights.
 pub fn write_wgpu_frame(
     mut w: web.WgpuBuf,
@@ -301,22 +378,7 @@ pub fn write_wgpu_frame(
     pt1_rad: f32,
     pt1_col: Vec3,
 ) {
-    let vp = mat4_gl_to_wgpu(vp_gl)
-    let lvp = mat4_gl_to_wgpu(light_vp_gl)
-    let f: Vec<f32> = Vec.with_capacity<f32>(64u64)
-    for k in 0..16 { f.push(vp.m[k]) }
-    for k in 0..16 { f.push(lvp.m[k]) }
-    f.push(cam_pos.x); f.push(cam_pos.y); f.push(cam_pos.z); f.push(1.0f32)
-    f.push(sun_dir.x); f.push(sun_dir.y); f.push(sun_dir.z); f.push(0.0f32)
-    f.push(sun_col.x); f.push(sun_col.y); f.push(sun_col.z); f.push(1.0f32)
-    f.push(sky_zenith.x); f.push(sky_zenith.y); f.push(sky_zenith.z); f.push(1.0f32)
-    f.push(sky_horizon.x); f.push(sky_horizon.y); f.push(sky_horizon.z); f.push(1.0f32)
-    f.push(fog_density); f.push(0.0f32); f.push(0.0f32); f.push(time_s)
-    f.push(pt0_pos.x); f.push(pt0_pos.y); f.push(pt0_pos.z); f.push(pt0_rad)
-    f.push(pt0_col.x); f.push(pt0_col.y); f.push(pt0_col.z); f.push(1.0f32)
-    f.push(pt1_pos.x); f.push(pt1_pos.y); f.push(pt1_pos.z); f.push(pt1_rad)
-    f.push(pt1_col.x); f.push(pt1_col.y); f.push(pt1_col.z); f.push(1.0f32)
-    w.write_buffer_f32(WGPU_BUF_FRAME, 0u32, f[..])
+    write_wgpu_frame_ex(mut w, vp_gl, light_vp_gl, cam_pos, sun_dir, sun_col, sky_zenith, sky_horizon, fog_density, time_s, pt0_pos, pt0_rad, pt0_col, pt1_pos, pt1_rad, pt1_col, 64.0f32, VIEW_BEAUTY)
 }
 
 /// Uploads up to 72 skeletal bone matrices from `GlbPose.skin_palettes[0]` into the WebGPU storage buffer.
