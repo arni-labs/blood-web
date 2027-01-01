@@ -259,3 +259,9 @@ test "a time field is read whichever way the app keeps it" {
     }
     assert std.json.encode(Cooked { last: At { ms: 5 } }) == "{\"last\":5,\"name\":\"\"}"
 }
+
+test "a page may say a refusal in its own words where the host gave none" {
+    let bare = answer_of(.Ok(web.Reply { status: 200, body: std.bytes.of_str("{\"ok\":false}") }))
+    assert bare.why_or("Could not save.") == "Could not save."
+    assert Answer { ok: false, why: "Only Ana may." }.why_or("Could not save.") == "Only Ana may."
+}

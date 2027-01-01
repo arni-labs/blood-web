@@ -93,12 +93,13 @@
 
   async function copy(value) {
     try { await navigator.clipboard.writeText(value); return true; } catch { /* the older way */ }
-    const box = document.createElement("textarea");
+    // All but the open modal dialog is inert, so the text has to be in there to be selected.
+    const had = document.activeElement, box = document.createElement("textarea");
     box.value = value;
     box.style.cssText = "position:fixed;opacity:0";
-    document.body.append(box);
+    ([...document.querySelectorAll("dialog:modal")].at(-1) ?? document.body).append(box);
     box.select();
-    try { return document.execCommand("copy"); } finally { box.remove(); }
+    try { return document.activeElement === box && document.execCommand("copy"); } finally { box.remove(); had?.focus?.({ preventScroll: true }); }
   }
   function save(name, type, value) {
     const url = URL.createObjectURL(new Blob([value], { type })), link = document.createElement("a");
@@ -117,6 +118,12 @@
       if (what === "zones") return json([...new Set([...(Intl.supportedValuesOf?.("timeZone") ?? []), "UTC"])].sort());
       if (what === "origin") return text(location.origin);
       if (what === "top") { scrollTo({ top: 0, behavior: "instant" }); return text(""); }
+      if (what === "show" || what === "hide" || what === "select") {
+        const el = document.getElementById(name);
+        if (what === "select") el?.select?.();
+        else if (el?.open === (what === "hide")) what === "show" ? el.showModal() : el.close();
+        return text("", el ? 200 : 404);
+      }
       if (what === "copy") return text("", (await copy(words(body))) ? 200 : 403);
       if (what === "save") { save(name, q.get("type"), words(body)); return text(""); }
       if (what === "kept") {
