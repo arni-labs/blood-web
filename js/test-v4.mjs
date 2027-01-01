@@ -587,8 +587,9 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
   net.navigate("/new", true);
   assert.equal(press("/a"), true);
   assert.equal(press("/a?q=2"), true);
-  assert.deepEqual(went, [["/trips/5?x=1", false], ["/new", true], ["/a?q=2", false]]);
-  assert.deepEqual(routes, ["/trips/5?x=1", "/back?y=1", "/new", "/a?q=2"]);
+  assert.equal(press("/a#part"), true);
+  assert.deepEqual(went, [["/trips/5?x=1", false], ["/new", true], ["/a?q=2", false], ["/a#part", false]]);
+  assert.deepEqual(routes, ["/trips/5?x=1", "/back?y=1", "/new", "/a?q=2", "/a#part"]);
   await net.runFetch(0, "rows", "GET", "/_m/rows.bin", "", new Uint8Array(0), [], 1);
   await net.runFetch(0, "rows", "GET", "/api/rows", "", new Uint8Array(0), [], 1);
   assert.deepEqual(asked, ["https://host.test/files/rows.bin", "/api/rows"]);

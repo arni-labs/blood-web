@@ -2,10 +2,11 @@ namespace web
 
 test "an address is read and written the same, whatever its values hold" {
     let a = Address.parse("/cues?area=design&q=two+words%26%3D%C3%A9&flag&x=1=2#top")
-    assert a.path == "/cues" && a.get("area") == "design" && a.get("q") == "two words&=é" && a.get("flag") == "" && a.get("x") == "1=2" && a.get("none") == ""
-    assert a.href() == "/cues?area=design&q=two+words%26%3D%C3%A9&flag=&x=1%3D2"
+    assert a.path == "/cues" && a.get("area") == "design" && a.get("q") == "two words&=é" && a.get("flag") == "" && a.get("x") == "1=2" && a.get("none") == "" && a.hash == "top"
+    assert a.href() == "/cues?area=design&q=two+words%26%3D%C3%A9&flag=&x=1%3D2#top"
     assert Address.parse(a.href()) == a
     assert Address.parse("/") == Address {} && Address.parse("/a?").href() == "/a"
+    assert Address.parse("/votes#p%202").hash == "p 2" && Address.parse("/votes#p%202").with("q", "x").href() == "/votes?q=x#p%202"
 }
 
 test "a value is set in its place, added at the end and left out" {

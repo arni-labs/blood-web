@@ -5,6 +5,8 @@ namespace web
 pub struct Address {
     pub path: str = "/"
     pub params: Vec<Param> = []
+    /// What stands after the `#`, such as the id of a part of the page.
+    pub hash: str = ""
 }
 
 @derive(Eq, Show, Wire)
@@ -12,14 +14,15 @@ pub struct Param { pub name: str, pub value: str }
 
 /// Reads what `Address.href` writes, and what a browser or a person wrote.
 pub fn Address.parse(url: str) -> Address {
-    let (path, search) = cut(cut(url, "#").0, "?")
+    let (before, hash) = cut(url, "#")
+    let (path, search) = cut(before, "?")
     let params: Vec<Param> = []
     for one in search.split("&") {
         if one == "" { continue }
         let (name, value) = cut(one, "=")
         params.push(Param { name: percent_decode(name, true), value: percent_decode(value, true) })
     }
-    Address { path, params: move params }
+    Address { path, params: move params, hash: percent_decode(hash, false) }
 }
 
 /// What stands before the first `at`, and after it.
@@ -44,14 +47,15 @@ pub fn Address.with(a: Address, name: str, value: str) -> Address {
         set = true
     }
     if !set { params.push(Param { name: name.clone(), value: value.clone() }) }
-    Address { path: a.path.clone(), params: move params }
+    Address { path: a.path.clone(), params: move params, hash: a.hash.clone() }
 }
 
 /// For a link, or for `Cmds.navigate`.
 pub fn Address.href(a: Address) -> str {
-    if a.params.is_empty() { return a.path.clone() }
     let all = ["${form_encode(p.name)}=${form_encode(p.value)}" for p in a.params]
-    "${a.path}?${std.text.join(all, "&")}"
+    let search = if all.is_empty() { "" } else { "?${std.text.join(all, "&")}" }
+    let hash = if a.hash == "" { "" } else { "#${percent_encode(a.hash)}" }
+    "${a.path}$search$hash"
 }
 
 priv fn form_encode(s: str) -> str { percent_encode(s).replace("%20", "+") }

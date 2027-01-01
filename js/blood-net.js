@@ -14,10 +14,10 @@ function portOf(url) {
 
 // The page's own address, or the host's where the page is a frame inside it: `globalThis.__bwRouter`, of the same shape.
 const own = {
-  path: () => location.pathname + location.search,
+  path: () => location.pathname + location.search + location.hash,
   go(url, replace) { if (replace) history.replaceState(null, "", url); else history.pushState(null, "", url); },
   on(moved) {
-    const heard = () => moved(location.pathname + location.search);
+    const heard = () => moved(location.pathname + location.search + location.hash);
     window.addEventListener("popstate", heard);
     return () => window.removeEventListener("popstate", heard);
   },
@@ -26,7 +26,7 @@ const router = () => globalThis.__bwRouter ?? own;
 // A frame's document has no address to read another one against.
 const HERE = "https://here.invalid";
 const read = (url) => new URL(url, HERE);
-const whole = (url) => url.pathname + url.search;
+const whole = (url) => url.pathname + url.search + url.hash;
 
 // `bw:uuid` in a URL or header value becomes one fresh UUID per request (WASM has no randomness of its own).
 const UUID_RE = /bw:uuid/g;

@@ -140,6 +140,51 @@
     return () => { size.disconnect(); inside.disconnect(); };
   }
 
+  // A press belongs to the element until it ends, wherever the pointer goes. What can be pressed inside it keeps its own.
+  function track(el, stream) {
+    const held = new Map(), moved = new Map();
+    let frame = 0;
+    const spot = (e, r) => ({ x: e.clientX - r.left, y: e.clientY - r.top, pressure: e.pressure });
+    const tell = (step, id, points) => {
+      const { kind, button } = held.get(id), { width, height } = el.getBoundingClientRect();
+      stream.dispatchEvent(new MessageEvent("track", { data: JSON.stringify({ step, id, kind, button, width, height, points }) }));
+    };
+    const flush = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      for (const [id, points] of moved) tell("Move", id, points);
+      moved.clear();
+    };
+    const down = (e) => {
+      const inner = e.target.closest("a, button, input, label, select, textarea");
+      if (inner && inner !== el && el.contains(inner)) return;
+      flush();
+      held.set(e.pointerId, { kind: e.pointerType, button: e.button });
+      try { el.setPointerCapture(e.pointerId); } catch { /* it has ended already */ }
+      tell("Down", e.pointerId, [spot(e, el.getBoundingClientRect())]);
+    };
+    // One message for each frame, with every point since the last.
+    const move = (e) => {
+      if (!held.has(e.pointerId)) return;
+      const r = el.getBoundingClientRect(), all = e.getCoalescedEvents?.() ?? [], points = (all.length ? all : [e]).map((one) => spot(one, r));
+      moved.set(e.pointerId, [...(moved.get(e.pointerId) ?? []), ...points]);
+      frame ||= requestAnimationFrame(flush);
+    };
+    const end = (step) => (e) => {
+      if (!held.has(e.pointerId)) return;
+      flush();
+      tell(step, e.pointerId, step === "Up" ? [spot(e, el.getBoundingClientRect())] : []);
+      held.delete(e.pointerId);
+    };
+    const on = { pointerdown: down, pointermove: move, pointerup: end("Up"), pointercancel: end("Cancel"), lostpointercapture: end("Cancel") };
+    for (const type in on) el.addEventListener(type, on[type]);
+    return () => {
+      flush();
+      for (const id of held.keys()) tell("Cancel", id, []);
+      for (const type in on) el.removeEventListener(type, on[type]);
+    };
+  }
+
   // Where each thing stood after the last patch is where it slides from after this one, before the browser paints.
   function slide(el, _, q) {
     const ready = performance.now() + +q.get("after");
@@ -222,8 +267,9 @@
         stream.close = () => { cancelAnimationFrame(wait); look.disconnect(); if (foot) foot.remove(); };
         return stream;
       }
-      if (pathname.startsWith("/box/") || pathname.startsWith("/slide/")) {
-        const id = decodeURIComponent(pathname.slice(pathname.indexOf("/", 1) + 1)), watch = pathname.startsWith("/box/") ? box : slide;
+      const watch = { box, slide, track }[pathname.split("/")[1]];
+      if (watch) {
+        const id = decodeURIComponent(pathname.slice(pathname.indexOf("/", 1) + 1));
         // The element comes with a later patch, and another one may take its place.
         let el, stop = () => {};
         const find = () => {

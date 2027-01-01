@@ -89,6 +89,41 @@ pub fn on_box<M>(mut v: web.View<M>, id: str, send: Box -> M) {
     }
 }
 
+/// What a pointer that was pressed on an element did. `.Cancel`: the browser took the press away, as when a finger begins
+/// to scroll the page. What a game or a drawing holds ends then too.
+@derive(Copy, Eq, Show, std.Json, web.Wire)
+pub enum Step { Down, Move, Up, Cancel }
+
+/// A point in CSS pixels from the element's top left corner, outside it too once the press has left it. `pressure` is 0 to 1.
+@derive(Copy, Eq, Show, Default, std.Json, web.Wire)
+pub struct Spot { pub x: f64 = 0.0, pub y: f64 = 0.0, pub pressure: f64 = 0.0 }
+
+@derive(Eq, Show, std.Json, web.Wire)
+pub struct Track {
+    pub step: Step = .Cancel
+    /// One finger has one id from its `.Down` to its `.Up` or `.Cancel`.
+    pub id: i64 = 0
+    /// `"mouse"`, `"touch"` or `"pen"`.
+    pub kind: str = ""
+    /// 0 is the main button, 2 the right one.
+    pub button: i64 = 0
+    /// How large the element is shown.
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+    /// Every point since the last message, the oldest first. A `.Cancel` has none.
+    pub points: Vec<Spot> = []
+}
+
+/// Follows each press on the element with that id until it ends, also outside the element, while `draw` mentions it: for
+/// drawing, dragging and games. Moves come once a frame. A button, link or field inside the element keeps its own
+/// presses. Give the element `touch-action: none`, or a finger scrolls the page instead.
+pub fn on_track<M>(mut v: web.View<M>, id: str, send: (move Track) -> M) {
+    web.net.events(mut v, "browser:track:$id", "port:browser/track/${web.percent_encode(id)}", events: ["track"]) { move ev =>
+        let words = if ev is .Event { data, .. } { data.clone() } else { "" }
+        send(match try { std.json.decode<Track>(words)? } { .Ok(t) => move t, .Err(_) => Track {} })
+    }
+}
+
 /// Lets what is in the element with that id slide to its new place, while `draw` mentions it. Each thing that can move has
 /// a `data-slide` with its own name and a `data-lane` with the name of where it is: a card that goes to another lane
 /// slides there, and a new one fades in. In the first `after` milliseconds nothing does, as the page is still filling.

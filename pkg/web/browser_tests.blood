@@ -36,3 +36,9 @@ test "every quarter hour of a year goes to the wall and back, but for the hour t
     // 01:30 on 29 March doesn't exist: it is taken as 02:30.
     assert k.time(k.moment(2026, 3, 29, 1, 30)) == "02:30"
 }
+
+test "what the browser says of a press is read whole" {
+    let words = r#"{"step":"Move","id":7,"kind":"touch","button":0,"width":300.5,"height":200,"points":[{"x":1.25,"y":-2,"pressure":0.5},{"x":3,"y":4,"pressure":0.5}]}"#
+    let t = std.json.decode<Track>(words)?
+    assert t.step == .Move && t.id == 7 && t.kind == "touch" && t.width == 300.5 && t.points.len() == 2 && t.points[0] == Spot { x: 1.25, y: -2.0, pressure: 0.5 }
+}
