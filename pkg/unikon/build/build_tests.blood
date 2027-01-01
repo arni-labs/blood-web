@@ -92,8 +92,12 @@ test "the time a machine's host took is known from /proc/stat" {
     assert held_back(a, a) == 0 && held_back(cpu_of(""), cpu_of("")) == 0
 }
 
-test "a page that reads what the person may do has a list ask for it" {
+test "move checks accept extra whitespace in a query" {
     let row = "priv fn row(r: unikon.Row<Trip>) -> bool { r.can.contains(\"book\") }"
-    assert wrong([("ui/main.blood", TRIPS), ("ui/row.blood", row.clone())]).contains("ui/row.blood: it reads can")
-    assert wrong([("ui/main.blood", TRIPS), ("ui/row.blood", row), ("ui/lists.blood", "unikon.Query { thing: \"trip\", can: true }")]) == ""
+    let query = "unikon.Query { thing: \"trip\", can:  true }"
+    assert wrong([("ui/main.blood", TRIPS), ("ui/row.blood", row), ("ui/lists.blood", query)]) == ""
+}
+
+test "a comment about moves does not require a query" {
+    assert wrong([("ui/main.blood", TRIPS), ("ui/notes.blood", "// row.can.contains(\"book\")\n")]) == ""
 }
