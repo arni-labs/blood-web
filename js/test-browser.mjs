@@ -867,6 +867,21 @@ const tests = [
     });
     eq(r, { last: 300, high: "150px", seen: ["false", "true", "false"], gone: 1, loops: [] }, "size, sight, away");
   }],
+  ["asking for the time again finds the zone's changes no second time", "/blank", async (p) => {
+    const r = await p.run(async () => {
+      await import("/blood-browser.js");
+      const real = Intl.DateTimeFormat.prototype.formatToParts;
+      let dates = 0;
+      Intl.DateTimeFormat.prototype.formatToParts = function (...a) { dates += 1; return real.apply(this, a); };
+      const ask = async (q) => JSON.parse(new TextDecoder().decode(await (await globalThis.__bwPorts.browser.fetch(`/clock?${q}`, { headers: {} })).arrayBuffer()));
+      const one = await ask("zone=America/New_York&from=1704067200000&to=1735689600000"), first = dates;
+      const two = await ask("zone=America/New_York&from=1704067200000&to=1735689600000"), again = dates - first;
+      const other = await ask("zone=Asia/Tokyo&from=1704067200000&to=1735689600000");
+      Intl.DateTimeFormat.prototype.formatToParts = real;
+      return { shifts: one.shifts.map((s) => [new Date(s.from).toISOString(), s.minutes]), same: JSON.stringify(two.shifts) === JSON.stringify(one.shifts), worked: first > 20, again, later: two.now >= one.now, tokyo: other.shifts.map((s) => s.minutes) };
+    });
+    eq(r, { shifts: [["2024-01-01T00:00:00.000Z", -300], ["2024-03-10T07:00:00.000Z", -240], ["2024-11-03T06:00:00.000Z", -300]], same: true, worked: true, again: 0, later: true, tokyo: [540] }, "clock");
+  }],
   ["where the marked elements stand in a board is told, and again when they move", "/blank", async (p) => {
     const r = await p.run(async ({ h }) => {
       await import("/blood-browser.js");

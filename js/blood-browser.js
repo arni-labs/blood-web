@@ -25,12 +25,20 @@
     const order = new Intl.DateTimeFormat(undefined, { month: "long", day: "numeric" }).formatToParts(0).map((p) => p.type);
     return order.indexOf("month") < order.indexOf("day");
   }
+  // A zone's changes take a hundred dates to find, and a page asks for the time often: found once for each span.
+  const zones = new Map();
   function clock(asked, from, to) {
-    const here = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const here = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", now = Date.now(), day = 86400000, today = Math.floor(now / day) * day;
+    const key = [asked, here, from || today - 370 * day, to || today + 731 * day];
+    let found = zones.get(`${key}`);
+    if (!found) zones.set(`${key}`, (found = zoneOf(...key)));
+    return { ...found, now, hidden: document.hidden };
+  }
+  function zoneOf(asked, here, at, end) {
+    const day = 86400000;
     let zone = asked || here;
     try { offset(zone, 0); } catch { zone = here; }
-    const now = Date.now(), day = 86400000, end = to || now + 730 * day;
-    let at = from || now - 370 * day, last = offset(zone, at);
+    let last = offset(zone, at);
     const shifts = [{ from: at, minutes: last }];
     // No zone changes twice within ten days.
     while (at < end) {
@@ -43,7 +51,7 @@
       }
       at = next;
     }
-    return { zone, here, now, hidden: document.hidden, hour12: !!Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12, month_first: monthFirst(), shifts };
+    return { zone, here, hour12: !!Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12, month_first: monthFirst(), shifts };
   }
 
   const DAYS = [undefined, "short", "long"], YEAR = 2023; // 1 January 2023 is a Sunday.
