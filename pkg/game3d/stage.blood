@@ -105,10 +105,11 @@ pub struct Stage {
     priv low: Hue = Hue {}
     priv glow: Hue = Hue {}
     priv sun_color: Hue = Hue {}
-    priv ground: Hue = Hue {}
+    /// The light from below and around, and how strong the sun and that light are. `sky` sets them.
+    pub ground: Hue = Hue {}
     priv to_sun: Spot = Spot {}
-    priv sun_power: f64 = 2.6
-    priv sky_power: f64 = 2.3
+    pub sun_power: f64 = 2.6
+    pub sky_power: f64 = 2.3
     priv clouds: f64 = 1.0
     priv fog: f64 = 140.0
     /// Seconds so far: the clouds move by it.
