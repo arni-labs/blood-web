@@ -344,6 +344,20 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
     assert.deepEqual([kept({ key: "Enter" }), kept({ key: "Enter", shiftKey: true }), kept({ key: "a" }), kept({ key: "Enter", isComposing: true })], [true, false, false, false]);
     assert.equal(events.splice(2).length, 4);
 
+    // An event that the browser sends in the middle of a drawing is heard once the drawing is done.
+    bytes.length = 0; arena = "";
+    u8(8); u32(2); str("disabled"); str("");
+    u8(8); u32(2); str("title"); str("Done");
+    nextReply = mkPatch(2, 2, new Uint8Array(bytes), arena);
+    let heardIn = null;
+    btn.setAttribute = (k, v) => { FakeEl.prototype.setAttribute.call(btn, k, v); if (k === "disabled") root.listeners.get("input")({ target: inp }); };
+    const told = events.push;
+    events.push = (e) => { if (e.ev === 12) heardIn = [...btn.attrs.keys()]; return told.call(events, e); };
+    root.listeners.get("click")({ target: btn });
+    events.push = told;
+    assert.deepEqual(heardIn, ["disabled", "title"]);
+    assert.deepEqual(events.splice(2), [{ ev: 1, hid: 20 }, { ev: 12, hid: 30 }]);
+
     // Remove div: clears descendant __bh handles (no stale dispatch).
     nextReply = rmPatch;
     root.listeners.get("click")({ target: div });

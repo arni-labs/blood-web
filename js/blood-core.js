@@ -335,8 +335,17 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
     return EMPTY;
   }
 
+  // The browser speaks up in the middle of a drawing: a button that is switched off or taken away loses the focus there and
+  // then. The island hears that after the drawing, whose operations are still being read from its memory.
+  let drawing = false;
+  const late = [];
   function dispatchDom(evCode, name, e, el, id) {
     const pl = encodeDomPayload(evCode, e, el);
+    if (drawing || late.length) late.push([evCode, name, pl, id]);
+    else tell(evCode, name, pl, id);
+  }
+
+  function tell(evCode, name, pl, id) {
     const msg = new Writer(32 + pl.byteLength).u8(1).u32(epoch).u8(evCode).u64(id).bytes(pl).done();
     const patch = rt.call(ABI.EVENT, islandId, msg, `EVENT:${name}`);
     if (patch.byteLength) applyPatch(patch, `event:${name}`);
@@ -514,6 +523,13 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
 
   let lent = null; // what `autofocus` took the focus for, and from
   function applyPatch(bytes, reason, quiet = false) {
+    try { return draw(bytes, reason, quiet); } finally {
+      drawing = false;
+      while (late.length) tell(...late.shift());
+    }
+  }
+
+  function draw(bytes, reason, quiet) {
     const byteLen = bytes.byteLength;
     if (byteLen < 24) return { ok: true, adopted: 0, created: 0, ops: 0 };
     const hdv = new DataView(bytes.buffer, bytes.byteOffset, 24);
@@ -553,6 +569,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
     const curGen = gen;
     const pushCmd = (fn) => { (postCmds || (postCmds = [])).push(fn); };
     const focused = document.activeElement;
+    drawing = true;
 
     for (let i = 0; i < count; i++) {
       const op = r.u8();
@@ -931,6 +948,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
       }
     }
     flushFrag();
+    drawing = false;
     if (lastTpl !== null) {
       for (const e of templates.values()) if (e.refs) e.refs.fill(null);
     }
