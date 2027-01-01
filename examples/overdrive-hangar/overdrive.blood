@@ -14,6 +14,7 @@ priv const PROG_GLB_SH: u32 = 105u32
 priv const PROG_BLOOM_EX: u32 = 106u32
 priv const PROG_BLUR: u32 = 107u32
 priv const PROG_POST: u32 = 108u32
+priv const PROG_ENV: u32 = 109u32
 
 priv const FBO_SCENE: u32 = 101u32
 priv const TEX_SCENE_COL: u32 = 101u32
@@ -35,15 +36,17 @@ pub struct Props {
 pub struct State {
     pub host: unikon.Host = .Kit
     pub cam_preset: u32 = 0u32
-    pub cam_eye: game3d.Vec3 = game3d.Vec3 { x: -13.6f32, y: 4.15f32, z: 16.4f32 }
-    pub cam_tgt: game3d.Vec3 = game3d.Vec3 { x: -0.2f32, y: 7.2f32, z: -9.8f32 }
+    pub cam_eye: game3d.Vec3 = game3d.Vec3 { x: -12.6f32, y: 3.15f32, z: 21.6f32 }
+    pub cam_tgt: game3d.Vec3 = game3d.Vec3 { x: 0.2f32, y: 5.9f32, z: -8.6f32 }
     pub yaw_off: f32 = 0.0f32
     pub pitch_off: f32 = 0.0f32
     pub sun_dusk: bool = false
+    pub env_dirty: bool = true
     pub elapsed: f32 = 0.0f32
     pub world_icount: u32 = 0u32
     pub glb: game3d.GlbGpuAsset = game3d.GlbGpuAsset {}
-    pub shadow: game3d.ShadowMap = game3d.ShadowMap.new(120u32, 120u32, 2048u32, 24.0f32)
+    pub shadow: game3d.ShadowMap = game3d.ShadowMap.new(150u32, 150u32, 2048u32, 28.0f32)
+    pub env: game3d.EnvMap = game3d.EnvMap.new(151u32, 151u32, 109u32)
     pub gpu_ready: bool = false
     pub dragging: bool = false
     pub last_px: f32 = 0.0f32
@@ -72,17 +75,17 @@ priv fn apply_preset(mut s: State, idx: u32) {
     s.yaw_off = 0.0f32
     s.pitch_off = 0.0f32
     if idx == 0u32 {
-        // 1. Hero Overdrive View (matches gsimone_overdrive.jpg framing!)
-        s.cam_eye = game3d.vec3(-13.6f32, 4.15f32, 16.4f32)
-        s.cam_tgt = game3d.vec3(-0.2f32, 7.2f32, -9.8f32)
+        // 1. Hero Overdrive View (matches gsimone_overdrive.jpg framing: tracks, rail cart, cable drum, blocks, switchgear + monumental gantry!)
+        s.cam_eye = game3d.vec3(-12.6f32, 3.15f32, 21.6f32)
+        s.cam_tgt = game3d.vec3(0.2f32, 5.9f32, -8.6f32)
     } else if idx == 1u32 {
         // 2. Gantry & Wall Lattice Shadow Close-Up
         s.cam_eye = game3d.vec3(-5.2f32, 5.2f32, 5.8f32)
         s.cam_tgt = game3d.vec3(5.4f32, 8.8f32, -11.8f32)
     } else if idx == 2u32 {
-        // 3. Rail Cart, GLB Cable Drum & Switchgear Cabinets
-        s.cam_eye = game3d.vec3(-2.8f32, 2.65f32, 10.6f32)
-        s.cam_tgt = game3d.vec3(3.4f32, 1.35f32, 1.8f32)
+        // 3. GLB Rail Cart, Spoked Cable Drum & Switchgear Cabinets
+        s.cam_eye = game3d.vec3(-5.2f32, 2.45f32, 11.4f32)
+        s.cam_tgt = game3d.vec3(1.2f32, 1.30f32, 3.6f32)
     } else {
         // 4. Elevated Overview with Alpine Peaks
         s.cam_eye = game3d.vec3(-18.0f32, 11.5f32, 18.5f32)
@@ -93,7 +96,7 @@ priv fn apply_preset(mut s: State, idx: u32) {
 pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
     match msg {
         .Preset(idx) => { apply_preset(mut s, idx) },
-        .ToggleSun => { s.sun_dusk = !s.sun_dusk },
+        .ToggleSun => { s.sun_dusk = !s.sun_dusk; s.env_dirty = true },
         .DragStart(x, y) => { s.dragging = true; s.last_px = x; s.last_py = y; c.skip_draw() },
         .DragMove(x, y) => {
             if s.dragging {
@@ -112,8 +115,8 @@ priv fn build_point_lights() -> Vec<game3d.PointLight> {
         // 2 crisp cool-white LED work-bars mounted under the portal gantry top girder
         game3d.PointLight { pos: game3d.vec3(0.55f32, 14.8f32, -8.2f32), color: game3d.vec3(3.2f32, 3.6f32, 4.2f32), radius: 11.5f32 },
         game3d.PointLight { pos: game3d.vec3(7.45f32, 14.8f32, -8.2f32), color: game3d.vec3(3.2f32, 3.6f32, 4.2f32), radius: 11.5f32 },
-        // Warm amber work-lamp on the rail service cart
-        game3d.PointLight { pos: game3d.vec3(-5.1f32, 2.35f32, 0.2f32), color: game3d.vec3(4.5f32, 2.9f32, 1.0f32), radius: 10.5f32 },
+        // Warm amber work-lamp on the GLB rail service cart
+        game3d.PointLight { pos: game3d.vec3(-8.4f32, 2.45f32, 3.1f32), color: game3d.vec3(4.8f32, 3.0f32, 1.0f32), radius: 11.0f32 },
         // Warm interior amber spill from the left concrete guard bunker window
         game3d.PointLight { pos: game3d.vec3(-12.9f32, 1.95f32, -9.6f32), color: game3d.vec3(4.2f32, 2.2f32, 0.7f32), radius: 11.0f32 },
         // Warm landing beacon on the left steel stair tower
@@ -136,17 +139,19 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     let g = web.GpuBuf.new()
     if !s.gpu_ready {
         s.gpu_ready = true
+        s.env_dirty = true
         g.create_frag_program(PROG_SKY, OD_SKY_FRAG)
         g.create_program(PROG_SHADOW, OD_SHADOW_VERT, OD_SHADOW_FRAG)
-        g.create_program(PROG_PBR, OD_PBR_VERT, OD_PBR_FRAG)
+        g.create_program(PROG_PBR, OD_PBR_VERT, od_pbr_frag_src())
         game3d.init_pbr_glb_programs(mut g, PROG_GLB_PBR, PROG_GLB_SH)
         g.create_frag_program(PROG_BLOOM_EX, OD_BLOOM_EXTRACT)
         g.create_frag_program(PROG_BLUR, OD_BLUR_FRAG)
         g.create_frag_program(PROG_POST, OD_POST_FRAG)
+        upload_overdrive_world_textures(mut g)
         let wm = build_overdrive_world_mesh()
         s.world_icount = wm.index_count
         game3d.upload_mesh(mut g, MESH_WORLD, wm)
-        match game3d.parse_glb_scene(overdrive_equipment_glb_bytes()) {
+        match game3d.parse_glb_scene(load_overdrive_equipment_glb()) {
             .Ok(sc) => { s.glb = game3d.upload_glb_scene(mut g, sc, GLB_BASE) },
             .Err(_) => {},
         }
@@ -161,24 +166,32 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     let bw = pw / 4u32
     let bh = ph / 4u32
 
-    // Low golden-hour sun from left-front casting razor-sharp pierced gantry shadow across hangar wall!
+    // Low blazing golden-hour sun from far front-left casting crisp-to-soft PCSS gantry lattice shadows across hangar bay!
     let sun_dir = if s.sun_dusk {
-        game3d.vec3(-0.86f32, 0.17f32, 0.48f32).norm()
+        game3d.vec3(-0.84f32, 0.16f32, 0.52f32).norm()
     } else {
-        game3d.vec3(-0.82f32, 0.25f32, 0.51f32).norm()
+        game3d.vec3(-0.78f32, 0.24f32, 0.58f32).norm()
     }
-    let sun_col = if s.sun_dusk { game3d.vec3(4.2f32, 1.85f32, 0.78f32) } else { game3d.vec3(3.95f32, 2.48f32, 1.42f32) }
-    let sky_col = if s.sun_dusk { game3d.vec3(0.12f32, 0.22f32, 0.44f32) } else { game3d.vec3(0.17f32, 0.31f32, 0.55f32) }
-    let gnd_col = game3d.vec3(0.20f32, 0.18f32, 0.17f32)
+    let sun_col = if s.sun_dusk { game3d.vec3(4.6f32, 1.95f32, 0.80f32) } else { game3d.vec3(4.4f32, 2.68f32, 1.44f32) }
+    let sky_zen = if s.sun_dusk { game3d.vec3(0.08f32, 0.13f32, 0.28f32) } else { game3d.vec3(0.11f32, 0.17f32, 0.34f32) }
+    let sky_mid = if s.sun_dusk { game3d.vec3(0.16f32, 0.22f32, 0.38f32) } else { game3d.vec3(0.22f32, 0.29f32, 0.46f32) }
+    let sky_hor = if s.sun_dusk { game3d.vec3(0.38f32, 0.30f32, 0.40f32) } else { game3d.vec3(0.46f32, 0.41f32, 0.48f32) }
+    let gnd_col = game3d.vec3(0.10f32, 0.13f32, 0.19f32)
+    let bounce_col = if s.sun_dusk { game3d.vec3(0.28f32, 0.15f32, 0.07f32) } else { game3d.vec3(0.34f32, 0.22f32, 0.12f32) }
+
+    if s.env_dirty {
+        s.env_dirty = false
+        s.env.bake_sky(mut g, sun_dir, sun_col, sky_zen, sky_mid, sky_hor, gnd_col, bounce_col)
+    }
 
     let eye = orbited_eye(s)
     let aspect = if vh > 1.0f32 { vw / vh } else { 1.777f32 }
-    let vp = game3d.Mat4.perspective(0.84f32, aspect, 0.35f32, 340.0f32).mul(game3d.Mat4.look_at(eye, s.cam_tgt, game3d.Vec3.up()))
+    let vp = game3d.Mat4.perspective(0.78f32, aspect, 0.35f32, 340.0f32).mul(game3d.Mat4.look_at(eye, s.cam_tgt, game3d.Vec3.up()))
     let inv_vp = vp.invert()
     let ident = game3d.Mat4.ident()
 
     // ── Pass 1: 2048x2048 Texel-Snapped Directional Shadow Map (World + GLB Equipment) ──
-    let light_vp = s.shadow.begin(mut g, game3d.vec3(2.8f32, 6.2f32, -5.5f32), sun_dir)
+    let light_vp = s.shadow.begin(mut g, game3d.vec3(-1.5f32, 5.5f32, -2.5f32), sun_dir)
     g.use_program(PROG_SHADOW)
     g.uniform_mat4("u_light_vp", light_vp.m)
     g.uniform_mat4("u_model", ident.m)
@@ -223,13 +236,24 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     g.uniform_mat4("u_light_vp", light_vp.m)
     g.uniform_3f("u_sun_dir", sun_dir.x, sun_dir.y, sun_dir.z)
     g.uniform_3f("u_sun_col", sun_col.x, sun_col.y, sun_col.z)
-    g.uniform_3f("u_sky_col", sky_col.x, sky_col.y, sky_col.z)
-    g.uniform_3f("u_gnd_col", gnd_col.x, gnd_col.y, gnd_col.z)
+    g.uniform_3f("u_bounce_col", bounce_col.x, bounce_col.y, bounce_col.z)
     g.uniform_3f("u_cam_pos", eye.x, eye.y, eye.z)
     g.uniform_1i("u_pt_count", pts.len().to_i32())
     g.uniform_4fv("u_pt_pos[0]", ppos)
     g.uniform_4fv("u_pt_col[0]", pcol)
     g.bind_texture(0u32, s.shadow.depth_tex, "u_shadow")
+    g.bind_texture(1u32, s.env.tex_id, "u_env_map")
+    g.bind_texture(2u32, TEX_CONC_ALB, "u_conc_alb")
+    g.bind_texture(3u32, TEX_CONC_NRM, "u_conc_nrm")
+    g.bind_texture(4u32, TEX_CONC_MR, "u_conc_mr")
+    g.bind_texture(5u32, TEX_TARM_ALB, "u_tarm_alb")
+    g.bind_texture(6u32, TEX_TARM_NRM, "u_tarm_nrm")
+    g.bind_texture(7u32, TEX_TARM_MR, "u_tarm_mr")
+    g.bind_texture(8u32, TEX_GANT_ALB, "u_gant_alb")
+    g.bind_texture(9u32, TEX_GANT_NRM, "u_gant_nrm")
+    g.bind_texture(10u32, TEX_GANT_MR, "u_gant_mr")
+    g.bind_texture(11u32, TEX_ROCK_ALB, "u_rock_alb")
+    g.bind_texture(12u32, TEX_ROCK_NRM, "u_rock_nrm")
     g.bind_attrib(MESH_WORLD, 0u32, 3u32, game3d.VERTEX_STRIDE_BYTES, 0u32)
     g.bind_attrib(MESH_WORLD, 1u32, 3u32, game3d.VERTEX_STRIDE_BYTES, 12u32)
     g.bind_attrib(MESH_WORLD, 2u32, 4u32, game3d.VERTEX_STRIDE_BYTES, 24u32)
@@ -237,11 +261,12 @@ pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
     g.bind_attrib(MESH_WORLD, 4u32, 2u32, game3d.VERTEX_STRIDE_BYTES, 56u32)
     g.draw_elements(web.GPU_TRIANGLES, MESH_WORLD, s.world_icount, true, 0u32)
 
-    // Draw real binary `.glb` weathered steel switchgear cabinets & heavy cable drum with embedded PNG PBR maps!
+    // Draw high-detail binary `.glb` rail cart, spoked cable drum & switchgear cabinets with HDRI IBL + PCSS!
     let glb_light = game3d.PbrLight {
-        sun_dir, sun_color: sun_col, sky_color: sky_col, ground_color: gnd_col,
-        fog_color: game3d.vec3(0.32f32, 0.40f32, 0.54f32), fog_density: 0.0028f32,
-        shadow_tex: s.shadow.depth_tex, shadow_size: 2048.0f32, points: move pts,
+        sun_dir, sun_color: sun_col.scale(0.32f32), sky_color: sky_mid, ground_color: gnd_col, bounce_color: bounce_col,
+        fog_color: game3d.vec3(0.24f32, 0.30f32, 0.42f32), fog_density: 0.0024f32,
+        shadow_tex: s.shadow.depth_tex, shadow_size: 2048.0f32, env_tex: s.env.tex_id, pcss_light_size: 0.017f32,
+        points: move pts,
     }
     game3d.draw_glb_scene_pbr(mut g, PROG_GLB_PBR, s.glb, ident, fm, glb_light)
 
@@ -295,7 +320,7 @@ pub fn draw(s: State, mut v: web.View<Msg>) {
                 v.el("button", .{ class: if s.cam_preset == 3u32 { "od-btn on" } else { "od-btn" } }) { v => v.on(web.CLICK) { _ => .Some(.Preset(3u32)) }; v.text("4 Overview") }
                 v.el("button", .{ class: if s.sun_dusk { "od-btn on" } else { "od-btn" } }) { v => v.on(web.CLICK) { _ => .Some(.ToggleSun) }; v.text(if s.sun_dusk { "Golden" } else { "Dusk" }) }
             }
-            v.el("div", .{ class: "od-hint" }) { v => v.text("PURE BLOOD WEBGL2 v0.6.0 | DRAG ORBIT") }
+            v.el("div", .{ class: "od-hint" }) { v => v.text("PURE BLOOD WEBGL2 v0.7.0 | HDRI IBL + PCSS | DRAG ORBIT") }
         }
     }
 }

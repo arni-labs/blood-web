@@ -75,10 +75,13 @@ pub struct PbrLight {
     pub sun_color: Vec3 = Vec3 { x: 2.25f32, y: 2.02f32, z: 1.72f32 }
     pub sky_color: Vec3 = Vec3 { x: 0.30f32, y: 0.56f32, z: 0.92f32 }
     pub ground_color: Vec3 = Vec3 { x: 0.28f32, y: 0.24f32, z: 0.18f32 }
+    pub bounce_color: Vec3 = Vec3 { x: 0.22f32, y: 0.15f32, z: 0.09f32 }
     pub fog_color: Vec3 = Vec3 { x: 0.56f32, y: 0.76f32, z: 0.92f32 }
     pub fog_density: f32 = 0.0045f32
     pub shadow_tex: u32 = 0u32
     pub shadow_size: f32 = 2048.0f32
+    pub env_tex: u32 = 0u32
+    pub pcss_light_size: f32 = 0.016f32
     pub points: Vec<PointLight> = []
 }
 
@@ -123,7 +126,35 @@ float sample_shadow_pcf(sampler2D shadow_map, vec4 lpos, vec3 N, vec3 L, float t
         float d = texture(shadow_map, proj.xy + off).r;
         vis += (proj.z - bias <= d) ? 1.0 : 0.0;
     }
-    return mix(0.22, 1.0, vis / 16.0);
+    return vis / 16.0;
+}
+float sample_shadow_pcss(sampler2D shadow_map, vec4 lpos, vec3 N, vec3 L, float texel_size, float light_size) {
+    vec3 proj = lpos.xyz / max(lpos.w, 0.0001) * 0.5 + 0.5;
+    if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 1.0;
+    float ndl = max(dot(N, L), 0.0);
+    float bias = max(0.0022 * (1.0 - ndl), 0.00055);
+    float ang = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.283185;
+    float cs = cos(ang), sn = sin(ang);
+    mat2 rot = mat2(cs, -sn, sn, cs);
+    // 8-tap blocker search for contact-hardening variable penumbra
+    float search_r = max(light_size * 0.42, texel_size * 5.0);
+    float blocker_sum = 0.0;
+    float blockers = 0.0;
+    for (int i = 0; i < 8; i++) {
+        vec2 off = (rot * POISSON_16[i * 2]) * search_r;
+        float d = texture(shadow_map, proj.xy + off).r;
+        if (d < proj.z - bias) { blocker_sum += d; blockers += 1.0; }
+    }
+    if (blockers < 0.5) return 1.0;
+    float avg_blocker = blocker_sum / blockers;
+    float penumbra = clamp((proj.z - avg_blocker) / max(avg_blocker, 0.001) * light_size, texel_size * 0.85, texel_size * 7.5);
+    float vis = 0.0;
+    for (int i = 0; i < 16; i++) {
+        vec2 off = (rot * POISSON_16[i]) * penumbra;
+        float d = texture(shadow_map, proj.xy + off).r;
+        vis += (proj.z - bias <= d) ? 1.0 : 0.0;
+    }
+    return vis / 16.0;
 }
 """
 
@@ -273,7 +304,7 @@ precision highp float;
 void main() {}
 """
 
-/// Builds the complete `PBR_GLB_FRAG` source by composing `GLSL_SHADOW_PCF` + `GLSL_PBR_BRDF`.
+/// Builds the complete `PBR_GLB_FRAG` source by composing `GLSL_SHADOW_PCF` (with PCSS) + `GLSL_ENV_IBL` + `GLSL_PBR_BRDF`.
 pub fn pbr_glb_frag_src() -> str {
     let head = """
 #version 300 es
@@ -288,9 +319,12 @@ uniform vec3 u_sun_dir;
 uniform vec3 u_sun_col;
 uniform vec3 u_sky_col;
 uniform vec3 u_gnd_col;
+uniform vec3 u_bounce_col;
 uniform vec3 u_fog_col;
 uniform float u_fog_density;
 uniform float u_shadow_texel;
+uniform float u_pcss_size;
+uniform int u_has_env;
 uniform vec4 u_base_factor;
 uniform vec4 u_mr_norm_alpha; // x: metallic, y: roughness, z: normal_scale, w: alpha_cutoff
 uniform vec3 u_emissive_factor;
@@ -302,6 +336,7 @@ uniform sampler2D u_normal_tex;
 uniform sampler2D u_mr_tex;
 uniform sampler2D u_emissive_tex;
 uniform sampler2D u_shadow;
+uniform sampler2D u_env_map;
 out vec4 o_col;
 """
     let body = """
@@ -316,10 +351,25 @@ void main() {
     vec3 N = perturb_normal_tbn(N_geo, v_wtan, texture(u_normal_tex, v_uv).rgb, u_mr_norm_alpha.z);
     vec3 L = normalize(u_sun_dir);
     vec3 V = normalize(u_cam_pos - v_wpos);
-    float sh = u_shadow_texel > 0.0 ? sample_shadow_pcf(u_shadow, v_lpos, N_geo, L, u_shadow_texel) : 1.0;
+    float sh = u_shadow_texel > 0.0 ? sample_shadow_pcss(u_shadow, v_lpos, N_geo, L, u_shadow_texel, u_pcss_size) : 1.0;
     vec3 em_tex = texture(u_emissive_tex, v_uv).rgb;
     vec3 emissive = (length(em_tex) > 0.001 ? em_tex : vec3(1.0)) * u_emissive_factor;
-    vec3 lit = eval_pbr_lighting(base_s.rgb, metal, rough, 1.0, emissive, N, V, L, sh, u_sun_col, u_sky_col, u_gnd_col);
+    vec3 lit;
+    if (u_has_env > 0) {
+        vec3 H = normalize(L + V);
+        float ndl = max(dot(N, L), 0.0), ndv = max(dot(N, V), 0.001), ndh = max(dot(N, H), 0.0), vdh = max(dot(V, H), 0.0);
+        vec3 F0 = mix(vec3(0.04), base_s.rgb, metal);
+        vec3 F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
+        vec3 spec = (pbr_d_ggx(ndh, rough) * pbr_g_smith(ndl, ndv, rough) * F) / (4.0 * ndl * ndv + 0.001);
+        vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
+        vec3 direct = (kD * base_s.rgb / 3.14159265 + spec) * u_sun_col * ndl * sh * 2.4;
+        vec3 irr = sample_ibl_diffuse(u_env_map, N, u_bounce_col, L);
+        vec3 F_env = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 5.0);
+        vec3 spec_ibl = sample_ibl_specular(u_env_map, reflect(-V, N), rough) * F_env * (1.0 - rough * 0.45);
+        lit = direct + base_s.rgb * (1.0 - metal) * irr * 0.65 + spec_ibl * 0.92 + emissive;
+    } else {
+        lit = eval_pbr_lighting(base_s.rgb, metal, rough, 1.0, emissive, N, V, L, sh, u_sun_col, u_sky_col, u_gnd_col);
+    }
     for (int i = 0; i < 8; i++) {
         if (i >= u_pt_count) break;
         lit += eval_pbr_point_light(base_s.rgb, metal, rough, N, V, v_wpos, u_pt_pos[i].xyz, u_pt_col[i].rgb, u_pt_pos[i].w);
@@ -328,7 +378,7 @@ void main() {
     o_col = vec4(max(lit, vec3(0.0)), base_s.a);
 }
 """
-    "${head}\n${GLSL_SHADOW_PCF}\n${GLSL_PBR_BRDF}\n${body}"
+    "${head}\n${GLSL_SHADOW_PCF}\n${GLSL_ENV_IBL}\n${GLSL_PBR_BRDF}\n${body}"
 }
 
 /// Compiles the standard PBR `.glb` shader (`prog_pbr`) and its shadow-caster shader (`prog_shadow`).
@@ -367,11 +417,15 @@ pub fn draw_glb_scene_pbr(
     g.uniform_3f("u_sun_col", light.sun_color.x, light.sun_color.y, light.sun_color.z)
     g.uniform_3f("u_sky_col", light.sky_color.x, light.sky_color.y, light.sky_color.z)
     g.uniform_3f("u_gnd_col", light.ground_color.x, light.ground_color.y, light.ground_color.z)
+    g.uniform_3f("u_bounce_col", light.bounce_color.x, light.bounce_color.y, light.bounce_color.z)
     g.uniform_3f("u_fog_col", light.fog_color.x, light.fog_color.y, light.fog_color.z)
     g.uniform_1f("u_fog_density", light.fog_density)
     let texel = if light.shadow_tex > 0u32 && light.shadow_size > 1.0f32 { 1.0f32 / light.shadow_size } else { 0.0f32 }
     g.uniform_1f("u_shadow_texel", texel)
+    g.uniform_1f("u_pcss_size", light.pcss_light_size)
     if light.shadow_tex > 0u32 { g.bind_texture(4u32, light.shadow_tex, "u_shadow") }
+    g.uniform_1i("u_has_env", if light.env_tex > 0u32 { 1i32 } else { 0i32 })
+    if light.env_tex > 0u32 { g.bind_texture(5u32, light.env_tex, "u_env_map") }
     let ptn = if light.points.len() > 8u64 { 8u64 } else { light.points.len() }
     g.uniform_1i("u_pt_count", ptn.to_i32())
     if ptn > 0u64 {

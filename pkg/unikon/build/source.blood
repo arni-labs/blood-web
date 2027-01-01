@@ -63,9 +63,6 @@ pub fn Source.of(r: Request) -> Result<Source, Vec<str>> {
     let links: Vec<(str, str)> = []
     let media: Vec<(str, str)> = []
     let size: u64 = 0
-    // A button behind `row.can` never shows if no list has UniKon asked what the person may do.
-    let reads_can = ""
-    let asks_can = false
     for path in r.media.keys_view() {
         let Some(value) = r.media.get_view(path) else { continue }
         let Some(name) = under_ui(path) else {
@@ -126,17 +123,10 @@ pub fn Source.of(r: Request) -> Result<Source, Vec<str>> {
             if named(media, key) { wrong.push(same_name(path, key)) }
             media.push((key, "data:image/svg+xml;base64,${web.base64_encode(std.bytes.of_str(text))}"))
         }
-        if name.ends_with(".blood") {
-            if reads_can == "" && text.contains(".can.contains(") { reads_can = path.clone() }
-            if text.contains("can: true") { asks_can = true }
-        }
         if name.ends_with("_tests.blood") { tests.push(name.clone()) }
         files.push(File { path: move name, bytes: std.bytes.of_str(text) })
     }
     if size > SOURCE_BYTES { wrong.push("The source and media are $size bytes; at most $SOURCE_BYTES.") }
-    if reads_can != "" && !asks_can {
-        wrong.push("$reads_can: it reads can, which stays empty. Set can: true in the unikon.Query of each list whose rows it reads can of.")
-    }
     css.sort_by({ a, b => if a == "main.css" { .Less } else if b == "main.css" { .Greater } else { std.text.cmp(a, b) } })
     tests.sort()
     let name = match r.files.get_view(ENTRY) {

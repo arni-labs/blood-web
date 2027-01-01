@@ -2,10 +2,10 @@ namespace overdrive_build
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        let sc_res = game3d.parse_glb_scene(overdrive.overdrive_equipment_glb_bytes())
+        let sc_res = game3d.parse_glb_scene(overdrive.load_overdrive_equipment_glb())
         match move sc_res {
             .Ok(sc) => {
-                if sc.meshes.len() < 2u64 || sc.images.len() < 3u64 {
+                if sc.meshes.len() < 4u64 || sc.images.len() < 9u64 {
                     std.sys.Stdio.eprintln("OVERDRIVE_GLB_FAIL: meshes=${sc.meshes.len()} imgs=${sc.images.len()}")
                     return 2u8
                 }
@@ -19,8 +19,8 @@ pub fn main() -> u8 {
         let args = std.os.args()
         if args.len() == 5u64 {
             return unikon_page.write(.{
-                title: "Overdrive Hangar — Pure-Blood WebGL2 v0.6.0 Benchmark",
-                description: "Pure-Blood architectural PBR showcase: weathered concrete, pierced steel gantry 2048px shadows, SSAO, PNG-textured .glb props, multi-light HDR + AgX",
+                title: "Overdrive Hangar — Pure-Blood WebGL2 v0.7.0 Benchmark",
+                description: "Pure-Blood architectural PBR showcase: real HDRI IBL, 11 seamless PBR maps, 2048px PCSS soft shadows, SSAO, high-detail textured .glb equipment, multi-light HDR + AgX",
                 css: ["examples/overdrive-hangar/overdrive.css"],
                 gpu: true,
                 audio: false,

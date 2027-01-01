@@ -1,0 +1,160 @@
+/// Equirectangular HDRI Environment Map & Split-Sum Roughness-Mip IBL (`pkg/game3d v0.7.0`).
+///
+/// Renders a 256×128 HDR (`RGBA16F`) equirectangular sky + sun + clouds + warm-bounce panorama
+/// once on the GPU and generates a hardware mip chain (`g.texture_mips`), giving every PBR
+/// shader real sky/horizon specular reflections (`textureLod(..., rough * 5.2)`) and true
+/// directional sky irradiance + bounced indirect GI — zero flat 2-color ambient gradients.
+namespace game3d
+
+@derive(Copy, Eq, Show, web.Wire)
+pub struct EnvMap {
+    pub fbo_id: u32
+    pub tex_id: u32
+    pub prog_id: u32
+    pub width: u32 = 256u32
+    pub height: u32 = 128u32
+    pub ready: bool = false
+}
+
+pub fn EnvMap.new(fbo_id: u32, tex_id: u32, prog_id: u32) -> EnvMap {
+    EnvMap { fbo_id, tex_id, prog_id, width: 256u32, height: 128u32, ready: false }
+}
+
+/// Equirectangular HDRI sky + altocumulus clouds + solar lobe + bounced ground-horizon baker.
+pub const ENV_BAKE_FRAG: str = """
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform vec3 u_sun_dir;
+uniform vec3 u_sun_col;
+uniform vec3 u_zenith;
+uniform vec3 u_mid_sky;
+uniform vec3 u_horizon;
+uniform vec3 u_gnd_col;
+uniform vec3 u_bounce_col;
+out vec4 o_col;
+float h21(vec2 p) { p = fract(p * vec2(127.1, 311.7)); p += dot(p, p + 34.5); return fract(p.x * p.y); }
+float vn(vec2 p) {
+    vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm(vec2 p) {
+    float v = 0.0, a = 0.52;
+    mat2 m = mat2(0.8, -0.6, 0.6, 0.8);
+    for (int i = 0; i < 4; i++) { v += a * vn(p); p = m * p * 2.04 + vec2(5.1, 9.7); a *= 0.5; }
+    return v;
+}
+void main() {
+    float phi = (v_uv.x - 0.5) * 6.2831853;
+    float theta = (0.5 - v_uv.y) * 3.14159265;
+    vec3 rd = normalize(vec3(cos(theta) * sin(phi), sin(theta), cos(theta) * cos(phi)));
+    vec3 L = normalize(u_sun_dir);
+    float mu = max(dot(rd, L), 0.0);
+    float y = max(rd.y, 0.0);
+    vec3 horiz = mix(u_horizon, u_horizon * 0.55 + u_sun_col * 0.28, pow(mu, 1.6) * 0.72 + 0.10);
+    vec3 sky = mix(horiz, u_mid_sky, smoothstep(0.0, 0.24, y));
+    sky = mix(sky, u_zenith, smoothstep(0.16, 0.72, y));
+    // Soft sun halo + tight solar disk for metallic specular highlights
+    sky += u_sun_col * pow(mu, 12.0) * 0.35 * exp(-y * 2.2);
+    sky += u_sun_col * pow(mu, 180.0) * 2.4;
+    if (rd.y > 0.02) {
+        vec2 cuv = rd.xz / (rd.y + 0.22) * 0.52;
+        float c = fbm(cuv * vec2(1.5, 0.65));
+        float dens = smoothstep(0.45, 0.78, c) * smoothstep(0.02, 0.16, rd.y) * smoothstep(0.85, 0.25, rd.y);
+        vec3 c_col = mix(u_mid_sky * 0.85, u_sun_col * 0.42 + u_horizon * 0.45, pow(mu, 1.5) * 0.75 + 0.18);
+        sky = mix(sky, c_col, dens * 0.55);
+    }
+    // Lower hemisphere: cool shadowed ground + warm sunlit bounce from sun-facing architecture/terrain
+    if (rd.y < 0.0) {
+        float anti_sun = max(dot(normalize(vec3(rd.x, 0.0, rd.z) + vec3(1e-5)), -normalize(vec3(L.x, 0.0, L.z) + vec3(1e-5))), 0.0);
+        vec3 gnd = u_gnd_col + u_bounce_col * (0.35 + 0.65 * anti_sun) * exp(rd.y * 2.0);
+        sky = mix(horiz * 0.52, gnd, smoothstep(0.0, -0.22, rd.y));
+    }
+    o_col = vec4(max(sky, vec3(0.0)), 1.0);
+}
+"""
+
+/// Reusable GLSL ES 3.00 equirectangular HDRI IBL + bounced indirect GI helpers.
+pub const GLSL_ENV_IBL: str = """
+vec2 equirect_uv(vec3 d) {
+    vec3 n = normalize(d);
+    float u = atan(n.x, n.z) * 0.15915494 + 0.5;
+    float v = 0.5 - asin(clamp(n.y, -1.0, 1.0)) * 0.31830988;
+    return vec2(u, clamp(v, 0.004, 0.996));
+}
+vec3 sample_ibl_diffuse(sampler2D env_map, vec3 N, vec3 bounce_col, vec3 L) {
+    vec3 sky_irr = textureLod(env_map, equirect_uv(N), 5.6).rgb;
+    vec3 up_irr = textureLod(env_map, equirect_uv(normalize(N + vec3(0.0, 0.55, 0.0))), 6.0).rgb;
+    // Bounced warm sunlight reflecting off sunlit concrete/rock back into shadowed cavities
+    float bounce_w = max(dot(N, normalize(-L + vec3(0.0, 0.35, 0.0))), 0.0) * 0.65 + max(-N.y, 0.0) * 0.35;
+    return mix(sky_irr, up_irr, 0.35) + bounce_col * bounce_w;
+}
+vec3 sample_ibl_specular(sampler2D env_map, vec3 R, float rough) {
+    float lod = clamp(rough * rough * 5.6, 0.0, 5.8);
+    return textureLod(env_map, equirect_uv(R), lod).rgb;
+}
+"""
+
+/// Bakes a 256×128 HDR equirectangular sky+sun+clouds+bounce panorama into `em.tex_id` with mipmaps.
+pub fn EnvMap.bake_sky(
+    mut em: EnvMap, mut g: web.GpuBuf,
+    sun_dir: Vec3, sun_col: Vec3,
+    zenith: Vec3, mid_sky: Vec3, horizon: Vec3,
+    gnd_col: Vec3, bounce_col: Vec3,
+) {
+    if !em.ready {
+        g.create_frag_program(em.prog_id, ENV_BAKE_FRAG)
+        em.ready = true
+    }
+    g.create_scene_fbo(em.fbo_id, em.tex_id, 0u32, em.width, em.height, true)
+    g.bind_fbo(em.fbo_id)
+    g.viewport(0u32, 0u32, em.width, em.height)
+    g.set_blend(web.GPU_BLEND_NONE)
+    g.set_depth(false, false, false)
+    g.set_cull(web.GPU_CULL_NONE)
+    g.use_program(em.prog_id)
+    let sd = sun_dir.norm()
+    g.uniform_3f("u_sun_dir", sd.x, sd.y, sd.z)
+    g.uniform_3f("u_sun_col", sun_col.x, sun_col.y, sun_col.z)
+    g.uniform_3f("u_zenith", zenith.x, zenith.y, zenith.z)
+    g.uniform_3f("u_mid_sky", mid_sky.x, mid_sky.y, mid_sky.z)
+    g.uniform_3f("u_horizon", horizon.x, horizon.y, horizon.z)
+    g.uniform_3f("u_gnd_col", gnd_col.x, gnd_col.y, gnd_col.z)
+    g.uniform_3f("u_bounce_col", bounce_col.x, bounce_col.y, bounce_col.z)
+    g.draw_fullscreen()
+    g.bind_fbo(0u32)
+    g.texture_mips(em.tex_id)
+}
+
+/// Loads any equirectangular PNG/JPEG/WebP panorama into `em.tex_id` with mipmaps for IBL.
+pub fn EnvMap.from_encoded(mut em: EnvMap, mut g: web.GpuBuf, bytes: [u8], mime: str) {
+    g.create_texture_encoded(em.tex_id, mime, bytes, true, true, true, true)
+    em.ready = true
+}
+
+priv fn b64_digit(c: u8) -> i32 {
+    if c >= 65u8 && c <= 90u8 { (c - 65u8).to_i32() }
+    else if c >= 97u8 && c <= 122u8 { (c - 71u8).to_i32() }
+    else if c >= 48u8 && c <= 57u8 { (c + 4u8).to_i32() }
+    else if c == 43u8 { 62i32 }
+    else if c == 47u8 { 63i32 }
+    else { -1i32 }
+}
+
+/// Decodes a standard base64 string (ignoring whitespace/newlines) into raw bytes for embedded `.glb` / PNG / JPEG assets.
+pub fn base64_decode(src: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity((src.len() * 3u64) / 4u64)
+    let acc: u32 = 0u32
+    let bits: u32 = 0u32
+    for i in 0u64..src.len() {
+        let v = b64_digit(src.byte(i))
+        if v < 0i32 { continue }
+        acc = (acc << 6u32) | v.to_u32()
+        bits += 6u32
+        if bits >= 8u32 {
+            bits -= 8u32
+            out.push_byte(((acc >> bits) & 255u32).to_u8())
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
