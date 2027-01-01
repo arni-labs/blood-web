@@ -1,6 +1,8 @@
 // The host port `unikon` (pkg/unikon/kit-port.js) over a stand-in for UniKon's kit: what each request asks of the kit, and
 // what comes back.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const HASH = "0123456789abcdef".repeat(4);
 const heard = new Map(), did = [];
@@ -31,7 +33,9 @@ const inputs = { files: { files: [new File(["ab"], "a.png"), new File(["cd"], "b
 const pressed = new Map();
 globalThis.window = { katagami: kit, addEventListener: (type, fn) => pressed.set(type, fn) };
 globalThis.document = { readyState: "complete", getElementById: (id) => inputs[id] ?? null };
-await import("../pkg/unikon/kit-port.js");
+// The page carries the packed one (scripts/build-js.mjs), so both are asked the same.
+const packed = process.argv.includes("--packed");
+await import(packed ? "../pkg/unikon/kit-port.min.js" : "../pkg/unikon/kit-port.js");
 const port = globalThis.__bwPorts.unikon;
 const ask = async (path, body, type = "") => {
   const r = await port.fetch(path, { headers: type ? { "Content-Type": type } : {}, body: typeof body === "string" ? new TextEncoder().encode(body) : body });
@@ -149,3 +153,4 @@ const ask = async (path, body, type = "") => {
   assert.equal(went.at(-1), "/new");
 }
 console.log("ok: test-kit-port.mjs");
+if (!packed) execFileSync(process.execPath, [fileURLToPath(import.meta.url), "--packed"], { stdio: "inherit" });
