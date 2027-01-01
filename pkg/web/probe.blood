@@ -11,13 +11,14 @@ pub struct Probe<S, M, P> {
     pub state: S
     /// What the part asked the browser for, oldest first: fetches, focus, navigation. `take_sent` empties it.
     pub sent: Vec<HostCmd>
+    asked: Vec<str>
 }
 
 /// Mounts `part` with the props it has from `Part.with`, or the default ones.
 pub fn Probe.open<S: Storable, M: Storable, P: Default + Storable>(move part: Part<S, M, P>, env: Env = Env {}) -> Probe<S, M, P> fails { NotFound } {
     let props = std.mem.replace(mut part.props, .None) ?? Default.default<P>()
     let .Some(state) = make_initial(part, move props) else { fail NotFound {} }
-    let p = Probe { part, state: move state, sent: [] }
+    let p = Probe { part, state: move state, sent: [], asked: [] }
     if p.part.mount_fn is .Some(mount) {
         let c = Cmds.new<M>()
         mount(mut p.state, env, mut c)
@@ -74,6 +75,7 @@ pub fn Probe.answer<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, key: str
     w.u8(if status == 0u16 { 0u8 } else { 1u8 })
     w.u16(status)
     w.bytes(std.bytes.of_str(body))
+    forget(mut p.asked, key)
     p.route(.Fetch { key: key.clone() }, w.into_vec())
 }
 
@@ -131,7 +133,7 @@ fn Probe.route<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, move target: 
     let draw = p.part.draw
     draw(p.state, mut v)
     let View { core: _, routed } = v
-    let c = Cmds.new<M>()
+    let c = Cmds.new<M>(std.mem.replace(mut p.asked, []))
     c.queued = move routed
     p.settle(move c)
 }
@@ -139,7 +141,8 @@ fn Probe.route<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, move target: 
 /// Handles queued messages until none is left, as `Bundle` does.
 fn Probe.settle<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, move c: Cmds<M>) {
     let on = p.part.on
-    let Cmds { host, queued: queue, .. } = c
+    let Cmds { host, queued: queue, asked, .. } = c
+    p.asked = move asked
     for h in move host { p.sent.push(move h) }
     let rounds: u32 = 0u32
     while !queue.is_empty() && rounds < 16u32 {
@@ -147,8 +150,9 @@ fn Probe.settle<S: Storable, M: Storable, P>(mut p: Probe<S, M, P>, move c: Cmds
         let batch = move queue
         queue = []
         for m in move batch {
-            let cmds = Cmds.new<M>()
+            let cmds = Cmds.new<M>(std.mem.replace(mut p.asked, []))
             on(mut p.state, move m, mut cmds)
+            p.asked = move cmds.asked
             for h in move cmds.host { p.sent.push(move h) }
             for q in move cmds.queued { queue.push(move q) }
         }

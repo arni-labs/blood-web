@@ -193,6 +193,7 @@ pub struct IslandEntry {
     pub rec: Reconciler
     pub ops: OpBuf
     pub pending_cmds: Vec<HostCmd>
+    pub asked: Vec<str>
     pub dirty: bool
     pub restore_status: Option<(u8, str)>
 }
@@ -294,10 +295,11 @@ priv fn run_frame<S: Wire + Storable, M: Storable, P>(
         return res
     }
     let .Some(state) = std.hot.try_box_take<S>(entry.state_box) else { return [] }
-    let cmds = Cmds.new<M>()
+    let cmds = Cmds.new<M>(std.mem.replace(mut entry.asked, []))
     let keep = ff(mut state, FrameInfo { dt, width, height, dpr }, mut cmds)
     for hc in move cmds.host { entry.pending_cmds.push(move hc) }
-    let all_skip = cmds.skip && settle(mut state, part.on, move cmds.queued, mut entry.store, mut entry.pending_cmds)
+    entry.asked = move cmds.asked
+    let all_skip = cmds.skip && settle(mut state, part.on, move cmds.queued, mut entry.store, mut entry.pending_cmds, mut entry.asked)
     if !all_skip {
         let out = run_commit_with_state(mut entry, part, state, false)
         let _ = std.hot.try_box_put<S>(entry.state_box, move state)
@@ -350,6 +352,7 @@ priv fn run_event<S: Wire + Storable, M: Storable, P>(
     } else if kind == IN_FETCH {
         let key = r.str() ?? ""
         let pl = r.bytes() ?? []
+        forget(mut entry.asked, key)
         (.Fetch { key }, pl)
     } else if kind == IN_SSE {
         let key = r.str() ?? ""
@@ -385,7 +388,7 @@ priv fn run_event<S: Wire + Storable, M: Storable, P>(
         return []
     }
 
-    let all_skip = settle(mut state, part.on, move routed, mut entry.store, mut entry.pending_cmds) && !local_dirty
+    let all_skip = settle(mut state, part.on, move routed, mut entry.store, mut entry.pending_cmds, mut entry.asked) && !local_dirty
     if all_skip && entry.pending_cmds.is_empty() {
         let _ = std.hot.try_box_put<S>(entry.state_box, move state)
         return []
@@ -397,7 +400,7 @@ priv fn run_event<S: Wire + Storable, M: Storable, P>(
 }
 
 /// Hears `queue`, and what each message sends in turn. False once one of them wants a draw.
-priv fn settle<S: Storable, M: Storable>(mut state: S, on: fn(mut S, move M, mut Cmds<M>) -> (), move queue: Vec<M>, mut store: Store, mut asked: Vec<HostCmd>) -> bool {
+priv fn settle<S: Storable, M: Storable>(mut state: S, on: fn(mut S, move M, mut Cmds<M>) -> (), move queue: Vec<M>, mut store: Store, mut sent: Vec<HostCmd>, mut asked: Vec<str>) -> bool {
     let all_skip = true
     let rounds: u32 = 0u32
     while !queue.is_empty() && rounds < 16u32 {
@@ -405,14 +408,15 @@ priv fn settle<S: Storable, M: Storable>(mut state: S, on: fn(mut S, move M, mut
         let batch = move queue
         queue = []
         for msg in move batch {
-            let cmds = Cmds.new<M>()
+            let cmds = Cmds.new<M>(std.mem.replace(mut asked, []))
             on(mut state, move msg, mut cmds)
+            asked = move cmds.asked
             if !cmds.skip { all_skip = false }
             for i in 0..cmds.refreshes.len() {
                 store.mark_refresh(cmds.refreshes[i])
                 all_skip = false
             }
-            for hc in move cmds.host { asked.push(move hc) }
+            for hc in move cmds.host { sent.push(move hc) }
             for qm in move cmds.queued { queue.push(move qm) }
         }
     }
@@ -441,12 +445,14 @@ pub fn Bundle.add<S: Wire + Storable, M: Storable, P: Wire + Default + Storable>
         let store = Store.new()
         store.reduced_motion = reduced
         let pending: Vec<HostCmd> = []
+        let asked: Vec<str> = []
         if part.mount_fn is .Some(mf) {
             let cmds = Cmds.new<M>()
             let env = Env { motion: if reduced { .Reduced } else { .Full } }
             mf(mut state, env, mut cmds)
             for hc in move cmds.host { pending.push(move hc) }
-            let _ = settle(mut state, part.on, move cmds.queued, mut store, mut pending)
+            asked = move cmds.asked
+            let _ = settle(mut state, part.on, move cmds.queued, mut store, mut pending, mut asked)
         }
         let entry = IslandEntry {
             id: b.arg,
@@ -456,6 +462,7 @@ pub fn Bundle.add<S: Wire + Storable, M: Storable, P: Wire + Default + Storable>
             rec: Reconciler.new(),
             ops: OpBuf.new(),
             pending_cmds: move pending,
+            asked: move asked,
             dirty: true,
             restore_status: .None,
         }
@@ -541,6 +548,7 @@ pub fn Bundle.add<S: Wire + Storable, M: Storable, P: Wire + Default + Storable>
             rec: move rec,
             ops: OpBuf.new(),
             pending_cmds: [],
+            asked: [],
             dirty: true,
             restore_status: .Some((status, note.clone())),
         }

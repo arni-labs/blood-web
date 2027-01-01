@@ -142,6 +142,37 @@ test "a live event reads its own list again, once, however many come while it is
     assert p.state.live && p.take_sent().len() == 1
 }
 
+@derive(Eq, Show, web.Wire)
+priv struct Turning { slots: Feed<Slot>, away: bool }
+
+priv enum Turn { Slots(Result<web.Reply, web.FetchErr>), Away, Back }
+
+test "a list whose answer came while another screen was up is read again" {
+    let part = web.Part.from<Turning, Turn, Props>("turning", { move _p => Turning { slots: Feed.of(Query { thing: "Slot" }), away: false } }, { s, v =>
+        if s.away { v.button("back", "Back", .Back); return }
+        s.slots.on(mut v) { move r => .Slots(move r) }
+        v.button("away", "Away", .Away)
+    }, { s, move m, c =>
+        match move m {
+            .Slots(r) => s.slots.take(.Kit, mut c, move r),
+            .Away => s.away = true,
+            .Back => { s.away = false; s.slots.read(.Kit, mut c) },
+        }
+    }).on_mount { s, _env, c => s.slots.read(.Kit, mut c) }
+    let p = web.Probe.open(move part)?
+    let key = p.state.slots.key()
+    assert p.take_sent().len() == 1
+    // Back before it came: the answer on its way still counts, and one more read follows it.
+    assert p.press("Away") && p.press("Back")
+    assert p.take_sent().is_empty()
+    p.answer(key, 200, "{\"rows\":[]}")
+    assert p.take_sent().len() == 1
+    assert p.press("Away")
+    p.answer(key, 200, "{\"rows\":[]}")
+    assert p.press("Back")
+    assert p.take_sent().len() == 1
+}
+
 test "a refusal is told in the host's words, and a broken answer never empties the screen" {
     let p = web.Probe.open(slots(metal()))?
     let key = p.state.slots.key()

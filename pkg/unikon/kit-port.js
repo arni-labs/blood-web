@@ -111,6 +111,10 @@
       const h = await kit.history(thing, id);
       return json({ ...h, moves: (h.moves ?? []).map((m) => ({ ...m, at: at(m.at), by: (m.by ?? []).map(who) })) });
     },
+    async simulate(_, __, request) {
+      const a = await kit.simulate(request);
+      return json(a.ok ? a.forecast : { reason: a.reason, would_pass: a.wouldPass }, a.ok ? 200 : 422);
+    },
     run([thing, id]) {
       const r = kit.run(thing, id);
       return json(r && { ...r, started: at(r.started_at), ended: at(r.ended_at), heard: at(r.heard_at), numbers: r.numbers ?? null });

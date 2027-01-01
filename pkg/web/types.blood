@@ -552,6 +552,8 @@ pub const EV_POINTER_UP: u8 = 4u8
 pub const EV_POINTER_CANCEL: u8 = 5u8
 pub const EV_LOAD: u8 = 6u8
 pub const EV_ERROR: u8 = 7u8
+pub const EV_POINTER_ENTER: u8 = 8u8
+pub const EV_POINTER_LEAVE: u8 = 9u8
 pub const EV_KEY_DOWN: u8 = 10u8
 pub const EV_KEY_UP: u8 = 11u8
 pub const EV_INPUT: u8 = 12u8
@@ -569,6 +571,9 @@ pub const POINTER_CANCEL: On<PointerEv> = On { code: 5u8 }
 /// An `img` came, or couldn't. These reach the image itself and nothing around it.
 pub const LOAD: On<ImageEv> = On { code: 6u8 }
 pub const ERROR: On<ImageEv> = On { code: 7u8 }
+/// The pointer came over the element, or left it. What is inside it makes no difference.
+pub const POINTER_ENTER: On<PointerEv> = On { code: 8u8 }
+pub const POINTER_LEAVE: On<PointerEv> = On { code: 9u8 }
 pub const KEY_DOWN: On<KeyEv> = On { code: 10u8 }
 pub const KEY_UP: On<KeyEv> = On { code: 11u8 }
 pub const INPUT: On<InputEv> = On { code: 12u8 }

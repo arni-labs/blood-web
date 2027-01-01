@@ -13,7 +13,7 @@ const ABI = {
 
 const EV_NAMES = {
   1: "click", 2: "pointerdown", 3: "pointermove", 4: "pointerup", 5: "pointercancel",
-  6: "load", 7: "error", 10: "keydown", 11: "keyup", 12: "input", 13: "change",
+  6: "load", 7: "error", 8: "pointerenter", 9: "pointerleave", 10: "keydown", 11: "keyup", 12: "input", 13: "change",
   14: "focusin", 15: "focusout", 36: "submit", 37: "dblclick",
 };
 
@@ -310,7 +310,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
   }
 
   function encodeDomPayload(evCode, e, el) {
-    if ((evCode >= 1 && evCode <= 5) || evCode === 37) {
+    if ((evCode >= 1 && evCode <= 5) || evCode === 8 || evCode === 9 || evCode === 37) {
       return new Writer(16).u8(e.button || 0).f32(e.clientX || 0).f32(e.clientY || 0).done();
     }
     if (evCode === 6 || evCode === 7) return new Writer(8).u32(el.naturalWidth || 0).u32(el.naturalHeight || 0).done();
@@ -370,8 +370,8 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
     if (attached.has(evCode)) return;
     const name = EV_NAMES[evCode];
     if (!name) return;
-    // An image's own events don't rise, so they are caught on the way down.
-    const own = evCode === 6 || evCode === 7;
+    // These don't rise from the element they are about, so they are caught on the way down.
+    const own = evCode >= 6 && evCode <= 9;
     const fn = own ? (e) => {
       const h = e.target.__bh;
       if (h !== undefined && nodes[h] === e.target) fireOn(e.target, evCode, name, e);

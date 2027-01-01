@@ -97,6 +97,21 @@ priv fn read_history(body: str) -> History fails { std.json.Bad } {
 
 fn read_who(c: std.json.Cursor) -> Who fails { std.json.Bad } { Who { id: c.str_or("id", "")?, name: c.str_or("name", "")? } }
 
+// ── What a move would lead to ────────────────────────────────────────────────
+
+/// Runs moves forward on the app's records as they are now, and writes nothing. `request` and the forecast are JSON, as
+/// the kit's `simulate` takes and gives them. The forecast comes to `on_forecast(key)`, which can take a minute.
+pub fn Host.simulate<M>(h: Host, mut c: web.Cmds<M>, key: str, request: str) {
+    if h is .Kit { c.fetch(key, "$PORT/simulate", .{ method: .Post, body: .Json(request.clone()) }) }
+}
+
+/// The forecast as JSON, or why there is none.
+pub fn on_forecast<M>(mut v: web.View<M>, key: str, send: (move Result<str, Answer>) -> M) {
+    v.on_fetch(key) { move r =>
+        send(if r is .Ok(reply) { .Ok(reply.text()) } else { .Err(answer_of(move r)) })
+    }
+}
+
 // ── The work an agent does on a record ───────────────────────────────────────
 
 @derive(Copy, Eq, Show, web.Wire)

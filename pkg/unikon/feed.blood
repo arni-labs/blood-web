@@ -46,10 +46,11 @@ pub fn Feed.of<T>(move query: Query) -> Feed<T> {
 
 /// Reads the list. While a read is on its way, one more follows it instead of a second beside it.
 pub fn Feed.read<T, M>(mut f: Feed<T>, h: Host, mut c: web.Cmds<M>) {
-    if f.read.going { f.read.again = true; return }
+    let key = query_key(f.query)
+    if f.read.going && c.waits_for(key) { f.read.again = true; return }
     f.read = Read { going: true }
     f.endless = h is .Kit && f.query.limit == 0 && f.query.id == ""
-    c.fetch(query_key(f.query), query_url(f.query, h, f.wanted(), ""))
+    c.fetch(key, query_url(f.query, h, f.wanted(), ""))
 }
 
 /// The name of this list's request, for `web.Probe.answer`.

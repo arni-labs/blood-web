@@ -18,6 +18,7 @@ const kit = {
   next: () => { asks += 1; }, record: (_, id) => (id === "s1" ? rec : null), coming: () => !come,
   count: () => tally, who: (p) => p.name, history: async () => ({ ok: true, moves: [{ at: "2026-12-31T00:00:00Z", move: "book", from: "", to: "open", by: [{ id: "p", name: "Ana" }] }], whole: true, gap: "" }),
   run: () => null, busy: (on) => did.push(["busy", on]), howItWorks: () => did.push(["how"]), route: (...a) => did.push(["route", ...a]),
+  simulate: async ({ steps }) => (steps > 5 ? { ok: false, reason: "Too far.", wouldPass: "Fewer steps." } : { ok: true, forecast: { runs: [{ steps }] } }),
   open: async (url) => { did.push(["open", url]); return { ok: true }; },
   move: async (...a) => { did.push(["one", ...a]); return { ok: false, reason: "That is not allowed right now." }; },
   add: async (...a) => { did.push(["one add", ...a]); return { ok: true, record: { id: "new" } }; },
@@ -90,6 +91,8 @@ const ask = async (path, body, type = "") => {
   assert.deepEqual(did, [["move", "slot", "open_slot", [{ values: { label: "x" } }]], ["open", "https://example.org/a?b=1"], ["busy", true], ["busy", false], ["how"]]);
   assert.equal((await ask("/history/slot/s1")).moves[0].at, Date.parse("2026-12-31T00:00:00Z"));
   assert.equal(await ask("/run/slot/s1"), null);
+  assert.deepEqual(await ask("/simulate", '{"steps":2}', "application/json"), { runs: [{ steps: 2 }] });
+  assert.deepEqual(await ask("/simulate", '{"steps":9}', "application/json"), { reason: "Too far.", would_pass: "Fewer steps." });
   const app = await ask("/app");
   assert.equal(app.name, "Trips");
   assert.deepEqual(app.labels, [["slot", "slot thing"], ["slot/things", "slot things"], ["slot/add", "slot add"], ["slot/place/open", "slot place open"], ["slot/move/book", "slot move book"]]);
