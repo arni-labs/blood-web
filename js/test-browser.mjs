@@ -848,7 +848,7 @@ const tests = [
       window.addEventListener("error", (e) => loops.push(e.message));
       const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
       document.body.append(h.div(`<div id="b" style="width:200px"><i style="display:block;height:10px"></i></div><div style="height:3000px"></div><p id="far">far</p>`));
-      const bar = document.querySelector("#b i"), box = port.events("/box/b"), far = port.events("/sight/far"), away = port.events("/away"), sizes = [], seen = [];
+      const bar = document.querySelector("#b i"), box = port.events("/box/b"), far = port.events("/sight/far?share=0.5"), away = port.events("/away"), sizes = [], seen = [];
       let gone = 0;
       box.addEventListener("box", (e) => { const { width } = JSON.parse(e.data); sizes.push(width); bar.style.height = `${width / 2}px`; });
       far.addEventListener("sight", (e) => seen.push(e.data));

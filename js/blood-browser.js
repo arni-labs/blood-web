@@ -233,8 +233,8 @@
     return () => { wanted = false; ear?.abort(); };
   }
 
-  function sight(el, stream) {
-    const look = new IntersectionObserver((seen) => stream.dispatchEvent(new MessageEvent("sight", { data: String(seen.at(-1).isIntersecting) })));
+  function sight(el, stream, q) {
+    const look = new IntersectionObserver((seen) => stream.dispatchEvent(new MessageEvent("sight", { data: String(seen.at(-1).isIntersecting) })), { threshold: +q.get("share") || 0 });
     look.observe(el);
     return () => look.disconnect();
   }

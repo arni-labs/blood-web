@@ -193,10 +193,10 @@ pub fn on_near<M>(mut v: web.View<M>, id: str, px: i64, send: () -> M) {
     web.net.events(mut v, "browser:near:$id", "port:browser/near/$at?px=$px", events: ["near"]) { move _ev => send() }
 }
 
-/// Says whether any of the element with that id is in sight, as soon as it is drawn and whenever that changes, while
-/// `draw` mentions it: to stop what moves or plays where nobody sees it.
-pub fn on_sight<M>(mut v: web.View<M>, id: str, send: bool -> M) {
-    web.net.events(mut v, "browser:sight:$id", "port:browser/sight/${web.percent_encode(id)}", events: ["sight"]) { move ev =>
+/// Says whether the element with that id is in sight, as soon as it is drawn and whenever that changes, while `draw`
+/// mentions it: to stop what moves or plays where nobody sees it. `share` is how much of it has to be, 0 to 1; 0: any.
+pub fn on_sight<M>(mut v: web.View<M>, id: str, send: bool -> M, share: f64 = 0.0) {
+    web.net.events(mut v, "browser:sight:$id", "port:browser/sight/${web.percent_encode(id)}?share=$share", events: ["sight"]) { move ev =>
         send(if ev is .Event { data, .. } { data == "true" } else { false })
     }
 }
