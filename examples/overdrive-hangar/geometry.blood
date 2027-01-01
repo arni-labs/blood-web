@@ -1,0 +1,456 @@
+/// Overdrive Hangar — Monumental Brutalist Architectural & Industrial Geometry Builder.
+/// Modeled directly against `gsimone_overdrive.jpg`: poured concrete hangar bay, pierced hexagonal
+/// rust-red portal gantry crane (casting crisp lattice shadows), 4-flight steel stair tower,
+/// rail tracks, service cart, draped cables, guard bunker, counterweight blocks, and alpine peaks.
+namespace overdrive
+
+priv const MAT_WALL: f32 = 0.0f32
+priv const MAT_TARMAC: f32 = 1.0f32
+priv const MAT_GANTRY: f32 = 2.0f32
+priv const MAT_STEEL: f32 = 3.0f32
+priv const MAT_MOUNTAIN: f32 = 4.0f32
+priv const MAT_ACCENT: f32 = 5.0f32
+
+/// Pushes an axis-aligned box with explicit material ID, crevice AO, and optional HDR emissive weight.
+priv fn mbox(mut mb: game3d.MeshBuilder, mn: game3d.Vec3, mx: game3d.Vec3, c: game3d.Vec3, mat: f32, emit: f32 = 0.0f32) {
+    let top = c; let bot = c.scale(0.68f32); let f = c.scale(0.96f32); let bk = c.scale(0.86f32); let sd = c.scale(0.90f32)
+    let faces: [(game3d.Vec3, game3d.Vec3, game3d.Vec3, game3d.Vec3, game3d.Vec3, game3d.Vec3); 6] = [
+        (game3d.vec3(mn.x, mx.y, mx.z), game3d.vec3(mx.x, mx.y, mx.z), game3d.vec3(mx.x, mx.y, mn.z), game3d.vec3(mn.x, mx.y, mn.z), game3d.vec3(0.0f32, 1.0f32, 0.0f32), top),
+        (game3d.vec3(mn.x, mn.y, mn.z), game3d.vec3(mx.x, mn.y, mn.z), game3d.vec3(mx.x, mn.y, mx.z), game3d.vec3(mn.x, mn.y, mx.z), game3d.vec3(0.0f32, -1.0f32, 0.0f32), bot),
+        (game3d.vec3(mn.x, mn.y, mx.z), game3d.vec3(mx.x, mn.y, mx.z), game3d.vec3(mx.x, mx.y, mx.z), game3d.vec3(mn.x, mx.y, mx.z), game3d.vec3(0.0f32, 0.0f32, 1.0f32), f),
+        (game3d.vec3(mx.x, mn.y, mn.z), game3d.vec3(mn.x, mn.y, mn.z), game3d.vec3(mn.x, mx.y, mn.z), game3d.vec3(mx.x, mx.y, mn.z), game3d.vec3(0.0f32, 0.0f32, -1.0f32), bk),
+        (game3d.vec3(mx.x, mn.y, mx.z), game3d.vec3(mx.x, mn.y, mn.z), game3d.vec3(mx.x, mx.y, mn.z), game3d.vec3(mx.x, mx.y, mx.z), game3d.vec3(1.0f32, 0.0f32, 0.0f32), sd),
+        (game3d.vec3(mn.x, mn.y, mn.z), game3d.vec3(mn.x, mn.y, mx.z), game3d.vec3(mn.x, mx.y, mx.z), game3d.vec3(mn.x, mx.y, mn.z), game3d.vec3(-1.0f32, 0.0f32, 0.0f32), sd),
+    ]
+    for fi in 0u64..6u64 {
+        let (p0, p1, p2, p3, n, col) = faces[fi]
+        let i0 = mb.push_v(p0, n, col.x, col.y, col.z, 1.0f32, 0u32, mat, emit)
+        let i1 = mb.push_v(p1, n, col.x, col.y, col.z, 1.0f32, 0u32, mat, emit)
+        let i2 = mb.push_v(p2, n, col.x, col.y, col.z, 1.0f32, 0u32, mat, emit)
+        let i3 = mb.push_v(p3, n, col.x, col.y, col.z, 1.0f32, 0u32, mat, emit)
+        mb.tri(i0, i1, i2); mb.tri(i0, i2, i3)
+    }
+}
+
+priv fn mbox_cs(mut mb: game3d.MeshBuilder, ctr: game3d.Vec3, sz: game3d.Vec3, c: game3d.Vec3, mat: f32, emit: f32 = 0.0f32) {
+    let h = sz.scale(0.5f32)
+    mbox(mut mb, ctr.sub(h), ctr.add(h), c, mat, emit)
+}
+
+/// Pushes a 3D strut/beam between `a` and `b` of half-width `r` (for pierced gantry diagonals, stair stringers & cables).
+priv fn strut(mut mb: game3d.MeshBuilder, a: game3d.Vec3, b: game3d.Vec3, r: f32, c: game3d.Vec3, mat: f32) {
+    mb.add_tube(a, b, r, r, 6u32, c, c, true, 0u32, mat, 0.0f32, 0.0f32)
+}
+
+priv fn rpt(cx: f32, cy: f32, cz: f32, ca: f32, sa: f32, lx: f32, ly: f32, lz: f32) -> game3d.Vec3 {
+    game3d.vec3(cx + lx * ca - lz * sa, cy + ly, cz + lx * sa + lz * ca)
+}
+priv fn rnr(ca: f32, sa: f32, lx: f32, ly: f32, lz: f32) -> game3d.Vec3 {
+    game3d.vec3(lx * ca - lz * sa, ly, lx * sa + lz * ca).norm()
+}
+priv fn rquad(mut m: game3d.MeshBuilder, p0: game3d.Vec3, p1: game3d.Vec3, p2: game3d.Vec3, p3: game3d.Vec3, n: game3d.Vec3, col: game3d.Vec3, mat: f32, emit: f32) {
+    let i0 = m.push_v(p0, n, col.x, col.y, col.z, 1.0f32, 0u32, mat, emit)
+    let i1 = m.push_v(p1, n, col.x, col.y, col.z, 1.0f32, 0u32, mat, emit)
+    let i2 = m.push_v(p2, n, col.x, col.y, col.z, 1.0f32, 0u32, mat, emit)
+    let i3 = m.push_v(p3, n, col.x, col.y, col.z, 1.0f32, 0u32, mat, emit)
+    m.tri(i0, i1, i2); m.tri(i0, i2, i3)
+}
+
+/// Rotated horizontal box around Y at `(cx, cy, cz)` with yaw `yaw`.
+priv fn rbox(mut mb: game3d.MeshBuilder, cx: f32, cy: f32, cz: f32, sx: f32, sy: f32, sz: f32, yaw: f32, c: game3d.Vec3, mat: f32, emit: f32 = 0.0f32) {
+    let ca = std.f32.cos(yaw); let sa = std.f32.sin(yaw)
+    let hx = sx * 0.5f32; let hy = sy * 0.5f32; let hz = sz * 0.5f32
+    rquad(mut mb, rpt(cx,cy,cz,ca,sa,-hx,hy,hz), rpt(cx,cy,cz,ca,sa,hx,hy,hz), rpt(cx,cy,cz,ca,sa,hx,hy,-hz), rpt(cx,cy,cz,ca,sa,-hx,hy,-hz), rnr(ca,sa,0.0f32,1.0f32,0.0f32), c, mat, emit)
+    rquad(mut mb, rpt(cx,cy,cz,ca,sa,-hx,-hy,-hz), rpt(cx,cy,cz,ca,sa,hx,-hy,-hz), rpt(cx,cy,cz,ca,sa,hx,-hy,hz), rpt(cx,cy,cz,ca,sa,-hx,-hy,hz), rnr(ca,sa,0.0f32,-1.0f32,0.0f32), c.scale(0.68f32), mat, emit)
+    rquad(mut mb, rpt(cx,cy,cz,ca,sa,-hx,-hy,hz), rpt(cx,cy,cz,ca,sa,hx,-hy,hz), rpt(cx,cy,cz,ca,sa,hx,hy,hz), rpt(cx,cy,cz,ca,sa,-hx,hy,hz), rnr(ca,sa,0.0f32,0.0f32,1.0f32), c.scale(0.96f32), mat, emit)
+    rquad(mut mb, rpt(cx,cy,cz,ca,sa,hx,-hy,-hz), rpt(cx,cy,cz,ca,sa,-hx,-hy,-hz), rpt(cx,cy,cz,ca,sa,-hx,hy,-hz), rpt(cx,cy,cz,ca,sa,hx,hy,-hz), rnr(ca,sa,0.0f32,0.0f32,-1.0f32), c.scale(0.86f32), mat, emit)
+    rquad(mut mb, rpt(cx,cy,cz,ca,sa,hx,-hy,hz), rpt(cx,cy,cz,ca,sa,hx,-hy,-hz), rpt(cx,cy,cz,ca,sa,hx,hy,-hz), rpt(cx,cy,cz,ca,sa,hx,hy,hz), rnr(ca,sa,1.0f32,0.0f32,0.0f32), c.scale(0.90f32), mat, emit)
+    rquad(mut mb, rpt(cx,cy,cz,ca,sa,-hx,-hy,-hz), rpt(cx,cy,cz,ca,sa,-hx,-hy,hz), rpt(cx,cy,cz,ca,sa,-hx,hy,hz), rpt(cx,cy,cz,ca,sa,-hx,hy,-hz), rnr(ca,sa,-1.0f32,0.0f32,0.0f32), c.scale(0.90f32), mat, emit)
+}
+
+// ── 1. Monumental Brutalist Poured-Concrete Hangar Facade & Tarmac ──────────
+
+priv fn add_hangar_and_tarmac(mut mb: game3d.MeshBuilder) {
+    let conc = game3d.vec3(0.58f32, 0.56f32, 0.54f32)
+    let conc_dk = game3d.vec3(0.46f32, 0.45f32, 0.44f32)
+    let tarmac = game3d.vec3(0.50f32, 0.51f32, 0.53f32)
+    let steel = game3d.vec3(0.24f32, 0.25f32, 0.27f32)
+    let green_door = game3d.vec3(0.18f32, 0.26f32, 0.22f32)
+
+    // Concrete apron tarmac slab (ground plane Y = 0)
+    mbox(mut mb, game3d.vec3(-42.0f32, -0.4f32, -32.0f32), game3d.vec3(48.0f32, 0.0f32, 34.0f32), tarmac, MAT_TARMAC)
+
+    // Main colossal recessed hangar blast wall (Z = -12.4, X = -4.8..+19.5, H = 22.8)
+    mbox(mut mb, game3d.vec3(-5.0f32, 0.0f32, -16.0f32), game3d.vec3(21.0f32, 22.8f32, -12.4f32), conc, MAT_WALL)
+    // Deep recessed center hangar door seam framing
+    mbox(mut mb, game3d.vec3(-5.6f32, 0.0f32, -12.6f32), game3d.vec3(-3.8f32, 23.4f32, -11.4f32), conc_dk, MAT_WALL)
+    mbox(mut mb, game3d.vec3(15.2f32, 0.0f32, -12.6f32), game3d.vec3(22.0f32, 23.4f32, -11.2f32), conc_dk, MAT_WALL)
+    // Massive right architectural wing pier & extended sloped brutalist buttress wall framing the right edge!
+    mbox(mut mb, game3d.vec3(20.6f32, 0.0f32, -16.5f32), game3d.vec3(38.0f32, 21.8f32, -9.6f32), conc_dk, MAT_WALL)
+    mbox(mut mb, game3d.vec3(17.6f32, 0.0f32, -11.2f32), game3d.vec3(22.4f32, 6.2f32, -8.4f32), conc_dk, MAT_WALL)
+    mbox(mut mb, game3d.vec3(22.0f32, 0.0f32, -9.8f32), game3d.vec3(34.0f32, 12.5f32, -5.8f32), conc_dk, MAT_WALL)
+    // Rooftop heavy concrete cornice & overhang parapet
+    mbox(mut mb, game3d.vec3(-6.0f32, 22.6f32, -16.2f32), game3d.vec3(22.2f32, 23.6f32, -11.0f32), conc_dk, MAT_WALL)
+    // Rooftop safety railing posts + horizontal bars
+    for i in 0u32..16u32 {
+        let rx = -5.2f32 + i.to_f32() * 1.65f32
+        mbox_cs(mut mb, game3d.vec3(rx, 24.15f32, -11.15f32), game3d.vec3(0.06f32, 1.1f32, 0.06f32), steel, MAT_STEEL)
+    }
+    mbox(mut mb, game3d.vec3(-5.3f32, 24.65f32, -11.18f32), game3d.vec3(19.6f32, 24.71f32, -11.12f32), steel, MAT_STEEL)
+    mbox(mut mb, game3d.vec3(-5.3f32, 24.15f32, -11.18f32), game3d.vec3(19.6f32, 24.21f32, -11.12f32), steel, MAT_STEEL)
+    // Rooftop lattice antenna mast rising above center-left roof
+    strut(mut mb, game3d.vec3(1.2f32, 21.5f32, -12.0f32), game3d.vec3(1.2f32, 26.5f32, -12.0f32), 0.09f32, steel, MAT_STEEL)
+    strut(mut mb, game3d.vec3(1.8f32, 21.5f32, -12.0f32), game3d.vec3(1.8f32, 26.5f32, -12.0f32), 0.09f32, steel, MAT_STEEL)
+
+    // Right wall heavy industrial steel pipe risers, clamp brackets & junction boxes
+    for pi in 0u32..3u32 {
+        let px = 16.4f32 + pi.to_f32() * 0.42f32
+        strut(mut mb, game3d.vec3(px, 0.0f32, -11.05f32), game3d.vec3(px, 20.6f32, -11.05f32), 0.11f32, steel, MAT_STEEL)
+    }
+    for bi in 0u32..8u32 {
+        let by = 2.0f32 + bi.to_f32() * 2.4f32
+        mbox_cs(mut mb, game3d.vec3(16.82f32, by, -11.08f32), game3d.vec3(1.25f32, 0.14f32, 0.24f32), steel, MAT_STEEL)
+    }
+    // Weathered green maintenance hatch door & wall-mounted electrical boxes on right wall
+    mbox(mut mb, game3d.vec3(13.6f32, 0.0f32, -12.42f32), game3d.vec3(15.0f32, 2.55f32, -12.12f32), green_door, MAT_STEEL)
+    mbox_cs(mut mb, game3d.vec3(14.5f32, 7.6f32, -12.22f32), game3d.vec3(0.85f32, 0.95f32, 0.34f32), game3d.vec3(0.62f32, 0.36f32, 0.20f32), MAT_GANTRY)
+    mbox_cs(mut mb, game3d.vec3(15.8f32, 13.8f32, -11.05f32), game3d.vec3(0.95f32, 1.15f32, 0.38f32), green_door, MAT_STEEL)
+}
+
+// ── 2. Iconic Pierced Rust-Red Portal Gantry Crane (Real Cutouts = Crisp Shadows!) ─
+
+priv fn add_pierced_gantry_leg(mut mb: game3d.MeshBuilder, cx: f32, cz: f32, h: f32, rust_red: game3d.Vec3, steel_dk: game3d.Vec3) {
+    // Heavy wheeled rail-bogie foot base
+    mbox(mut mb, game3d.vec3(cx - 1.55f32, 0.0f32, cz - 0.85f32), game3d.vec3(cx + 1.55f32, 0.92f32, cz + 0.85f32), rust_red.scale(0.85f32), MAT_GANTRY)
+    mbox(mut mb, game3d.vec3(cx - 1.15f32, 0.92f32, cz - 0.65f32), game3d.vec3(cx + 1.15f32, 1.55f32, cz + 0.65f32), steel_dk, MAT_STEEL)
+    // Two vertical outer steel box chords separated by open lattice cutouts (X = cx ± 0.78)
+    let cw = 0.28f32
+    let cd = 0.56f32
+    mbox(mut mb, game3d.vec3(cx - 0.92f32, 1.4f32, cz - cd * 0.5f32), game3d.vec3(cx - 0.92f32 + cw, h, cz + cd * 0.5f32), rust_red, MAT_GANTRY)
+    mbox(mut mb, game3d.vec3(cx + 0.92f32 - cw, 1.4f32, cz - cd * 0.5f32), game3d.vec3(cx + 0.92f32, h, cz + cd * 0.5f32), rust_red, MAT_GANTRY)
+    // 7 stacked pierced hexagonal/X-brace truss bays so raking sunlight projects dramatic honeycomb lattice shadows!
+    let bays = 7u32
+    let y0 = 1.6f32
+    let bh = (h - y0 - 0.4f32) / bays.to_f32()
+    let lx = cx - 0.76f32
+    let rx = cx + 0.76f32
+    let mx_l = cx - 0.26f32
+    let mx_r = cx + 0.26f32
+    for bi in 0u32..bays {
+        let ya = y0 + bi.to_f32() * bh
+        let ym = ya + bh * 0.5f32
+        let yb = ya + bh
+        // Horizontal girder plate between bays
+        mbox(mut mb, game3d.vec3(lx, ya - 0.14f32, cz - 0.22f32), game3d.vec3(rx, ya + 0.14f32, cz + 0.22f32), rust_red, MAT_GANTRY)
+        // Pierced hexagonal web plates (upper/lower chevrons framing central hexagonal cutout!)
+        strut(mut mb, game3d.vec3(lx, ya + 0.08f32, cz), game3d.vec3(mx_l, ym, cz), 0.16f32, rust_red, MAT_GANTRY)
+        strut(mut mb, game3d.vec3(mx_l, ym, cz), game3d.vec3(lx, yb - 0.08f32, cz), 0.16f32, rust_red, MAT_GANTRY)
+        strut(mut mb, game3d.vec3(rx, ya + 0.08f32, cz), game3d.vec3(mx_r, ym, cz), 0.16f32, rust_red, MAT_GANTRY)
+        strut(mut mb, game3d.vec3(mx_r, ym, cz), game3d.vec3(rx, yb - 0.08f32, cz), 0.16f32, rust_red, MAT_GANTRY)
+        // Center cross-tie between chevrons
+        mbox(mut mb, game3d.vec3(mx_l, ym - 0.12f32, cz - 0.18f32), game3d.vec3(mx_r, ym + 0.12f32, cz + 0.18f32), rust_red, MAT_GANTRY)
+    }
+}
+
+priv fn add_portal_gantry(mut mb: game3d.MeshBuilder) {
+    let rust_red = game3d.vec3(0.68f32, 0.24f32, 0.13f32)
+    let rust_dk = game3d.vec3(0.42f32, 0.14f32, 0.08f32)
+    let steel = game3d.vec3(0.22f32, 0.23f32, 0.25f32)
+    let led_white = game3d.vec3(0.95f32, 0.98f32, 1.0f32)
+    let cz = -8.4f32
+    let lx = -1.6f32
+    let rx = 9.6f32
+    let top_y = 15.2f32
+
+    add_pierced_gantry_leg(mut mb, lx, cz, top_y, rust_red, steel)
+    add_pierced_gantry_leg(mut mb, rx, cz, top_y, rust_red, steel)
+
+    // Top main bridge box girder + upper catwalk rail
+    mbox(mut mb, game3d.vec3(lx - 1.2f32, top_y, cz - 0.58f32), game3d.vec3(rx + 1.4f32, top_y + 1.45f32, cz + 0.58f32), rust_red, MAT_GANTRY)
+    mbox(mut mb, game3d.vec3(lx - 1.3f32, top_y + 1.45f32, cz - 0.72f32), game3d.vec3(rx + 1.5f32, top_y + 1.68f32, cz + 0.72f32), rust_dk, MAT_GANTRY)
+    // Angled knee gusset braces connecting legs to crossbeam (creates iconic arched silhouette!)
+    strut(mut mb, game3d.vec3(lx + 0.8f32, top_y - 2.6f32, cz), game3d.vec3(lx + 3.2f32, top_y + 0.1f32, cz), 0.24f32, rust_red, MAT_GANTRY)
+    strut(mut mb, game3d.vec3(rx - 0.8f32, top_y - 2.6f32, cz), game3d.vec3(rx - 3.2f32, top_y + 0.1f32, cz), 0.24f32, rust_red, MAT_GANTRY)
+
+    // Overhead winch trolley sitting atop bridge girder
+    mbox(mut mb, game3d.vec3(2.2f32, top_y + 1.68f32, cz - 0.82f32), game3d.vec3(6.4f32, top_y + 2.85f32, cz + 0.82f32), steel, MAT_STEEL)
+    mbox(mut mb, game3d.vec3(2.8f32, top_y + 2.85f32, cz - 0.45f32), game3d.vec3(5.2f32, top_y + 3.35f32, cz + 0.45f32), rust_dk, MAT_GANTRY)
+
+    // Twin suspended industrial hoist hooks & clamshell buckets hanging beneath crossbeam
+    let hx: [f32; 2] = [2.6f32, 5.4f32]
+    for hi in 0u64..2u64 {
+        let x = hx[hi]
+        // Upper pulley housing
+        mbox_cs(mut mb, game3d.vec3(x, top_y - 0.45f32, cz), game3d.vec3(0.75f32, 0.85f32, 0.62f32), rust_red, MAT_GANTRY)
+        // Twin steel hoist cables
+        strut(mut mb, game3d.vec3(x - 0.14f32, top_y - 0.85f32, cz), game3d.vec3(x - 0.14f32, top_y - 2.65f32, cz), 0.045f32, steel, MAT_STEEL)
+        strut(mut mb, game3d.vec3(x + 0.14f32, top_y - 0.85f32, cz), game3d.vec3(x + 0.14f32, top_y - 2.65f32, cz), 0.045f32, steel, MAT_STEEL)
+        // Heavy steel clamshell grab head + teeth
+        mbox_cs(mut mb, game3d.vec3(x, top_y - 3.05f32, cz), game3d.vec3(1.55f32, 0.82f32, 0.88f32), steel, MAT_STEEL)
+        mbox_cs(mut mb, game3d.vec3(x - 0.52f32, top_y - 3.60f32, cz), game3d.vec3(0.28f32, 0.36f32, 0.65f32), steel, MAT_STEEL)
+        mbox_cs(mut mb, game3d.vec3(x + 0.52f32, top_y - 3.60f32, cz), game3d.vec3(0.28f32, 0.36f32, 0.65f32), steel, MAT_STEEL)
+    }
+
+    // Two bright cool-white LED work-bars mounted under the top crossbeam (HDR emissive + point light!)
+    mbox_cs(mut mb, game3d.vec3(0.55f32, top_y - 0.10f32, cz + 0.15f32), game3d.vec3(0.95f32, 0.14f32, 0.28f32), led_white, MAT_ACCENT, 1.0f32)
+    mbox_cs(mut mb, game3d.vec3(7.45f32, top_y - 0.10f32, cz + 0.15f32), game3d.vec3(0.95f32, 0.14f32, 0.28f32), led_white, MAT_ACCENT, 1.0f32)
+
+    // Right vertical access ladder beside right gantry leg
+    let lad_x = rx + 1.55f32
+    strut(mut mb, game3d.vec3(lad_x - 0.24f32, 0.2f32, cz - 0.2f32), game3d.vec3(lad_x - 0.24f32, top_y + 1.2f32, cz - 0.2f32), 0.035f32, steel, MAT_STEEL)
+    strut(mut mb, game3d.vec3(lad_x + 0.24f32, 0.2f32, cz - 0.2f32), game3d.vec3(lad_x + 0.24f32, top_y + 1.2f32, cz - 0.2f32), 0.035f32, steel, MAT_STEEL)
+    for ri in 0u32..28u32 {
+        let ry = 0.6f32 + ri.to_f32() * 0.55f32
+        mbox_cs(mut mb, game3d.vec3(lad_x, ry, cz - 0.2f32), game3d.vec3(0.48f32, 0.04f32, 0.04f32), steel, MAT_STEEL)
+    }
+}
+
+// ── 3. Four-Flight Open Industrial Steel Switchback Stair Tower ─────────────
+
+priv fn add_stair_tower(mut mb: game3d.MeshBuilder) {
+    let steel = game3d.vec3(0.24f32, 0.25f32, 0.26f32)
+    let x0 = -7.6f32; let x1 = -5.4f32
+    let z0 = -11.8f32; let z1 = -9.0f32
+    let top_h = 18.8f32
+    // 4 corner structural I-columns
+    let cols: [(f32, f32); 4] = [(x0, z0), (x1, z0), (x0, z1), (x1, z1)]
+    for i in 0u64..4u64 {
+        let (cx, cz) = cols[i]
+        mbox_cs(mut mb, game3d.vec3(cx, top_h * 0.5f32, cz), game3d.vec3(0.16f32, top_h, 0.16f32), steel, MAT_STEEL)
+    }
+    // 4 switchback flights with landings, angled stringers, individual treads & railings
+    for fl in 0u32..4u32 {
+        let ya = fl.to_f32() * 4.4f32
+        let yb = ya + 4.4f32
+        // Top landing platform
+        mbox(mut mb, game3d.vec3(x0 - 0.1f32, yb - 0.12f32, z0 - 0.1f32), game3d.vec3(x1 + 0.1f32, yb, z1 + 0.1f32), steel, MAT_STEEL)
+        // Outer railing on landing
+        mbox(mut mb, game3d.vec3(x0 - 0.06f32, yb + 0.95f32, z0), game3d.vec3(x0 + 0.02f32, yb + 1.03f32, z1), steel, MAT_STEEL)
+        mbox(mut mb, game3d.vec3(x0, yb + 0.95f32, z1 - 0.04f32), game3d.vec3(x1, yb + 1.03f32, z1 + 0.04f32), steel, MAT_STEEL)
+        // Diagonal flight stringers + 9 crisp individual stair treads
+        let go_fwd = (fl % 2u32) == 0u32
+        let za = if go_fwd { z1 } else { z0 }
+        let zb = if go_fwd { z0 } else { z1 }
+        let sx = if go_fwd { x0 + 0.55f32 } else { x1 - 0.55f32 }
+        strut(mut mb, game3d.vec3(sx - 0.48f32, ya, za), game3d.vec3(sx - 0.48f32, yb, zb), 0.07f32, steel, MAT_STEEL)
+        strut(mut mb, game3d.vec3(sx + 0.48f32, ya, za), game3d.vec3(sx + 0.48f32, yb, zb), 0.07f32, steel, MAT_STEEL)
+        // Handrail parallel to flight
+        strut(mut mb, game3d.vec3(sx - 0.48f32, ya + 1.0f32, za), game3d.vec3(sx - 0.48f32, yb + 1.0f32, zb), 0.035f32, steel, MAT_STEEL)
+        for ti in 0u32..9u32 {
+            let t = (ti.to_f32() + 0.5f32) / 9.0f32
+            let ty = game3d.lerpf(ya, yb, t)
+            let tz = game3d.lerpf(za, zb, t)
+            mbox_cs(mut mb, game3d.vec3(sx, ty, tz), game3d.vec3(0.96f32, 0.07f32, 0.28f32), steel, MAT_STEEL)
+        }
+    }
+    // Warm amber stair-landing work bulb at y = 5.4m
+    mbox_cs(mut mb, game3d.vec3(x1 + 0.15f32, 5.4f32, z1 + 0.12f32), game3d.vec3(0.18f32, 0.22f32, 0.18f32), game3d.vec3(1.0f32, 0.85f32, 0.55f32), MAT_ACCENT, 1.0f32)
+}
+
+// ── 4. Rail Tracks, Industrial Service Cart & Draped Power Cables ───────────
+
+priv fn add_tracks_cart_and_cables(mut mb: game3d.MeshBuilder) {
+    let rust_rail = game3d.vec3(0.46f32, 0.24f32, 0.14f32)
+    let sleeper = game3d.vec3(0.22f32, 0.20f32, 0.18f32)
+    let steel = game3d.vec3(0.26f32, 0.29f32, 0.32f32)
+    let yellow = game3d.vec3(0.84f32, 0.62f32, 0.18f32)
+    let rubber = game3d.vec3(0.10f32, 0.11f32, 0.12f32)
+
+    // Narrow-gauge track from A(-16.5, 8.8) -> B(+2.5, -7.2)
+    let ax = -16.5f32; let az = 8.8f32
+    let bx = 2.5f32; let bz = -7.2f32
+    let dx = bx - ax; let dz = bz - az
+    let len = std.f32.sqrt(dx * dx + dz * dz)
+    let ux = dx / len; let uz = dz / len
+    let px = 0.0f32 - uz; let pz = ux
+    let yaw = std.f32.atan2(0.0f32 - dx, dz)
+
+    // 38 wooden/rusted-steel sleepers
+    for i in 0u32..38u32 {
+        let t = i.to_f32() / 37.0f32
+        let sx = ax + dx * t; let sz = az + dz * t
+        rbox(mut mb, sx, 0.05f32, sz, 1.75f32, 0.10f32, 0.20f32, yaw, sleeper, MAT_STEEL)
+    }
+    // Twin continuous steel rails catching warm sunlight highlights
+    let gauge = 0.62f32
+    let mx = (ax + bx) * 0.5f32; let mz = (az + bz) * 0.5f32
+    rbox(mut mb, mx + px * gauge, 0.15f32, mz + pz * gauge, 0.09f32, 0.14f32, len, yaw, rust_rail, MAT_STEEL)
+    rbox(mut mb, mx - px * gauge, 0.15f32, mz - pz * gauge, 0.09f32, 0.14f32, len, yaw, rust_rail, MAT_STEEL)
+    // End track bumper buffer near hangar entrance
+    rbox(mut mb, bx - ux * 1.2f32, 0.55f32, bz - uz * 1.2f32, 1.65f32, 0.72f32, 0.85f32, yaw, rust_rail, MAT_GANTRY)
+
+    // Industrial Rail Service Cart parked at t = 0.56 along the track
+    let ct = 0.56f32
+    let cx = ax + dx * ct; let cz = az + dz * ct
+    rbox(mut mb, cx, 0.58f32, cz, 1.65f32, 0.22f32, 3.15f32, yaw, yellow.scale(0.85f32), MAT_GANTRY)
+    rbox(mut mb, cx, 1.18f32, cz, 1.48f32, 0.96f32, 2.55f32, yaw, steel, MAT_STEEL)
+    rbox(mut mb, cx + ux * 0.72f32, 1.78f32, cz + uz * 0.72f32, 0.95f32, 0.58f32, 0.85f32, yaw, steel.scale(1.15f32), MAT_STEEL)
+    // 4 steel wheels resting squarely on the rails
+    let w_off: [(f32, f32); 4] = [(-1.05f32, -gauge), (1.05f32, -gauge), (-1.05f32, gauge), (1.05f32, gauge)]
+    for wi in 0u64..4u64 {
+        let (wl, ws) = w_off[wi]
+        let wx = cx + ux * wl + px * ws; let wz = cz + uz * wl + pz * ws
+        rbox(mut mb, wx, 0.34f32, wz, 0.16f32, 0.42f32, 0.42f32, yaw, rust_rail, MAT_STEEL)
+    }
+    // Glowing warm amber work-lamp mounted on cart's upright frame (real dynamic point light!)
+    let lx = cx + ux * 0.92f32 - px * 0.42f32; let lz = cz + uz * 0.92f32 - pz * 0.42f32
+    mbox_cs(mut mb, game3d.vec3(lx, 2.28f32, lz), game3d.vec3(0.32f32, 0.34f32, 0.28f32), game3d.vec3(1.0f32, 0.84f32, 0.48f32), MAT_ACCENT, 1.0f32)
+
+    // Smooth draped thick black power cables curving across the tarmac (Cart -> GLB Cable Drum -> Coiled Loop -> Yellow Junction Box)
+    let c1: [game3d.Vec3; 7] = [
+        game3d.vec3(cx + 0.5f32, 0.55f32, cz + 0.6f32),
+        game3d.vec3(-4.2f32, 0.08f32, 1.6f32),
+        game3d.vec3(-2.8f32, 0.06f32, 2.6f32),
+        game3d.vec3(-1.4f32, 0.08f32, 2.5f32),
+        game3d.vec3(-0.3f32, 0.28f32, 2.2f32),
+        game3d.vec3(1.4f32, 0.06f32, 3.8f32),
+        game3d.vec3(3.4f32, 0.08f32, 3.2f32),
+    ]
+    for ci in 0u64..6u64 { strut(mut mb, c1[ci], c1[ci + 1u64], 0.055f32, rubber, MAT_STEEL) }
+    // Coiled cable ring resting flat on the concrete tarmac
+    for si in 0u32..16u32 {
+        let a0 = si.to_f32() * 0.3927f32; let a1 = (si + 1u32).to_f32() * 0.3927f32
+        let p0 = game3d.vec3(1.6f32 + std.f32.cos(a0) * 0.72f32, 0.055f32, 4.1f32 + std.f32.sin(a0) * 0.72f32)
+        let p1 = game3d.vec3(1.6f32 + std.f32.cos(a1) * 0.72f32, 0.055f32, 4.1f32 + std.f32.sin(a1) * 0.72f32)
+        strut(mut mb, p0, p1, 0.052f32, rubber, MAT_STEEL)
+    }
+    // Yellow steel junction pedestal box on stilts
+    mbox(mut mb, game3d.vec3(3.25f32, 0.0f32, 2.95f32), game3d.vec3(3.42f32, 1.05f32, 3.12f32), steel, MAT_STEEL)
+    mbox(mut mb, game3d.vec3(3.05f32, 0.95f32, 2.78f32), game3d.vec3(3.68f32, 1.65f32, 3.35f32), yellow, MAT_ACCENT)
+}
+
+// ── 5. Left Guard Bunker, Right Concrete Counterweight Blocks & Bollards ────
+
+priv fn add_bunker_and_props(mut mb: game3d.MeshBuilder) {
+    let conc = game3d.vec3(0.55f32, 0.54f32, 0.53f32)
+    let conc_dk = game3d.vec3(0.42f32, 0.43f32, 0.45f32)
+    let steel = game3d.vec3(0.24f32, 0.26f32, 0.28f32)
+    let yellow = game3d.vec3(0.86f32, 0.66f32, 0.16f32)
+    let warm_win = game3d.vec3(1.0f32, 0.68f32, 0.28f32)
+
+    // Left Brutalist Concrete Guard Bunker (X = -15.5..-10.5, Z = -14.8..-10.2)
+    mbox(mut mb, game3d.vec3(-15.8f32, 0.0f32, -14.8f32), game3d.vec3(-10.6f32, 2.85f32, -10.2f32), conc, MAT_WALL)
+    // Cantilevered heavy bunker roof slab + roof vents + radio mast
+    mbox(mut mb, game3d.vec3(-16.2f32, 2.75f32, -15.2f32), game3d.vec3(-10.1f32, 3.30f32, -9.8f32), conc_dk, MAT_WALL)
+    mbox(mut mb, game3d.vec3(-14.6f32, 3.30f32, -13.4f32), game3d.vec3(-13.4f32, 3.85f32, -12.0f32), steel, MAT_STEEL)
+    strut(mut mb, game3d.vec3(-11.2f32, 3.30f32, -11.4f32), game3d.vec3(-11.2f32, 6.4f32, -11.4f32), 0.04f32, steel, MAT_STEEL)
+    // Glowing warm orange interior control-room window strip facing the tarmac!
+    mbox(mut mb, game3d.vec3(-14.6f32, 1.48f32, -10.24f32), game3d.vec3(-11.2f32, 2.26f32, -10.14f32), warm_win, MAT_ACCENT, 0.95f32)
+    // Window frame steel mullions
+    mbox(mut mb, game3d.vec3(-13.5f32, 1.46f32, -10.18f32), game3d.vec3(-13.38f32, 2.28f32, -10.08f32), steel, MAT_STEEL)
+    mbox(mut mb, game3d.vec3(-12.3f32, 1.46f32, -10.18f32), game3d.vec3(-12.18f32, 2.28f32, -10.08f32), steel, MAT_STEEL)
+    // Striped concrete Jersey barrier on left edge
+    mbox(mut mb, game3d.vec3(-19.5f32, 0.0f32, -9.0f32), game3d.vec3(-16.2f32, 0.95f32, -8.3f32), conc, MAT_WALL)
+    mbox(mut mb, game3d.vec3(-18.6f32, 0.25f32, -8.32f32), game3d.vec3(-18.0f32, 0.85f32, -8.25f32), game3d.vec3(0.75f32, 0.22f32, 0.14f32), MAT_ACCENT)
+
+    // Right-foreground stacked concrete counterweight blocks
+    let blks: [(f32, f32, f32); 5] = [
+        (4.6f32, 0.0f32, 4.6f32), (6.0f32, 0.0f32, 4.2f32), (6.0f32, 0.88f32, 4.2f32),
+        (5.5f32, 0.0f32, 5.6f32), (5.5f32, 0.88f32, 5.6f32),
+    ]
+    for bi in 0u64..5u64 {
+        let (bx, by, bz) = blks[bi]
+        rbox(mut mb, bx, by + 0.44f32, bz, 1.18f32, 0.86f32, 0.92f32, -0.22f32, conc_dk, MAT_WALL)
+    }
+    // 3 yellow/black striped industrial safety bollards on the far right foreground
+    for bi in 0u32..3u32 {
+        let bx = 9.8f32 + bi.to_f32() * 1.15f32
+        let bz = 6.2f32 - bi.to_f32() * 0.28f32
+        mbox_cs(mut mb, game3d.vec3(bx, 0.56f32, bz), game3d.vec3(0.22f32, 1.12f32, 0.22f32), yellow, MAT_ACCENT)
+        mbox_cs(mut mb, game3d.vec3(bx, 0.88f32, bz), game3d.vec3(0.24f32, 0.16f32, 0.24f32), steel, MAT_STEEL)
+    }
+    // Concrete perimeter Jersey barrier behind right equipment cluster
+    rbox(mut mb, 11.2f32, 0.48f32, 1.8f32, 6.2f32, 0.96f32, 0.65f32, -0.18f32, conc_dk, MAT_WALL)
+}
+
+// ── 6. Jagged Ridged-Multifractal Alpine Mountain Range (Left Background) ───
+
+priv fn vn2(x: f32, z: f32) -> f32 {
+    let ix = std.f32.floor(x); let iz = std.f32.floor(z)
+    let fx = x - ix; let fz = z - iz
+    let sx = fx * fx * (3.0f32 - 2.0f32 * fx)
+    let sz = fz * fz * (3.0f32 - 2.0f32 * fz)
+    let a = game3d.hash2(ix, iz); let b = game3d.hash2(ix + 1.0f32, iz)
+    let c = game3d.hash2(ix, iz + 1.0f32); let d = game3d.hash2(ix + 1.0f32, iz + 1.0f32)
+    game3d.lerpf(game3d.lerpf(a, b, sx), game3d.lerpf(c, d, sx), sz)
+}
+
+priv fn ridge2(px: f32, pz: f32) -> f32 {
+    let n = vn2(px, pz)
+    let r = 1.0f32 - game3d.absf(n * 2.0f32 - 1.0f32)
+    r * r
+}
+
+priv fn spire(x: f32, z: f32, cx: f32, cz: f32, rx: f32, rz: f32, h: f32) -> f32 {
+    let dx = (x - cx) / rx
+    let dz = (z - cz) / rz
+    let d = std.f32.sqrt(dx * dx + dz * dz)
+    if d >= 1.0f32 { return 0.0f32 }
+    let t = 1.0f32 - d
+    h * t * std.f32.sqrt(t)
+}
+
+priv fn alpine_height(x: f32, z: f32) -> f32 {
+    // Distant jagged Dolomites alpine massif across the left mid-horizon (below twilight sky & clouds, matching Overdrive!)
+    let dist_back = game3d.maxf(0.0f32, (0.0f32 - z) - 26.0f32)
+    let left_mask = std.f32.smoothstep(6.0f32, -20.0f32, x)
+    let env_near = std.f32.smoothstep(0.0f32, 30.0f32, dist_back) * left_mask
+    let env_far = std.f32.smoothstep(44.0f32, 82.0f32, dist_back) * left_mask
+    if env_near <= 0.001f32 { return -0.5f32 }
+    // Low rolling alpine valley foothills in midground (z = -28..-86)
+    let foothill = ridge2(x * 0.032f32 + 1.1f32, z * 0.032f32 - 0.8f32) * 5.2f32 * env_near
+    // Sharp multi-octave ridged crags on the distant mountain wall (z = -95..-168)
+    let crag1 = ridge2(x * 0.048f32 - 2.3f32, z * 0.048f32 + 1.7f32) * 11.5f32 * env_far
+    let crag2 = ridge2(x * 0.115f32 + 5.1f32, z * 0.115f32 - 3.4f32) * 4.8f32 * env_far
+    // 5 jagged sunlit alpine spires sitting cleanly at 35%-58% frame height behind the left guard bunker!
+    let p1 = spire(x, z, -56.0f32, -132.0f32, 18.0f32, 20.0f32, 24.0f32)
+    let p2 = spire(x, z, -74.0f32, -142.0f32, 21.0f32, 22.0f32, 31.0f32)
+    let p3 = spire(x, z, -96.0f32, -138.0f32, 20.0f32, 22.0f32, 26.5f32)
+    let p4 = spire(x, z, -38.0f32, -124.0f32, 15.0f32, 18.0f32, 17.5f32)
+    let p5 = spire(x, z, -118.0f32, -146.0f32, 24.0f32, 24.0f32, 22.0f32)
+    let ridge_mod = 0.72f32 + 0.42f32 * ridge2(x * 0.078f32 + 0.9f32, z * 0.078f32 - 1.9f32)
+    (foothill + crag1 + crag2 + (p1 + p2 + p3 + p4 + p5) * ridge_mod) - 0.5f32
+}
+
+priv fn add_alpine_mountains(mut mb: game3d.MeshBuilder) {
+    let nx = 96u32; let nz = 60u32
+    let x0 = -150.0f32; let x1 = 16.0f32
+    let z0 = -175.0f32; let z1 = -24.0f32
+    let base = mb.vcount
+    let rock = game3d.vec3(0.42f32, 0.40f32, 0.44f32)
+    for iz in 0u32..=nz {
+        let vz = iz.to_f32() / nz.to_f32()
+        let z = game3d.lerpf(z0, z1, vz)
+        for ix in 0u32..=nx {
+            let vx = ix.to_f32() / nx.to_f32()
+            let x = game3d.lerpf(x0, x1, vx)
+            let y = alpine_height(x, z)
+            let eps = 1.25f32
+            let hx = alpine_height(x + eps, z) - alpine_height(x - eps, z)
+            let hz = alpine_height(x, z + eps) - alpine_height(x, z - eps)
+            let n = game3d.vec3(0.0f32 - hx, eps * 2.0f32, 0.0f32 - hz).norm()
+            let _ = mb.push_v(game3d.vec3(x, y, z), n, rock.x, rock.y, rock.z, 1.0f32, 0u32, MAT_MOUNTAIN, 0.0f32)
+        }
+    }
+    let stride = nx + 1u32
+    for iz in 0u32..nz {
+        for ix in 0u32..nx {
+            let a = base + iz * stride + ix
+            let b = a + 1u32
+            let c = a + stride
+            let d = c + 1u32
+            mb.tri(a, c, b); mb.tri(b, c, d)
+        }
+    }
+}
+
+pub fn build_overdrive_world_mesh() -> game3d.MeshData {
+    let mb = game3d.MeshBuilder.new()
+    add_hangar_and_tarmac(mut mb)
+    add_portal_gantry(mut mb)
+    add_stair_tower(mut mb)
+    add_tracks_cart_and_cables(mut mb)
+    add_bunker_and_props(mut mb)
+    add_alpine_mountains(mut mb)
+    mb.finish(false)
+}

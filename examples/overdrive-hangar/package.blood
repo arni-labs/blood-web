@@ -1,0 +1,15 @@
+/// Overdrive Hangar — Pure-Blood WebGL2 `v0.6.0` architectural PBR benchmark.
+/// 0% app JS, 0% Three.js, 0% React, 0% Quint, 0% Blender.
+Package {
+    name: "overdrive"
+    src: "."
+    entry: "overdrive.bw_call"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_call"] }
+    deps: [
+        Dep { name: "web" }
+        Dep { name: "game3d" }
+        Dep { name: "unikon" }
+    ]
+}
