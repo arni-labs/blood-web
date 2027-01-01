@@ -341,7 +341,7 @@ pub fn ViewCore.set_attr(mut c: ViewCore, name: str, val: str) {
         c.faults.push(Fault { what: "unsafe attr: ${name}", path: "", part: "" })
         return
     }
-    if is_url_attr(name) && !is_safe_url(val) && !(name == "src" && is_svg_picture(val) && c.in_img()) {
+    if is_url_attr(name) && !is_safe_url(val) && !(name == "src" && (is_svg_picture(val) || starts_with_ci(val, "blob:")) && c.in_img()) {
         c.faults.push(Fault { what: "unsafe url in ${name}", path: "", part: "" })
         return
     }

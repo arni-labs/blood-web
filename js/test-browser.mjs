@@ -908,6 +908,41 @@ const tests = [
     });
     eq(r, { early: 0, asked: 2, heard: ["false", "true"], title: "Kept", words: "Hallo ü" }, "kept page");
   }],
+  ["files that are chosen or pasted are kept, shown and made to fit", "/blank", async (p) => {
+    const r = await p.run(async ({ h }) => {
+      await import("/blood-browser.js");
+      const port = globalThis.__bwPorts.browser, got = [], wait = () => new Promise((ok) => setTimeout(ok, 60));
+      const ask = async (path, at) => { const a = await port.fetch(path, { method: "POST", headers: {}, body: new TextEncoder().encode(at ?? "") }); return a.status === 200 ? JSON.parse(new TextDecoder().decode(await a.arrayBuffer()) || "null") : a.status; };
+      document.body.append(h.div(`<input type="file" id="pick" multiple><textarea id="say" rows="1" style="width:200px;height:20px;padding:0;border:0;font:16px/20px monospace">1\n2\n3</textarea>`));
+      const canvas = document.createElement("canvas"); canvas.width = 400; canvas.height = 100; canvas.getContext("2d").fillRect(0, 0, 400, 100);
+      const blob = await new Promise((ok) => canvas.toBlob(ok, "image/png")), give = new DataTransfer();
+      give.items.add(new File([blob], "a wide.png", { type: "image/png" }));
+      give.items.add(new File(["x"], "notes.txt", { type: "text/plain" }));
+      give.items.add(new File(["not one"], "broken.png", { type: "image/png" }));
+      const streams = [port.events("/files/pick?kind=image%2F"), port.events("/files/say?kind=image%2F")];
+      for (const s of streams) s.addEventListener("files", (e) => got.push(...JSON.parse(e.data)));
+      await wait();
+      const input = document.getElementById("pick"), say = document.getElementById("say");
+      input.files = give.files;
+      input.dispatchEvent(new Event("change"));
+      const emptied = input.files.length, chosen = got.map((f) => f.name);
+      const words = new DataTransfer(); words.setData("text/plain", "words");
+      const paste = (d) => { const e = new ClipboardEvent("paste", { clipboardData: d, cancelable: true }); say.dispatchEvent(e); return e.defaultPrevented; };
+      const more = new DataTransfer(); more.items.add(new File([blob], "pasted.png", { type: "image/png" }));
+      const pasted = [paste(words), paste(more)];
+      const same = await ask("/shrink?side=800&most=1000000", got[0].at), small = await ask("/shrink?side=200&most=1000000", got[0].at), broken = await ask("/shrink?side=200&most=1000000", got[1].at);
+      const pic = new Image(); pic.src = small.at; await pic.decode();
+      const old = port.file(got[0].at) === undefined, held = port.file(small.at).type;
+      await port.fetch("/let-go", { method: "POST", headers: {}, body: new TextEncoder().encode(small.at) });
+      await port.fetch("/height/say?most=50", { headers: {} });
+      const high = say.style.height;
+      say.value = "1";
+      await port.fetch("/height/say?most=50", { headers: {} });
+      for (const s of streams) s.close();
+      return { emptied, chosen, pasted, count: got.length, same: same.at === got[0].at, small: [small.name, small.kind, pic.naturalWidth, pic.naturalHeight], broken, old, held, gone: port.file(small.at) === undefined, high, low: say.style.height };
+    });
+    eq(r, { emptied: 0, chosen: ["a wide.png", "broken.png"], pasted: [false, true], count: 3, same: true, small: ["a wide.jpg", "image/jpeg", 200, 50], broken: 422, old: true, held: "image/jpeg", gone: true, high: "50px", low: "20px" }, "files");
+  }],
   ["how far the page is scrolled and what stands at a point are told", "/blank", async (p) => {
     const r = await p.run(async ({ h }) => {
       await import("/blood-browser.js");

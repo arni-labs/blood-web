@@ -65,9 +65,12 @@ test "a drawing held in an address is shown by an image and by nothing else" {
         v.el("iframe") { v => v.attr("src", DRAWING) }
         v.el("a") { v => v.attr("href", DRAWING) }
         v.el("img") { v => v.attr("src", "data:image/svg+xmlx,<b>") }
+        v.el("img") { v => v.attr("src", "blob:null/1") }
+        v.el("iframe") { v => v.attr("src", "blob:null/2") }
     }
     assert html.contains("<img src=\"data:image/svg+xml;")
     assert html.contains("<iframe></iframe>")
     assert html.contains("<a></a>")
     assert !html.contains("svg+xmlx")
+    assert html.contains("blob:null/1") && !html.contains("blob:null/2")
 }

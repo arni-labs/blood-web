@@ -157,6 +157,12 @@
       const a = await kit.upload(new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], name, { type }));
       return json({ ok: a.ok, reason: a.reason, file: a.file_id }, a.ok ? 200 : 422);
     },
+    async held(_, params, at) {
+      const file = globalThis.__bwPorts.browser.file(at);
+      if (!file) return json({ ok: false }, 422);
+      const a = await kit.upload(file, { thing: params.get("thing") || undefined });
+      return json({ ok: a.ok, reason: a.reason, file: a.file_id }, a.ok ? 200 : 422);
+    },
     uploads: async ([id]) => json({ files: await put(id, chosen(id)) }),
   };
 

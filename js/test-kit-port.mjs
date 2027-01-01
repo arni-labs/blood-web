@@ -27,7 +27,7 @@ const kit = {
   move: async (...a) => { did.push(["one", ...a]); return { ok: false, reason: "That is not allowed right now." }; },
   add: async (...a) => { did.push(["one add", ...a]); return { ok: true, record: { id: "new" } }; },
   moveMany: async (thing, name, rows) => { did.push(["move", thing, name, rows]); return { ok: true, results: rows.map(() => ({ ok: true, record: { id: "new" } })), notSent: [] }; },
-  upload: async (file, o) => { o?.onProgress(file.size / 2, file.size); return { ok: true, file_id: `af-${file.name}` }; },
+  upload: async (file, o) => { o?.onProgress?.(file.size / 2, file.size); return { ok: true, file_id: `af-${file.name}${o?.thing ? ` in ${o.thing}` : ""}` }; },
 };
 const inputs = { files: { files: [new File(["ab"], "a.png"), new File(["cd"], "b.png")] }, "bw-media": { textContent: JSON.stringify([`https://site.test/api/apps/a1/media/s/live/${HASH}.bin`]) } };
 const pressed = new Map();
@@ -167,6 +167,9 @@ const ask = async (path, body, type = "") => {
   assert.deepEqual((await ask("/uploads/files")).files, [{ ok: true, file: "af-a.png", name: "a.png" }, { ok: true, file: "af-b.png", name: "b.png" }]);
   assert.deepEqual(told, ["25", "50", "75", "100"]);
   assert.deepEqual(await ask("/keep/sheet.png", "data:image/png;base64,aGk=", "text/plain"), { ok: true, file: "af-sheet.png" });
+  globalThis.__bwPorts.browser = { file: (at) => (at === "blob:1" ? { name: "held.jpg", size: 4 } : undefined) };
+  assert.deepEqual(await ask("/held?thing=picture", "blob:1", "text/plain"), { ok: true, file: "af-held.jpg in picture" });
+  assert.deepEqual(await ask("/held?thing=", "blob:2", "text/plain"), { ok: false });
   stream.close();
 }
 // What UniKon's own elements say reaches the page.

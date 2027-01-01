@@ -95,6 +95,13 @@ pub fn Host.keep<M>(h: Host, mut c: web.Cmds<M>, key: str, name: str, data: str)
     if h is .Kit { c.fetch(key, "$PORT/keep/${web.percent_encode(name)}", .{ method: .Post, body: .Text(data.clone()) }) }
 }
 
+/// Puts a file that `web.browser.on_files` gave into the app's storage, `at` being its name there. An app that keeps files
+/// as records of a type of their own names it as `thing`, and the answer's `file` is then the new record's id. Its answer
+/// comes to `on_answer(key)`. Only UniKon takes it.
+pub fn Host.upload_held<M>(h: Host, mut c: web.Cmds<M>, key: str, at: str, thing: str = "") {
+    if h is .Kit { c.fetch(key, "$PORT/held?thing=${web.percent_encode(thing)}", .{ method: .Post, body: .Text(at.clone()) }) }
+}
+
 /// Puts every file chosen in the `<input type="file" multiple>` with this id into the app's storage, one after another.
 /// Its answer comes to `on_uploads(key)`. Only UniKon takes them.
 pub fn Host.upload_all<M>(h: Host, mut c: web.Cmds<M>, key: str, input_id: str) {

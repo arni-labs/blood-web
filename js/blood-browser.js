@@ -146,6 +146,31 @@
     try { if (tab) { tab.opener = null; tab.document.open(); tab.document.write(page); tab.document.close(); } } catch { ok = false; tab.close(); }
     for (const stream of openers.get(name) ?? []) stream.dispatchEvent(new MessageEvent("opened", { data: String(ok) }));
   });
+  // What a person gave the page, by the address that shows it.
+  const files = new Map();
+  const keep = (f) => { const at = URL.createObjectURL(f); files.set(at, f); return { at, name: f.name, kind: f.type, bytes: f.size }; };
+  const letGo = (at) => { if (files.delete(at)) URL.revokeObjectURL(at); };
+  const given = (el, stream, q) => {
+    const take = (e) => {
+      const from = e.type === "change" ? e.target : e.clipboardData, all = [...(from?.files ?? [])].filter((f) => f.type.startsWith(q.get("kind")));
+      if (e.type === "change") e.target.value = ""; else if (all.length) e.preventDefault();
+      if (all.length) stream.dispatchEvent(new MessageEvent("files", { data: JSON.stringify(all.map(keep)) }));
+    };
+    for (const type of ["change", "paste"]) el.addEventListener(type, take);
+    return () => { for (const type of ["change", "paste"]) el.removeEventListener(type, take); };
+  };
+  async function shrink(at, side, most) {
+    const f = files.get(at), pic = await createImageBitmap(f), long = Math.max(pic.width, pic.height);
+    if (f.size <= most && long <= side && /^image\/(png|jpeg|webp|gif)$/.test(f.type)) { pic.close(); return { at, name: f.name, kind: f.type, bytes: f.size }; }
+    const to = document.createElement("canvas"), by = Math.min(1, side / long);
+    to.width = Math.round(pic.width * by); to.height = Math.round(pic.height * by);
+    to.getContext("2d").drawImage(pic, 0, 0, to.width, to.height);
+    pic.close();
+    const made = await new Promise((ok) => to.toBlob(ok, "image/jpeg", 0.86));
+    letGo(at);
+    return keep(new File([made], `${f.name.replace(/\.[^.]*$/, "")}.jpg`, { type: made.type }));
+  }
+
   // What stands at each of these points of the window, from the front to the back.
   const under = (at) => at.split(";").flatMap((p, point) => document.elementsFromPoint(...p.split(",").map(Number)).map((el) => ({
     point, tag: el.localName, at: el.closest("[data-at]")?.dataset.at ?? "", text: (el.textContent ?? "").slice(0, 4000).replace(/\s+/g, " ").trim().slice(0, 400), leaf: !el.childElementCount,
@@ -352,6 +377,7 @@
   }
 
   (globalThis.__bwPorts ??= {}).browser = {
+    file: (at) => files.get(at),
     async fetch(path, { method, body }) {
       const { pathname, searchParams: q } = new URL(path, "port:/");
       const [, what, name] = pathname.split("/").map(decodeURIComponent);
@@ -391,6 +417,16 @@
       }
       if (what === "unselect") { getSelection()?.removeAllRanges(); return text(""); }
       if (what === "under") return json(under(q.get("at")));
+      if (what === "let-go") { letGo(words(body)); return text(""); }
+      if (what === "shrink") {
+        try { return json(await shrink(words(body), +q.get("side"), +q.get("most"))); } catch { return text("", 422); }
+      }
+      if (what === "height") {
+        await new Promise(requestAnimationFrame); // the patch with its text
+        const el = document.getElementById(name);
+        if (el) { el.style.height = "auto"; el.style.height = `${Math.min(+q.get("most"), el.scrollHeight)}px`; }
+        return text("", el ? 200 : 404);
+      }
       if (what === "page") { pages.set(name, words(body)); return text(""); }
       if (what === "element") {
         const el = document.getElementById(name), r = el?.getBoundingClientRect();
@@ -474,7 +510,7 @@
         return stream;
       }
       if (pathname === "/dictation") { stream.close = dictate(stream); return stream; }
-      const watch = { box, places, selection, slide, track, look, media, sight, fresh }[pathname.split("/")[1]];
+      const watch = { box, files: given, places, selection, slide, track, look, media, sight, fresh }[pathname.split("/")[1]];
       if (watch) {
         const id = decodeURIComponent(pathname.slice(pathname.indexOf("/", 1) + 1));
         // The element comes with a later patch, and another one may take its place.
