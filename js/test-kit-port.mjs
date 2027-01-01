@@ -32,6 +32,8 @@ const kit = {
 const inputs = { files: { files: [new File(["ab"], "a.png"), new File(["cd"], "b.png")] }, "bw-media": { textContent: JSON.stringify([`https://site.test/api/apps/a1/media/s/live/${HASH}.bin`]) } };
 const pressed = new Map();
 globalThis.window = { katagami: kit, addEventListener: (type, fn) => pressed.set(type, fn) };
+let drew;
+globalThis.MutationObserver = class { constructor(fn) { drew = fn; } observe() {} };
 globalThis.document = { readyState: "complete", getElementById: (id) => inputs[id] ?? null };
 // The page carries the packed one (scripts/build-js.mjs), so both are asked the same.
 const packed = process.argv.includes("--packed");
@@ -57,6 +59,14 @@ const ask = async (path, body, type = "") => {
   await ask("/list/slot?q=%7B%7D&can=1");
   await ask("/list/slot?q=%7B%7D&id=s1&can=1");
   assert.deepEqual(did.splice(0), [["can", "s1"], ["can", "s1"]]);
+  // The kit is asked again each time the page drew, until it has the answer.
+  drew();
+  assert.deepEqual(did.splice(0), [["can", "s1"]]);
+  rec.asked = true;
+  await ask("/list/slot?q=%7B%7D&can=1");
+  drew();
+  assert.deepEqual(did, []);
+  rec.asked = false;
 }
 // A list with room for more than a page is read on until it is full or at its end, once for each page.
 {
