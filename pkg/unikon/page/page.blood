@@ -25,6 +25,8 @@ pub struct Page {
     pub gpu: bool = false
     /// Whether the app uses `web.AudioBuf` (`blood-audio.min.js`).
     pub audio: bool = false
+    /// Whether the app uses `web.Canvas2d` (`blood-canvas2d.min.js`).
+    pub canvas2d: bool = false
     /// Addresses of other sites that the app links to. UniKon opens one with a query only when the page holds it whole, and
     /// the module is packed.
     pub links: Vec<str> = []
@@ -70,6 +72,7 @@ pub fn render(p: Page, host: unikon.Host, app: str, web_dir: str, module: str, d
     if p.browser { scripts.push(text_at("$web_dir/js/blood-browser.min.js")?) }
     if p.gpu { scripts.push(text_at("$web_dir/js/blood-gpu.min.js")?) }
     if p.audio { scripts.push(text_at("$web_dir/js/blood-audio.min.js")?) }
+    if p.canvas2d { scripts.push(text_at("$web_dir/js/blood-canvas2d.min.js")?) }
     scripts.push(text_at("$web_dir/js/blood-solo.min.js")?)
     let body = web.render_html { v =>
         // The root stands beside what the host may add to the page.

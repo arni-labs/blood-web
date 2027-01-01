@@ -1,6 +1,7 @@
 // Fast zero-dependency unit tests for the blood-web v4 JS runtime (blood-net.js, blood-core.js).
 import assert from "node:assert/strict";
 import { createNet } from "./blood-net.js";
+import { createMotion } from "./blood-motion.js";
 import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-core.js";
 
 // 1. emitTrace is gated behind window.__bwTrace and skips lazy payload factories when off.
@@ -599,4 +600,25 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
   delete globalThis.__bwAddress;
 }
 
-console.log("ok: test-v4.mjs (9/9 groups passed)");
+// 10. blood-motion: frames that start again after a rest begin with one ordinary frame, also when the page ended them in a frame.
+{
+  const origRaf = globalThis.requestAnimationFrame;
+  let next, more = true;
+  const steps = [];
+  globalThis.requestAnimationFrame = (fn) => { next = fn; return 1; };
+  const motion = createMotion({
+    nodeByKey: () => null,
+    sendFrame: (b) => { steps.push(Math.round(new DataView(b.buffer).getFloat32(0, true) * 1000)); motion.setNeedFrame(more); return true; },
+  });
+  motion.setNeedFrame(true);
+  next(1000);
+  more = false;
+  next(1010);
+  more = true;
+  motion.setNeedFrame(true);
+  next(9000);
+  assert.deepEqual(steps, [16, 10, 16]);
+  globalThis.requestAnimationFrame = origRaf;
+}
+
+console.log("ok: test-v4.mjs (10/10 groups passed)");

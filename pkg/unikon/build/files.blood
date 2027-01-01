@@ -64,7 +64,7 @@ pub fn main() -> u8 {
             return 3
         }
         unikon_page.write(.{ title: "#.replace("NAME", name)
-    let end = r#"], browser: true, gpu: true, audio: true, links: ["#
+    let end = r#"], browser: true, gpu: true, audio: true, canvas2d: true, links: ["#
     let files = r#"], media: ["#
     let draw = r#"] }) { host, at, v =>
             v.island(NAME.app().with(NAME.Props { host: host.clone() }), at)
