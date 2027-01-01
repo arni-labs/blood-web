@@ -341,6 +341,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
     let stopped = false;
     if (cur.__bk === evCode) {
       const flags = cur.__bf;
+      if (flags & 4 && e.target !== cur) return false;
       if (flags & 1) e.preventDefault?.();
       if (flags & 2) { e.stopPropagation?.(); stopped = true; }
       dispatchDom(evCode, name, e, cur, cur.__bs);
@@ -350,6 +351,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
         for (let i = 0; i < bl.length; i += 3) {
           if (bl[i] === evCode) {
             const flags = bl[i + 1];
+            if (flags & 4 && e.target !== cur) continue;
             if (flags & 1) e.preventDefault?.();
             if (flags & 2) { e.stopPropagation?.(); stopped = true; }
             dispatchDom(evCode, name, e, cur, bl[i + 2]);
@@ -536,6 +538,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
     };
     const curGen = gen;
     const pushCmd = (fn) => { (postCmds || (postCmds = [])).push(fn); };
+    const focused = document.activeElement;
 
     for (let i = 0; i < count; i++) {
       const op = r.u8();
@@ -612,7 +615,9 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
             if (val.length >= 13 && strLen > 1024 && !(name === "value" && FORM_VAL_RE.test(el.tagName || ""))) {
               val = td.decode(te.encode(val));
             }
-            el[name] = val;
+            // The first words of a textarea come as its markup would bring them, so that it is entered at its start.
+            if (name === "value" && el.tagName === "TEXTAREA" && el.value === "") el.defaultValue = val;
+            if (el[name] !== val) el[name] = val;
           }
           break;
         }
@@ -921,6 +926,8 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
     else if (motion && !quiet && reason !== "layout" && reason !== "frame") motion.clearAims();
     if (needFrame === true) withMotion(curGen, (m) => m.setNeedFrame(true));
     else if (needFrame === false && (motion || motionLoading)) withMotion(curGen, (m) => m.setNeedFrame(false));
+    // A row that was put elsewhere in its list lost the focus on the way.
+    if (focused && focused !== document.activeElement && focused.isConnected && root.contains(focused) && (document.activeElement ?? document.body) === document.body) focused.focus?.({ preventScroll: true });
     if (postCmds) for (const fn of postCmds) fn();
     if (needCommit && curGen === gen) {
       const cp = rt.call(ABI.COMMIT, islandId, EMPTY, "COMMIT:exit");

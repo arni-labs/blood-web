@@ -1,0 +1,40 @@
+/// The words below are those of `Intl` in Chrome for the same values.
+namespace web.browser
+
+test "before the browser has answered, numbers, money and dates are American" {
+    let l = Locale {}
+    assert "${l.number(999)} ${l.number(-1234567)} ${l.number(5, 2)}" == "999 -1,234,567 0.05"
+    assert "${l.cents(-123450)} ${l.short_cents(1200)} ${l.short_cents(1250)}" == "-$$1,234.50 $$12 $$12.50"
+    let t = Clock {}.civil(1_798_520_700_000)
+    assert l.date(t) == "December 29"
+    assert l.date(t, weekday: .Short, month: .Short, year: true) == "Tue, Dec 29, 2026"
+    assert l.date(t, weekday: .Long, day: false, month: .No) == "Tuesday"
+    assert l.date(t, day: false, year: true) == "December 2026"
+}
+
+test "digits are parted as the language parts them" {
+    let spanish = Locale { numbers: Digits { point: ",", comma: ".", least: 5 } }
+    assert "${spanish.number(1234)} ${spanish.number(12345)} ${spanish.number(1234567, 2)}" == "1234 12.345 12.345,67"
+    let hindi = Locale { numbers: Digits { rest: 2 } }
+    assert hindi.number(1234567) == "12,34,567"
+    let arabic = Locale { numbers: Digits { ten: ["٠", "١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩"], point: "٫", comma: "٬" } }
+    assert arabic.number(123456, 2) == "١٬٢٣٤٫٥٦"
+}
+
+test "money stands where the language puts it" {
+    let euros = Money { digits: Digits { point: ",", comma: "." }, before: "", after: " €", minus_before: "-", minus_after: " €" }
+    assert Locale { money: euros }.cents(-123450) == "-1.234,50 €"
+    let yen = Locale { money: Money { places: 0, before: "￥" } }
+    assert "${yen.cents(1250)} ${yen.short_cents(123400)}" == "￥13 ￥1,234"
+    assert Locale { money: Money { places: 3 } }.cents(1250) == "$$12.500"
+}
+
+test "a date takes its order and names from the language" {
+    let days = [DayShape { text: "", weekdays: -1, months: -1 } for _i in 0..36]
+    days[Parts { weekday: .Long }.shape().to_u64()] = DayShape { text: "{w}, {dd} {m}", weekdays: 0, months: 1 }
+    let polish = Locale { days: move days, names: [
+        ["niedziela", "poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota"],
+        ["stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia", "września", "października", "listopada", "grudnia"],
+    ] }
+    assert polish.date(Clock {}.civil(1_803_859_200_000), weekday: .Long) == "poniedziałek, 01 marca"
+}

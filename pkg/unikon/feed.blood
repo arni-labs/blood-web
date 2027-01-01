@@ -224,9 +224,14 @@ priv fn read_answer(ok: bool, body: str) -> Answer {
         }
     }
     let a = match move read { .Ok(x) => x, .Err(_) => Answer { ok } }
-    if !a.ok && a.why == "" { a.why = "That didn't go through." }
+    if !a.ok && a.why == "" { a.why = UNSAID.clone() }
     a
 }
+
+const UNSAID: str = "That didn't go through."
+
+/// Why it was refused, or `words` where the host gave no reason.
+pub fn Answer.why_or(a: Answer, words: str) -> str { if a.why == UNSAID { words.clone() } else { a.why.clone() } }
 
 priv fn why_of(e: web.FetchErr) -> str {
     match e {

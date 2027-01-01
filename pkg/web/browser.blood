@@ -76,6 +76,14 @@ pub fn on_screen<M>(mut v: web.View<M>, send: Screen -> M) {
 /// Shows the top of the page, as when another view of it is opened.
 pub fn to_top<M>(mut c: web.Cmds<M>) { c.fetch("browser:top", "port:browser/top") }
 
+/// Opens the `dialog` element with that id over the page. Escape closes it, and its part isn't told.
+pub fn show_dialog<M>(mut c: web.Cmds<M>, id: str) { c.fetch("browser:show", "port:browser/show/${web.percent_encode(id)}") }
+
+pub fn hide_dialog<M>(mut c: web.Cmds<M>, id: str) { c.fetch("browser:hide", "port:browser/hide/${web.percent_encode(id)}") }
+
+/// Selects all the text of the field with that id.
+pub fn select<M>(mut c: web.Cmds<M>, id: str) { c.fetch("browser:select", "port:browser/select/${web.percent_encode(id)}") }
+
 /// Copies `text`. Do it on a press. `on_done(key)` says if it went.
 pub fn copy<M>(mut c: web.Cmds<M>, key: str, text: str) {
     c.fetch(key, "port:browser/copy", .{ method: .Post, body: .Text(text.clone()) })

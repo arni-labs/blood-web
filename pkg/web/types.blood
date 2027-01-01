@@ -393,12 +393,15 @@ pub struct On<E> {
 pub struct Listen {
     pub prevent: bool = false
     pub stop: bool = false
+    /// Only what happens to the element itself, not to something in it: a press on the cloth around a sheet.
+    pub own: bool = false
 }
 
 pub fn Listen.flags(l: Listen) -> u8 {
     let f: u8 = 0u8
     if l.prevent { f = f | 1u8 }
     if l.stop { f = f | 2u8 }
+    if l.own { f = f | 4u8 }
     f
 }
 
