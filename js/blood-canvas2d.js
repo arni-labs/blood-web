@@ -152,7 +152,8 @@ export function applyCanvas2d(canvas, bytes) {
         ctx.putImageData(img, x, y);
         break;
       }
-      case 44: { // offscreen_begin(slot, w, h)
+      case 44: // offscreen_begin(slot, w, h)
+      case 56: { // offscreen_begin(slot, w, h, read: true)
         const slot = u(), w = Math.max(1, u()), h = Math.max(1, u());
         if (!slots) {
           slots = offscreen.get(main);
@@ -166,7 +167,7 @@ export function applyCanvas2d(canvas, bytes) {
         if (c.width !== w) c.width = w;
         if (c.height !== h) c.height = h;
         target = c;
-        ctx = c.getContext("2d");
+        ctx = op === 56 ? c.getContext("2d", { willReadFrequently: true }) : c.getContext("2d");
         break;
       }
       case 45: target = main; ctx = mainCtx; break;
@@ -224,7 +225,12 @@ export function applyCanvas2d(canvas, bytes) {
         ctx.fillStyle = g;
         break;
       }
-      case 51: ctx.imageSmoothingEnabled = u8() !== 0; break;
+      case 51: { // smoothing(off, on, on with more care)
+        const how = u8();
+        ctx.imageSmoothingEnabled = how !== 0;
+        if (how) ctx.imageSmoothingQuality = how === 2 ? "high" : "low";
+        break;
+      }
       case 52: ctx.filter = sref(); break;
       case 53: { // draw_offscreen_sub(slot, sx, sy, sw, sh, dx, dy, dw, dh)
         const slot = u(), sx = f(), sy = f(), sw = f(), sh = f(), dx = f(), dy = f(), dw = f(), dh = f();

@@ -2,7 +2,7 @@
 // 1. Compiled WASM islands (0 imports, bw_call export, BWOP v4 OPEN/COMMIT/CLOSE)
 // 2. Built landing site (target/landing-dist): Tier 0/1/2 script invariants, hashed asset links, lazy-chunk siblings, sitemap/robots/manifest
 // 3. serve.mjs path safety + 127.0.0.1 HTTP smoke
-// 4. blood-canvas2d.js ops 51-54
+// 4. blood-canvas2d.js ops 51-56
 // 5. blood-worker.js bounded bodies (413), alloc failure (503), and cached FETCH
 import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -269,13 +269,14 @@ if (existsSync(dist)) {
   console.log("PASS serve.mjs path safety + 127.0.0.1 HTTP smoke");
 }
 
-// 8. blood-canvas2d.js ops 51-54
+// 8. blood-canvas2d.js ops 51-56
 {
   const te = new TextEncoder();
   const ops = [];
   const data = [];
   const pushF = (v) => { const b = new ArrayBuffer(4); new DataView(b).setFloat32(0, v, true); ops.push(...new Uint8Array(b)); };
   const pushS = (s) => { const r = te.encode(s); ops.push(...encodeVarint(data.length), ...encodeVarint(r.length)); data.push(...r); };
+  ops.push(56, 2, 8, 8, 51, 2, 45); // offscreen_begin(2, 8, 8, read: true), smoothing(true, high: true), offscreen_end
   ops.push(51, 0); // smoothing(false)
   ops.push(52); pushS("blur(2px)"); // filter
   ops.push(44, 1, 8, 8); // offscreen_begin(1, 8, 8)
@@ -294,7 +295,7 @@ if (existsSync(dist)) {
 
   const draws = [];
   const stops = [];
-  const offCtx = {};
+  const offCtx = {}, made = [];
   const ctx = {
     imageSmoothingEnabled: true,
     filter: "none",
@@ -307,13 +308,15 @@ if (existsSync(dist)) {
   };
   const canvas = {
     getContext: () => ctx,
-    ownerDocument: { createElement: () => ({ width: 0, height: 0, getContext: () => offCtx }) },
+    ownerDocument: { createElement: () => ({ width: 0, height: 0, getContext: (_kind, how) => { made.push(how?.willReadFrequently === true); return offCtx; } }) },
   };
-  assert(applyCanvas2d(canvas, buf) === 6, "canvas2d op count");
+  assert(applyCanvas2d(canvas, buf) === 9, "canvas2d op count");
+  assert(made.join() === "true,false", "only the canvas that is read is kept for reading");
+  assert(offCtx.imageSmoothingEnabled === true && offCtx.imageSmoothingQuality === "high", "canvas2d smoothing with more care");
   assert(ctx.imageSmoothingEnabled === false && ctx.filter === "blur(2px)", "canvas2d smoothing/filter");
   assert(draws.length === 1 && draws[0].slice(1).join(",") === "1,2,3,4,10,20,30,40", "canvas2d draw_offscreen_sub");
   assert(ctx.strokeStyle && ctx.fillStyle === null && stops.length === 2, "canvas2d linear_grad_stroke");
-  console.log("PASS blood-canvas2d.js ops 51-54");
+  console.log("PASS blood-canvas2d.js ops 51-56");
 }
 
 // 9. blood-worker.js bounded bodies (413), alloc failure (503), and cached FETCH

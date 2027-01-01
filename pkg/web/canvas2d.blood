@@ -68,6 +68,7 @@ pub const C2D_OP_FILTER: u8 = 52u8
 pub const C2D_OP_DRAW_OFFSCREEN_SUB: u8 = 53u8
 pub const C2D_OP_LINEAR_GRAD_STROKE: u8 = 54u8
 pub const C2D_OP_DRAW_PICTURE: u8 = 55u8
+pub const C2D_OP_OFFSCREEN_BEGIN_READ: u8 = 56u8
 
 /// Reusable encoder for `BWC2` v1 command buffers.
 pub struct Canvas2d {
@@ -452,8 +453,10 @@ pub fn Canvas2d.put_rgba(mut c: Canvas2d, x: u32, y: u32, w: u32, h: u32, rgba: 
     c.count += 1u32
 }
 
-pub fn Canvas2d.offscreen_begin(mut c: Canvas2d, slot: u32, w: u32, h: u32) {
-    c.ops.push_byte(C2D_OP_OFFSCREEN_BEGIN)
+/// `read: true` for a canvas whose colours `web.browser.ask_pixels` asks for: it is kept where reading it back is quick. It
+/// counts when the slot is first drawn in.
+pub fn Canvas2d.offscreen_begin(mut c: Canvas2d, slot: u32, w: u32, h: u32, read: bool = false) {
+    c.ops.push_byte(if read { C2D_OP_OFFSCREEN_BEGIN_READ } else { C2D_OP_OFFSCREEN_BEGIN })
     c2d_var(mut c, slot)
     c2d_var(mut c, w)
     c2d_var(mut c, h)
@@ -526,9 +529,10 @@ pub fn Canvas2d.radial_grad_stops(
     c.count += 1u32
 }
 
-pub fn Canvas2d.smoothing(mut c: Canvas2d, on: bool) {
+/// Whether pictures drawn larger or smaller are smoothed. `high: true` takes more care, for a large picture drawn small.
+pub fn Canvas2d.smoothing(mut c: Canvas2d, on: bool, high: bool = false) {
     c.ops.push_byte(C2D_OP_SMOOTHING)
-    c.ops.push_byte(if on { 1u8 } else { 0u8 })
+    c.ops.push_byte(if !on { 0u8 } else if high { 2u8 } else { 1u8 })
     c.count += 1u32
 }
 
