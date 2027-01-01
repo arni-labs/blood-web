@@ -436,7 +436,8 @@ priv fn rows4(a: [f64; 4], b: [f64; 4], c: [f64; 4], d: [f64; 4]) -> Vec<f32> {
 
 priv fn row4(axis: Spot, from: Spot, by: f64, add: f64 = 0.0) -> [f64; 4] { [axis.x * by, axis.y * by, axis.z * by, add - axis.dot(from) * by] }
 
-priv fn Stage.send(s: Stage, mut g: web.GpuBuf, r: Run) {
+/// `last` is the crowd of the draw before, so that a thing by itself sends its place in the world only once.
+priv fn Stage.send(s: Stage, mut g: web.GpuBuf, r: Run, mut last: i64) {
     let id = STAGE_BUFS + r.solid.to_u32() * 2
     g.bind_vao(id)
     let (buf, from): (u32, u32) = if r.crowd >= 0 { (STAGE_BUFS + 1 + r.crowd.to_u32() * 2, 0) } else { (STAGE_ROWS, r.first.to_u32() * 60) }
@@ -444,8 +445,11 @@ priv fn Stage.send(s: Stage, mut g: web.GpuBuf, r: Run) {
     g.bind_attrib_instanced(buf, 5, 4, 60, from + 16, 1)
     g.bind_attrib_instanced(buf, 6, 4, 60, from + 32, 1)
     g.bind_attrib_instanced(buf, 7, 3, 60, from + 48, 1)
-    let p = if r.crowd >= 0 { s.poses[r.node] } else { Pose.here() }
-    g.uniform_mat4("u_model", rows4([p.m[0], p.m[1], p.m[2], p.m[3]], [p.m[4], p.m[5], p.m[6], p.m[7]], [p.m[8], p.m[9], p.m[10], p.m[11]], [0.0, 0.0, 0.0, 1.0]))
+    if r.crowd >= 0 || last != -1 {
+        let p = if r.crowd >= 0 { s.poses[r.node] } else { Pose.here() }
+        g.uniform_mat4("u_model", rows4([p.m[0], p.m[1], p.m[2], p.m[3]], [p.m[4], p.m[5], p.m[6], p.m[7]], [p.m[8], p.m[9], p.m[10], p.m[11]], [0.0, 0.0, 0.0, 1.0]))
+    }
+    last = r.crowd
     let mode = if s.solids[r.solid].lines { web.GPU_LINES } else { web.GPU_TRIANGLES }
     let count = if r.crowd >= 0 { s.crowds[r.crowd.to_u64()].count } else { r.count }
     if count > 0 { g.draw_elements_instanced(mode, id, s.solids[r.solid].index.len().to_u32(), true, 0, count.to_u32()) }
@@ -534,10 +538,11 @@ pub fn Stage.draw(mut s: Stage, mut g: web.GpuBuf, w: f32, h: f32, dpr: f32, sha
     g.use_program(PROG_STAGE_SHADOW)
     let lz = row4(s.to_sun, lamp, -2.0 / 219.0, -221.0 / 219.0)
     g.uniform_mat4("u_sun", rows4(row4(lx, lamp, 1.0 / 42.0), row4(ly, lamp, 1.0 / 42.0), lz, [0.0, 0.0, 0.0, 1.0]))
+    let last: i64 = -2
     for r in dark {
         // The far side of a closed solid throws the shadow, so its near side never darkens itself.
         g.set_cull(if s.paints[s.nodes[r.node].paint.to_u64()].both_sides { web.GPU_CULL_NONE } else if r.flip { web.GPU_CULL_BACK } else { web.GPU_CULL_FRONT })
-        s.send(mut g, r)
+        s.send(mut g, r, mut last)
     }
 
     g.bind_fbo(0)
@@ -570,10 +575,16 @@ pub fn Stage.draw(mut s: Stage, mut g: web.GpuBuf, w: f32, h: f32, dpr: f32, sha
     g.uniform_3f("u_fog", from_linear(s.low.r).to_f32(), from_linear(s.low.g).to_f32(), from_linear(s.low.b).to_f32())
     g.uniform_3f("u_air", (s.fog * 0.45).to_f32(), s.fog.to_f32(), 1.0)
     g.bind_texture(0, STAGE_SHADE, "u_shade")
+    last = -2
+    let worn: Option<(u64, bool, bool, bool)> = .None
     for r in full {
-        s.dress(mut g, r)
-        g.set_cull(s.side_of(r, false))
-        s.send(mut g, r)
+        let look = (r.paint, r.takes, r.flip, s.solids[r.solid].lines)
+        if worn != .Some(look) {
+            s.dress(mut g, r)
+            g.set_cull(s.side_of(r, false))
+            worn = .Some(look)
+        }
+        s.send(mut g, r, mut last)
     }
     g.set_blend(web.GPU_BLEND_ALPHA)
     for r in thin {
@@ -581,10 +592,10 @@ pub fn Stage.draw(mut s: Stage, mut g: web.GpuBuf, w: f32, h: f32, dpr: f32, sha
         // What has two sides is drawn twice, so that its back shows through its front.
         if s.paints[r.paint].both_sides {
             g.set_cull(if r.flip { web.GPU_CULL_BACK } else { web.GPU_CULL_FRONT })
-            s.send(mut g, r)
+            s.send(mut g, r, mut last)
         }
         g.set_cull(s.side_of(r, true))
-        s.send(mut g, r)
+        s.send(mut g, r, mut last)
     }
     g.set_blend(web.GPU_BLEND_NONE)
     g.bind_texture(0, 0, "")
