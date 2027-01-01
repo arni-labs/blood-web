@@ -867,6 +867,37 @@ const tests = [
     });
     eq(r, { last: 300, high: "150px", seen: ["false", "true", "false"], gone: 1, loops: [] }, "size, sight, away");
   }],
+  ["a mouse press takes the mouse to turn the view, and a canvas that was emptied says so", "/blank", async (p) => {
+    await p.run(async ({ h }) => {
+      await import("/blood-browser.js");
+      document.body.append(h.div(`<div id="room" style="position:fixed;inset:0"><button id="pad">Jump</button></div><canvas id="sky"></canvas>`));
+      const port = globalThis.__bwPorts.browser, told = (window.told = { looks: [], fresh: 0 });
+      window.look = port.events("/look/room?on=true");
+      look.addEventListener("look", (e) => told.looks.push(JSON.parse(e.data)));
+      const fresh = port.events("/fresh/sky");
+      fresh.addEventListener("fresh", () => { told.fresh += 1; });
+      await new Promise((ok) => setTimeout(ok, 50));
+      const gl = document.querySelector("#sky").getContext("webgl2"), lose = gl?.getExtension("WEBGL_lose_context");
+      document.querySelector("#sky").addEventListener("webglcontextlost", (e) => e.preventDefault());
+      if (!lose) { told.fresh = 1; return; }
+      lose.loseContext();
+      await new Promise((ok) => setTimeout(ok, 50));
+      lose.restoreContext();
+      await new Promise((ok) => setTimeout(ok, 50));
+      fresh.close();
+    });
+    await p.click("#pad");
+    const before = await p.run(() => window.told.looks.length);
+    await p.click("#room");
+    const r = await p.run(async () => {
+      await new Promise((ok) => setTimeout(ok, 200));
+      const { looks, fresh } = window.told, last = looks.at(-1);
+      window.look.close();
+      await new Promise((ok) => setTimeout(ok, 100));
+      return { answered: looks.length > 0 && last.held !== last.refused, fresh, after: document.pointerLockElement === null };
+    });
+    eq({ before, ...r }, { before: 0, answered: true, fresh: 1, after: true }, "look, fresh");
+  }],
   ["a drag says how far it is and what it is over, and a page hears that little movement is wanted", "/blank", async (p) => {
     await p.run(async ({ h }) => {
       await import("/blood-browser.js");

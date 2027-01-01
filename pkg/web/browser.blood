@@ -62,9 +62,9 @@ pub fn on_origin<M>(mut v: web.View<M>, key: str, send: (move str) -> M) {
     v.on_fetch(key) { move r => send(if r is .Ok(reply) { reply.text() } else { "" }) }
 }
 
-/// How much room the page has, in CSS pixels. 0 until the browser has said so.
+/// How much room the page has, in CSS pixels, 0 until the browser has said so; and whether a finger is its main pointer.
 @derive(Copy, Eq, Show, std.Json, web.Wire)
-pub struct Screen { pub width: i64 = 0, pub height: i64 = 0 }
+pub struct Screen { pub width: i64 = 0, pub height: i64 = 0, pub touch: bool = false }
 
 /// Says how much room the page has, at once and whenever that changes, while `draw` mentions it. Layout that a stylesheet
 /// can do needs none of this: it is for what is worked out here, such as how many columns a wall of pictures has.
@@ -129,6 +129,26 @@ pub fn on_track<M>(mut v: web.View<M>, id: str, send: (move Track) -> M) {
         let words = if ev is .Event { data, .. } { data.clone() } else { "" }
         send(match try { std.json.decode<Track>(words)? } { .Ok(t) => move t, .Err(_) => Track {} })
     }
+}
+
+/// How the mouse turns a view. While it is `held` the page has it: it has no place then, only how far it went since the
+/// last message. `refused`: this page may not hold it, so turn by where it is instead.
+@derive(Copy, Eq, Show, Default, std.Json, web.Wire)
+pub struct Look { pub held: bool = false, pub refused: bool = false, pub dx: f64 = 0.0, pub dy: f64 = 0.0 }
+
+/// For a game seen from inside: a press of the mouse on the element with that id takes the mouse, until Escape, until `on`
+/// is false or until `draw` mentions it no more. A press on a button or a link inside it takes nothing.
+pub fn on_look<M>(mut v: web.View<M>, id: str, on: bool, send: Look -> M) {
+    web.net.events(mut v, "browser:look:$id", "port:browser/look/${web.percent_encode(id)}?on=$on", events: ["look"]) { move ev =>
+        let words = if ev is .Event { data, .. } { data.clone() } else { "" }
+        send(match try { std.json.decode<Look>(words)? } { .Ok(l) => l, .Err(_) => Look {} })
+    }
+}
+
+/// Says that the browser took everything away from the canvas with that id that `c.gpu` had made in it, as it does when a
+/// phone puts the page aside: make it all again.
+pub fn on_fresh<M>(mut v: web.View<M>, id: str, send: () -> M) {
+    web.net.events(mut v, "browser:fresh:$id", "port:browser/fresh/${web.percent_encode(id)}", events: ["fresh"]) { move _ev => send() }
 }
 
 /// What the browser heard. `.Open`: the microphone is open. `.Said`: words that are settled. `.Coming`: words that may still

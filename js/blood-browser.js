@@ -194,6 +194,31 @@
     };
   }
 
+  // A press takes the mouse, and then it turns the view and has no place; Escape gives it back.
+  function look(el, stream, q) {
+    let refused = false;
+    const held = () => document.pointerLockElement === el, tell = (dx = 0, dy = 0) => stream.dispatchEvent(new MessageEvent("look", { data: JSON.stringify({ held: held(), refused, dx, dy }) }));
+    const no = () => { refused = true; tell(); };
+    const down = (e) => {
+      if (e.pointerType !== "mouse" || held() || refused || e.target.closest("a, button, input, label, select, textarea")) return;
+      try { el.requestPointerLock()?.catch?.(no); } catch { no(); }
+    };
+    const move = (e) => { if (held() && e.pointerType === "mouse") tell(e.movementX, e.movementY); };
+    const change = () => tell();
+    if (q.get("on") !== "true") { if (held()) document.exitPointerLock(); return () => {}; }
+    el.addEventListener("pointerdown", down);
+    el.addEventListener("pointermove", move);
+    document.addEventListener("pointerlockchange", change);
+    document.addEventListener("pointerlockerror", no);
+    return () => {
+      el.removeEventListener("pointerdown", down);
+      el.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerlockchange", change);
+      document.removeEventListener("pointerlockerror", no);
+      if (held()) document.exitPointerLock();
+    };
+  }
+
   // A picture says its size once; sound and film say where they are, each frame while they play.
   function media(el, stream) {
     let last = "", frame = 0;
@@ -237,6 +262,13 @@
       start();
     });
     return () => { wanted = false; ear?.abort(); };
+  }
+
+  // The browser may take a canvas's place on the graphics chip away, and gives an empty one back.
+  function fresh(el, stream) {
+    const tell = () => stream.dispatchEvent(new MessageEvent("fresh", { data: "" }));
+    el.addEventListener("webglcontextrestored", tell);
+    return () => el.removeEventListener("webglcontextrestored", tell);
   }
 
   function sight(el, stream, q) {
@@ -362,7 +394,7 @@
         return stream;
       }
       if (pathname === "/dictation") { stream.close = dictate(stream); return stream; }
-      const watch = { box, slide, track, media, sight }[pathname.split("/")[1]];
+      const watch = { box, slide, track, look, media, sight, fresh }[pathname.split("/")[1]];
       if (watch) {
         const id = decodeURIComponent(pathname.slice(pathname.indexOf("/", 1) + 1));
         // The element comes with a later patch, and another one may take its place.
@@ -383,7 +415,7 @@
       let last = "", asked = false;
       const tell = () => {
         asked = false;
-        const now = JSON.stringify({ width: document.documentElement.clientWidth, height: innerHeight });
+        const now = JSON.stringify({ width: document.documentElement.clientWidth, height: innerHeight, touch: matchMedia("(pointer: coarse)").matches });
         if (now !== last) stream.dispatchEvent(new MessageEvent("screen", { data: (last = now) }));
       };
       const soon = () => { if (!asked) { asked = true; requestAnimationFrame(tell); } };

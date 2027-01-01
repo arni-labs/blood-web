@@ -1,0 +1,360 @@
+/// Solids for `Stage`: box, sphere, cylinder, cone, torus, plane, ring, capsule, the regular ones, and your own.
+/// Each has the corners, normals and picture places of three.js's geometry of that name.
+namespace game3d
+
+/// Numbers per corner: place 3, normal 3, picture place 2, colour 3.
+const CORNER: u64 = 11
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct Solid {
+    pub corners: Vec<f32> = []
+    pub index: Vec<u32> = []
+    /// Pairs of corners are lines, and not three a side.
+    pub lines: bool = false
+    /// The ball around it.
+    pub mid: Spot = Spot {}
+    pub reach: f64 = 0.0
+}
+
+pub fn Solid.count(s: Solid) -> u32 { (s.corners.len() / CORNER).to_u32() }
+
+pub fn Solid.corner(mut s: Solid, p: Spot, n: Spot, u: f64, v: f64, color: Hue = Hue {}) {
+    for x in [p.x, p.y, p.z, n.x, n.y, n.z, u, v, color.r, color.g, color.b] { s.corners.push(x.to_f32()) }
+}
+
+pub fn Solid.side(mut s: Solid, a: u32, b: u32, c: u32) {
+    s.index.push(a)
+    s.index.push(b)
+    s.index.push(c)
+}
+
+priv fn Solid.quad(mut s: Solid, a: u32, b: u32, c: u32, d: u32) {
+    s.side(a, b, d)
+    s.side(b, c, d)
+}
+
+pub fn Solid.place(s: Solid, i: u64) -> Spot {
+    let k = i * CORNER
+    spot(s.corners[k].to_f64(), s.corners[k + 1].to_f64(), s.corners[k + 2].to_f64())
+}
+
+/// Call it when the corners are in: it finds how far the solid reaches.
+pub fn Solid.done(move s: Solid) -> Solid {
+    let n = s.count().to_u64()
+    if n == 0 { return s }
+    let lo = s.place(0)
+    let hi = lo
+    for i in 1..n {
+        let p = s.place(i)
+        lo = spot(std.f64.min(lo.x, p.x), std.f64.min(lo.y, p.y), std.f64.min(lo.z, p.z))
+        hi = spot(std.f64.max(hi.x, p.x), std.f64.max(hi.y, p.y), std.f64.max(hi.z, p.z))
+    }
+    s.mid = lo.add(hi).scale(0.5)
+    let far = 0.0
+    for i in 0..n { far = std.f64.max(far, s.place(i).far2(s.mid)) }
+    s.reach = std.f64.sqrt(far)
+    s
+}
+
+priv fn three(places: [f64], i: u64) -> Spot { spot(places[i * 3], places[i * 3 + 1], places[i * 3 + 2]) }
+
+/// A solid of loose corners, three numbers each and three corners a side, lit flat.
+pub fn Solid.flat(places: [f64]) -> Solid {
+    let s = Solid {}
+    for i in 0..places.len() / 9 {
+        let p = [three(places, i * 3 + k) for k in 0..3]
+        let n = p[2].sub(p[1]).cross(p[0].sub(p[1])).norm()
+        for q in p {
+            s.index.push(s.count())
+            s.corner(q, n, 0.0, 0.0)
+        }
+    }
+    (move s).done()
+}
+
+/// Every normal anew from the sides around its corner.
+pub fn Solid.smoothed(move s: Solid) -> Solid {
+    let n = s.count().to_u64()
+    let sum: Vec<Spot> = [Spot {} for _ in 0..n]
+    for i in 0..s.index.len() / 3 {
+        let a = s.index[i * 3].to_u64()
+        let b = s.index[i * 3 + 1].to_u64()
+        let c = s.index[i * 3 + 2].to_u64()
+        let face = s.place(c).sub(s.place(b)).cross(s.place(a).sub(s.place(b)))
+        for k in [a, b, c] { sum[k] = sum[k].add(face) }
+    }
+    for i in 0..n {
+        let d = sum[i].norm()
+        s.corners[i * CORNER + 3] = d.x.to_f32()
+        s.corners[i * CORNER + 4] = d.y.to_f32()
+        s.corners[i * CORNER + 5] = d.z.to_f32()
+    }
+    s
+}
+
+/// The solid itself turned, moved or made larger: its corners, not the place of a thing that has it.
+pub fn Solid.posed(move s: Solid, p: Pose) -> Solid {
+    for i in 0..s.count().to_u64() {
+        let k = i * CORNER
+        let at = p.apply(s.place(i))
+        let c0 = p.column(1).cross(p.column(2))
+        let c1 = p.column(2).cross(p.column(0))
+        let c2 = p.column(0).cross(p.column(1))
+        let n = c0.scale(s.corners[k + 3].to_f64()).add(c1.scale(s.corners[k + 4].to_f64())).add(c2.scale(s.corners[k + 5].to_f64())).norm()
+        let six = [at.x, at.y, at.z, n.x, n.y, n.z]
+        for j in 0..6 { s.corners[k + j] = six[j].to_f32() }
+    }
+    (move s).done()
+}
+
+priv fn Solid.face(mut s: Solid, w: f64, h: f64, place: |f64, f64| -> Spot, n: Spot) {
+    let from = s.count()
+    for iy in 0..2 {
+        let y = iy.to_f64() * h - h / 2.0
+        for ix in 0..2 { s.corner(place(ix.to_f64() * w - w / 2.0, y), n, ix.to_f64(), 1.0 - iy.to_f64()) }
+    }
+    s.quad(from, from + 2, from + 3, from + 1)
+}
+
+pub fn Solid.cuboid(w: f64 = 1.0, h: f64 = 1.0, d: f64 = 1.0) -> Solid {
+    let s = Solid {}
+    s.face(d, h, { u, v => spot(w / 2.0, -v, -u) }, spot(1.0, 0.0, 0.0))
+    s.face(d, h, { u, v => spot(-w / 2.0, -v, u) }, spot(-1.0, 0.0, 0.0))
+    s.face(w, d, { u, v => spot(u, h / 2.0, v) }, spot(0.0, 1.0, 0.0))
+    s.face(w, d, { u, v => spot(u, -h / 2.0, -v) }, spot(0.0, -1.0, 0.0))
+    s.face(w, h, { u, v => spot(u, -v, d / 2.0) }, spot(0.0, 0.0, 1.0))
+    s.face(w, h, { u, v => spot(-u, -v, -d / 2.0) }, spot(0.0, 0.0, -1.0))
+    (move s).done()
+}
+
+/// It stands up and faces +z.
+pub fn Solid.plane(w: f64 = 1.0, h: f64 = 1.0) -> Solid {
+    let s = Solid {}
+    s.face(w, h, { u, v => spot(u, -v, 0.0) }, spot(0.0, 0.0, 1.0))
+    (move s).done()
+}
+
+pub fn Solid.sphere(radius: f64 = 1.0, around: u32 = 32, down: u32 = 16) -> Solid {
+    let s = Solid {}
+    for iy in 0..down + 1 {
+        let v = iy.to_f64() / down.to_f64()
+        let y = radius * std.f64.cos(v * std.f64.PI)
+        let r = std.f64.sqrt(std.f64.max(0.0, radius * radius - y * y))
+        let off = if iy == 0 { 0.5 / around.to_f64() } else if iy == down { -0.5 / around.to_f64() } else { 0.0 }
+        for ix in 0..around + 1 {
+            let u = ix.to_f64() / around.to_f64()
+            let p = spot(-r * std.f64.cos(u * 2.0 * std.f64.PI), y, r * std.f64.sin(u * 2.0 * std.f64.PI))
+            s.corner(p, p.norm(), u + off, 1.0 - v)
+        }
+    }
+    let row = around + 1
+    for iy in 0..down {
+        for ix in 0..around {
+            let a = iy * row + ix + 1
+            let b = iy * row + ix
+            let c = (iy + 1) * row + ix
+            let d = (iy + 1) * row + ix + 1
+            if iy != 0 { s.side(a, b, d) }
+            if iy != down - 1 { s.side(b, c, d) }
+        }
+    }
+    (move s).done()
+}
+
+pub fn Solid.cylinder(top: f64 = 1.0, bottom: f64 = 1.0, height: f64 = 1.0, around: u32 = 32, open: bool = false) -> Solid {
+    let s = Solid {}
+    let n = around.to_f64()
+    let half = height / 2.0
+    for y in 0..2 {
+        let v = y.to_f64()
+        let r = v * (bottom - top) + top
+        for x in 0..around + 1 {
+            let t = x.to_f64() / n * 2.0 * std.f64.PI
+            let sin = std.f64.sin(t)
+            let cos = std.f64.cos(t)
+            s.corner(spot(r * sin, -v * height + half, r * cos), spot(sin, (bottom - top) / height, cos).norm(), x.to_f64() / n, 1.0 - v)
+        }
+    }
+    for x in 0..around {
+        let b = around + 1 + x
+        if top > 0.0 { s.side(x, b, x + 1) }
+        if bottom > 0.0 { s.side(b, b + 1, x + 1) }
+    }
+    if !open {
+        for up in [true, false] {
+            let cap: (f64, f64) = if up { (top, 1.0) } else { (bottom, -1.0) }
+            if cap.0 <= 0.0 { continue }
+            let hub = s.count()
+            for _ in 0..around { s.corner(spot(0.0, half * cap.1, 0.0), spot(0.0, cap.1, 0.0), 0.5, 0.5) }
+            let rim = s.count()
+            for x in 0..around + 1 {
+                let t = x.to_f64() / n * 2.0 * std.f64.PI
+                let sin = std.f64.sin(t)
+                let cos = std.f64.cos(t)
+                s.corner(spot(cap.0 * sin, half * cap.1, cap.0 * cos), spot(0.0, cap.1, 0.0), cos * 0.5 + 0.5, sin * 0.5 * cap.1 + 0.5)
+            }
+            for x in 0..around {
+                if cap.1 > 0.0 { s.side(rim + x, rim + x + 1, hub + x) } else { s.side(rim + x + 1, rim + x, hub + x) }
+            }
+        }
+    }
+    (move s).done()
+}
+
+pub fn Solid.cone(radius: f64 = 1.0, height: f64 = 1.0, around: u32 = 32, open: bool = false) -> Solid { Solid.cylinder(0.0, radius, height, around, open) }
+
+/// A hoop around z: `radius` to the middle of a tube that is `tube` thick from its middle.
+pub fn Solid.torus(radius: f64, tube: f64, thick: u32 = 12, around: u32 = 48) -> Solid {
+    let s = Solid {}
+    for j in 0..thick + 1 {
+        let v = j.to_f64() / thick.to_f64() * 2.0 * std.f64.PI
+        for i in 0..around + 1 {
+            let u = i.to_f64() / around.to_f64() * 2.0 * std.f64.PI
+            let r = radius + tube * std.f64.cos(v)
+            let p = spot(r * std.f64.cos(u), r * std.f64.sin(u), tube * std.f64.sin(v))
+            s.corner(p, p.sub(spot(radius * std.f64.cos(u), radius * std.f64.sin(u), 0.0)).norm(), i.to_f64() / around.to_f64(), j.to_f64() / thick.to_f64())
+        }
+    }
+    let row = around + 1
+    for j in 1..thick + 1 {
+        for i in 1..around + 1 { s.quad(row * j + i - 1, row * (j - 1) + i - 1, row * (j - 1) + i, row * j + i) }
+    }
+    (move s).done()
+}
+
+/// A flat ring that faces +z.
+pub fn Solid.ring(inner: f64, outer: f64, around: u32 = 32) -> Solid {
+    let s = Solid {}
+    for r in [inner, outer] {
+        for i in 0..around + 1 {
+            let t = i.to_f64() / around.to_f64() * 2.0 * std.f64.PI
+            let x = r * std.f64.cos(t)
+            let y = r * std.f64.sin(t)
+            s.corner(spot(x, y, 0.0), spot(0.0, 0.0, 1.0), (x / outer + 1.0) / 2.0, (y / outer + 1.0) / 2.0)
+        }
+    }
+    for i in 0..around { s.quad(i, i + around + 1, i + around + 2, i + 1) }
+    (move s).done()
+}
+
+/// A rod with round ends. `height` is that of the rod alone.
+pub fn Solid.capsule(radius: f64 = 1.0, height: f64 = 1.0, cap: u32 = 4, around: u32 = 8) -> Solid {
+    let s = Solid {}
+    let arc = std.f64.PI / 2.0 * radius
+    let whole = 2.0 * arc + height
+    let last = cap * 2 + 1
+    for iy in 0..last + 1 {
+        let (y, r, ny, along): (f64, f64, f64, f64) = if iy <= cap {
+            let q = iy.to_f64() / cap.to_f64()
+            let a = q * std.f64.PI / 2.0
+            (-height / 2.0 - radius * std.f64.cos(a), radius * std.f64.sin(a), -radius * std.f64.cos(a), q * arc)
+        } else if iy == cap + 1 {
+            (height / 2.0, radius, 0.0, arc + height)
+        } else {
+            let q = (iy - cap - 1).to_f64() / cap.to_f64()
+            let a = q * std.f64.PI / 2.0
+            (height / 2.0 + radius * std.f64.sin(a), radius * std.f64.cos(a), radius * std.f64.sin(a), arc + height + q * arc)
+        }
+        let v = std.f64.max(0.0, std.f64.min(1.0, along / whole))
+        let off = if iy == 0 { 0.5 / around.to_f64() } else if iy == last { -0.5 / around.to_f64() } else { 0.0 }
+        for ix in 0..around + 1 {
+            let u = ix.to_f64() / around.to_f64()
+            let sin = std.f64.sin(u * std.f64.PI * 2.0)
+            let cos = std.f64.cos(u * std.f64.PI * 2.0)
+            s.corner(spot(-r * cos, y, r * sin), spot(-r * cos, ny, r * sin).norm(), u + off, v)
+        }
+        if iy > 0 {
+            let row = around + 1
+            for ix in 0..around {
+                let i = (iy - 1) * row + ix
+                let j = iy * row + ix
+                s.side(i, i + 1, j)
+                s.side(i + 1, j + 1, j)
+            }
+        }
+    }
+    (move s).done()
+}
+
+priv fn azimuth(p: Spot) -> f64 { std.f64.atan2(p.z, -p.x) }
+
+priv fn cut(q: [Spot], cols: u32, i: u32, j: u32) -> Spot {
+    let t = i.to_f64() / cols.to_f64()
+    let a = q[0].lerp(q[2], t)
+    if i == cols { a } else { a.lerp(q[1].lerp(q[2], t), j.to_f64() / (cols - i).to_f64()) }
+}
+
+/// The sides of `index` over `places`, each cut into `(detail + 1)` squared, out to a ball of `radius`.
+priv fn regular(places: [f64], index: [u32], radius: f64, detail: u32) -> Solid {
+    let s = Solid {}
+    let cols = detail + 1
+    for f in 0..index.len() / 3 {
+        let q = [three(places, index[f * 3 + k].to_u64()) for k in 0..3]
+        for i in 0..cols {
+            for j in 0..2 * (cols - i) - 1 {
+                let k = j / 2
+                let cuts = if j % 2 == 0 { [cut(q, cols, i, k + 1), cut(q, cols, i + 1, k), cut(q, cols, i, k)] } else { [cut(q, cols, i, k + 1), cut(q, cols, i + 1, k + 1), cut(q, cols, i + 1, k)] }
+                let p = [q.norm().scale(radius) for q in cuts]
+                let flat = p[2].sub(p[1]).cross(p[0].sub(p[1])).norm()
+                let mid = azimuth(p[0].add(p[1]).add(p[2]).scale(1.0 / 3.0))
+                let us = [{
+                    let u = azimuth(q) / 2.0 / std.f64.PI + 0.5
+                    if q.x == 0.0 && q.z == 0.0 { mid / 2.0 / std.f64.PI + 0.5 } else if mid < 0.0 && u == 1.0 { u - 1.0 } else { u }
+                } for q in p]
+                let hi = std.f64.max(us[0], std.f64.max(us[1], us[2]))
+                let lo = std.f64.min(us[0], std.f64.min(us[1], us[2]))
+                for c in 0..3 {
+                    let q = p[c]
+                    let u = if hi > 0.9 && lo < 0.1 && us[c] < 0.2 { us[c] + 1.0 } else { us[c] }
+                    let v = std.f64.atan2(-q.y, std.f64.sqrt(q.x * q.x + q.z * q.z)) / std.f64.PI + 0.5
+                    s.index.push(s.count())
+                    s.corner(q, if detail == 0 { flat } else { q.norm() }, u, 1.0 - v)
+                }
+            }
+        }
+    }
+    (move s).done()
+}
+
+pub fn Solid.octahedron(radius: f64 = 1.0, detail: u32 = 0) -> Solid {
+    regular([1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0], [
+        0, 2, 4, 0, 4, 3, 0, 3, 5, 0, 5, 2, 1, 2, 5, 1, 5, 3, 1, 3, 4, 1, 4, 2,
+    ], radius, detail)
+}
+
+pub fn Solid.icosahedron(radius: f64 = 1.0, detail: u32 = 0) -> Solid {
+    let t = (1.0 + std.f64.sqrt(5.0)) / 2.0
+    regular([
+        -1.0, t, 0.0, 1.0, t, 0.0, -1.0, -t, 0.0, 1.0, -t, 0.0, 0.0, -1.0, t, 0.0, 1.0, t,
+        0.0, -1.0, -t, 0.0, 1.0, -t, t, 0.0, -1.0, t, 0.0, 1.0, -t, 0.0, -1.0, -t, 0.0, 1.0,
+    ], [
+        0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
+        3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1,
+    ], radius, detail)
+}
+
+pub fn Solid.dodecahedron(radius: f64 = 1.0, detail: u32 = 0) -> Solid {
+    let t = (1.0 + std.f64.sqrt(5.0)) / 2.0
+    let r = 1.0 / t
+    regular([
+        -1.0, -1.0, -1.0, -1.0, -1.0, 1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0, 1.0,
+        0.0, -r, -t, 0.0, -r, t, 0.0, r, -t, 0.0, r, t, -r, -t, 0.0, -r, t, 0.0, r, -t, 0.0, r, t, 0.0,
+        -t, 0.0, -r, t, 0.0, -r, -t, 0.0, r, t, 0.0, r,
+    ], [
+        3, 11, 7, 3, 7, 15, 3, 15, 13, 7, 19, 17, 7, 17, 6, 7, 6, 15, 17, 4, 8, 17, 8, 10, 17, 10, 6,
+        8, 0, 16, 8, 16, 2, 8, 2, 10, 0, 12, 1, 0, 1, 18, 0, 18, 16, 6, 10, 2, 6, 2, 13, 6, 13, 15,
+        2, 16, 18, 2, 18, 3, 2, 3, 13, 18, 1, 9, 18, 9, 11, 18, 11, 3, 4, 14, 12, 4, 12, 0, 4, 0, 8,
+        11, 9, 5, 11, 5, 19, 11, 19, 7, 19, 5, 14, 19, 14, 4, 19, 4, 17, 1, 12, 14, 1, 14, 5, 1, 5, 9,
+    ], radius, detail)
+}
+
+/// The twelve edges of a box, as lines.
+pub fn Solid.box_edges(w: f64 = 1.0, h: f64 = 1.0, d: f64 = 1.0) -> Solid {
+    let s = Solid { lines: true }
+    let ends: [u32] = [0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5, 7, 0, 4, 1, 5, 2, 6, 3, 7]
+    for k in ends {
+        s.index.push(s.count())
+        s.corner(spot(if k & 1 == 0 { -w / 2.0 } else { w / 2.0 }, if k & 2 == 0 { -h / 2.0 } else { h / 2.0 }, if k & 4 == 0 { -d / 2.0 } else { d / 2.0 }), Spot {}, 0.0, 0.0)
+    }
+    (move s).done()
+}

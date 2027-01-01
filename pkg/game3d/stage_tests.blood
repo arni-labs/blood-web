@@ -1,0 +1,79 @@
+/// The numbers here come from three.js r186, run with the same arguments.
+namespace game3d
+
+priv fn near(a: f64, b: f64, by: f64 = 0.000001) -> bool { (a - b).abs() < by }
+priv fn near3(a: Spot, x: f64, y: f64, z: f64) -> bool { near(a.x, x) && near(a.y, y) && near(a.z, z) }
+
+priv fn part(s: Solid, from: u64, n: u64) -> f64 {
+    let sum = 0.0
+    let at = 0u64
+    for i in 0..s.count().to_u64() {
+        for k in 0..n {
+            sum += s.corners[i * CORNER + from + k].to_f64() * ((at % 97) + 1).to_f64()
+            at += 1
+        }
+    }
+    sum
+}
+
+priv fn same(s: Solid, corners: u32, sides: u64, places: f64, normals: f64, picture: f64, index: u64, reach: f64) -> bool {
+    let turns = 0u64
+    for i in 0..s.index.len() { turns += s.index[i].to_u64() * ((i % 97) + 1) }
+    s.count() == corners && s.index.len() == sides && turns == index
+        && near(part(s, 0, 3), places, 0.01) && near(part(s, 3, 3), normals, 0.01) && near(part(s, 6, 2), picture, 0.01)
+        && near(s.reach, reach, 0.0001)
+}
+
+test "every solid has the corners of three's" {
+    assert same(Solid.cuboid(1.5, 2.0, 0.5), 24, 36, -135.000, -144.000, 576.000, 10206, 1.2748)
+    assert same(Solid.plane(3.0, 2.0), 4, 6, -3.000, 30.000, 16.000, 36, 1.8028)
+    assert same(Solid.sphere(1.2, 12, 8), 117, 504, -407.435, -339.529, 5015.292, 1424466, 1.2000)
+    assert same(Solid.cylinder(0.25, 0.44, 3.2, 6), 40, 72, 215.368, 300.639, 1649.667, 60972, 1.6594)
+    assert same(Solid.cone(1.0, 2.0, 5), 23, 30, -621.646, -467.302, 541.941, 7020, 1.4709)
+    assert same(Solid.torus(5.9, 0.29, 9, 60), 610, 3240, 2075.777, -484.534, 29511.417, 48121614, 6.1900)
+    assert same(Solid.ring(0.54, 0.74, 17), 36, 102, -153.945, 1610.000, 1268.915, 93539, 0.7462)
+    assert same(Solid.capsule(0.27, 0.29, 4, 10), 110, 540, -14.308, -238.270, 5062.719, 1399599, 0.4150)
+    assert same(Solid.octahedron(0.85), 24, 24, -122.400, -249.415, 570.000, 4600, 0.8500)
+    assert same(Solid.icosahedron(1.3, 1), 240, 240, -265.628, -204.330, 12238.939, 1311569, 1.3000)
+    assert same(Solid.icosahedron(1.0), 60, 60, 63.379, -24.078, 2551.941, 71980, 1.0000)
+    assert same(Solid.dodecahedron(1.0), 108, 108, -115.896, -116.984, 4897.730, 311034, 1.0000)
+}
+
+test "a seed gives the same chance and the same hills as the kit" {
+    let d = Dice.new(409)
+    assert near(d.next(), 0.5031224826816469)
+    assert near(d.next(), 0.5442952900193632)
+    assert near(d.next(), 0.6199193969368935)
+    assert near(hills(466, -3.3, 7.25), 0.38878969039497896)
+    assert near(hills(466, 12.5, -0.4), 0.6487932563143476)
+    assert near(hills(466, 0.075 * -31.0, 0.075 * 22.0), 0.5188712689109101)
+}
+
+test "colours mix and lighten as three's do" {
+    assert shade("#79ad52", 0.14) == "#96bb7f"
+    assert shade("#b47453", -0.21) == "#a2684a"
+    let c = hue("#ffb64a").lighter(0.05)
+    assert near(c.r, 1.0) && near(c.g, 0.524917852081039) && near(c.b, 0.16847816983662778)
+    assert hue("#62badf").lighter(-0.07).hex() == "#5aacce"
+}
+
+test "a pose turns, sizes and moves as three's matrix" {
+    let at = spot(1.0, 2.0, 3.0)
+    let size = spot(2.0, 0.5, 1.5)
+    let v = spot(0.4, -0.6, 0.9)
+    assert near3(Pose.of(at, spot(0.3, -0.7, 1.1), size).apply(v), 0.6123395779310631, 2.1260012093853335, 4.544779302164153)
+    let q = Spin.between(spot(0.0, 1.0, 0.0), spot(1.0, 2.0, -1.0).norm())
+    assert near3(Pose.spun(at, q, size).apply(v), 1.7279889531057164, 1.9795875854768068, 4.4220110468942835)
+    let s = Spin.of(spot(0.3, -0.7, 1.1)).slerp(Spin.of(spot(-0.5, 0.2, 0.1)), 0.3)
+    assert near(s.x, -0.11970913466575275) && near(s.y, -0.22915901077799367) && near(s.z, 0.32976342140556475) && near(s.w, 0.907971341375775)
+}
+
+test "a finger points where three's ray goes" {
+    let s = Stage.new()
+    s.wide = 72.0
+    s.eye = spot(3.0, 9.0, 4.0)
+    s.look_at(spot(1.0, 2.0, -6.0))
+    assert near3(s.ray(0.3, -0.4, 1.6), 0.1935247225812848, -0.7334799336262143, -0.6515791346548178)
+    s.look(0.8, -0.3)
+    assert near3(s.ray(0.3, -0.4, 1.6), -0.3466875991295934, -0.5218985185799447, -0.7793777292903725)
+}

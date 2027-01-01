@@ -1,0 +1,597 @@
+/// A scene you build once and change as you play: things in groups, each a solid in a paint, under a sky with a sun.
+/// `draw` sends one frame. Equal things go to the GPU together, so hundreds cost a few draws.
+namespace game3d
+
+/// How a surface looks. Lit, unless it is `flat`.
+@derive(Eq, Show, Default, web.Wire)
+pub struct Paint {
+    pub color: Hue = Hue {}
+    /// The same colour in any light.
+    pub flat: bool = false
+    /// Light of its own, added to what falls on it.
+    pub glow: Hue = Hue { r: 0.0, g: 0.0, b: 0.0 }
+    /// A picture from `Stage.picture`, or -1. It repeats `across` and `up` times and starts at `from_x` and `from_y`.
+    pub picture: i64 = -1
+    pub across: f64 = 1.0
+    pub up: f64 = 1.0
+    pub from_x: f64 = 0.0
+    pub from_y: f64 = 0.0
+    /// The corners of the solid have colours of their own.
+    pub corners: bool = false
+    /// Drawn after the rest, from far to near, with what is behind it showing through by `opacity`.
+    pub clear: bool = false
+    pub opacity: f64 = 1.0
+    pub both_sides: bool = false
+    /// It covers what is behind it, and hides behind what is before it.
+    pub covers: bool = true
+    pub hides: bool = true
+}
+
+pub fn paint(hex: str) -> Paint { Paint { color: hue(hex) } }
+pub fn flat_paint(hex: str) -> Paint { Paint { color: hue(hex), flat: true } }
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct Node {
+    /// The group it is in. 0 is the scene.
+    pub parent: u64 = 0
+    pub at: Spot = Spot {}
+    /// In radians: first about x, then y, then z, each in the turned frame.
+    pub turn: Spot = Spot {}
+    /// Used in place of `turn` when it is there.
+    pub spin: Option<Spin> = .None
+    pub size: Spot = Spot { x: 1.0, y: 1.0, z: 1.0 }
+    /// Off for a whole group, all in it is gone.
+    pub seen: bool = true
+    /// -1 in a group.
+    pub solid: i64 = -1
+    pub paint: i64 = -1
+    pub casts: bool = false
+    pub takes: bool = false
+    /// Lower is drawn first.
+    pub order: i64 = 0
+    priv crowd: i64 = -1
+}
+
+/// Many of one solid in one paint: each has a place and a colour.
+@derive(Eq, Show, Default, web.Wire)
+struct Crowd {
+    rows: Vec<f32> = []
+    count: u64 = 0
+    fresh: bool = true
+}
+
+@derive(Eq, Show, Default, web.Wire)
+struct Picture { size: u32 = 0, rgba: Vec<u8> = [], smooth: bool = false, height: u32 = 0 }
+
+@derive(Eq, Show, Default, web.Wire)
+struct Bit { at: Spot = Spot {}, v: Spot = Spot {}, life: f64 = 0.0, size: f64 = 0.0, color: Hue = Hue {} }
+
+/// Left out, a part stays as it is.
+@derive(Eq, Show, Default)
+pub struct Sky {
+    pub top: str = ""
+    pub low: str = ""
+    pub sun: str = ""
+    pub ground: str = ""
+    /// The sun's: 1 is straight above, 0 at the edge; and its way around, in radians.
+    pub height: Option<f64> = .None
+    pub angle: Option<f64> = .None
+    /// From 45 % of it on, things fade into the sky; from there on they are gone.
+    pub fog: Option<f64> = .None
+    pub clouds: Option<bool> = .None
+    pub power: Option<f64> = .None
+}
+
+@derive(Eq, Show, web.Wire)
+pub struct Stage {
+    pub nodes: Vec<Node>
+    pub paints: Vec<Paint> = []
+    priv solids: Vec<Solid> = []
+    priv fresh: Vec<bool> = []
+    priv pictures: Vec<Picture> = []
+    priv shown_pictures: u64 = 0
+    priv crowds: Vec<Crowd> = []
+    priv poses: Vec<Pose> = []
+    priv stamps: Vec<u32> = []
+    priv stamp: u32 = 0
+    /// Where the camera is. `look_at` and `look` turn it.
+    pub eye: Spot = Spot {}
+    priv lens: Pose
+    /// Up and down, in degrees.
+    pub wide: f64 = 72.0
+    priv near: f64 = 0.05
+    priv end: f64 = 900.0
+    priv top: Hue = Hue {}
+    priv low: Hue = Hue {}
+    priv glow: Hue = Hue {}
+    priv sun_color: Hue = Hue {}
+    priv ground: Hue = Hue {}
+    priv to_sun: Spot = Spot {}
+    priv sun_power: f64 = 2.6
+    priv sky_power: f64 = 2.3
+    priv clouds: f64 = 1.0
+    priv fog: f64 = 140.0
+    /// Seconds so far: the clouds move by it.
+    pub time: f64 = 0.0
+    priv bits: Vec<Bit> = []
+    priv bits_node: u64 = 0
+    priv chance: u32 = 1
+    priv ready: bool = false
+}
+
+const MOST_BITS: u64 = 420
+const PROG_STAGE: u32 = 1
+const PROG_STAGE_SHADOW: u32 = 2
+const PROG_STAGE_SKY: u32 = 3
+const STAGE_ROWS: u32 = 2
+const ROW: u64 = 15
+const STAGE_SHADE: u32 = 1
+const STAGE_PICTURES: u32 = 10
+const STAGE_BUFS: u32 = 10
+
+pub fn Stage.new() -> Stage {
+    let s = Stage { nodes: [Node {}], lens: Pose.here() }
+    let c = Crowd {}
+    c.rows = [0.0 for _ in 0..MOST_BITS * ROW]
+    s.crowds.push(c)
+    let box = s.solid(Solid.cuboid())
+    let white = s.paint(Paint {})
+    s.nodes.push(Node { solid: box.to_i64(), paint: white.to_i64(), crowd: 0 })
+    s.bits_node = 1
+    s.sky(Sky { top: "#3f8fe8", low: "#cfeaff", sun: "#fff1d0", ground: "", height: .Some(0.6), angle: .Some(0.7) })
+    s.ground = hue("#a89a84")
+    s
+}
+
+pub fn Stage.solid(mut s: Stage, move solid: Solid) -> u64 {
+    s.solids.push(move solid)
+    s.fresh.push(true)
+    s.solids.len() - 1
+}
+
+/// Another shape in the place of one that was there: all that have it change with it.
+pub fn Stage.reshape(mut s: Stage, i: u64, move solid: Solid) {
+    s.solids[i] = move solid
+    s.fresh[i] = true
+}
+
+pub fn Stage.paint(mut s: Stage, move p: Paint) -> u64 {
+    s.paints.push(move p)
+    s.paints.len() - 1
+}
+
+/// A square picture of `size` by `size` from the colours that `pixels` made, top row first. It stays crisp.
+pub fn Stage.picture(mut s: Stage, size: u32, move rgba: Vec<u8>) -> i64 {
+    s.pictures.push(Picture { size, height: size, rgba: move rgba })
+    s.pictures.len().to_i64() - 1
+}
+
+/// Puts a node in. `s.nodes[id]` is it, to move, turn, hide or repaint at any time.
+pub fn Stage.add(mut s: Stage, move n: Node) -> u64 {
+    s.nodes.push(move n)
+    s.nodes.len() - 1
+}
+
+pub fn Stage.group(mut s: Stage, parent: u64 = 0, at: Spot = Spot {}) -> u64 { s.add(Node { parent, at }) }
+
+/// A thing that throws a shadow and takes the shadows of others.
+pub fn Stage.thing(mut s: Stage, parent: u64, solid: u64, paint: u64, at: Spot = Spot {}) -> u64 {
+    s.add(Node { parent, at, solid: solid.to_i64(), paint: paint.to_i64(), casts: true, takes: true })
+}
+
+/// Room for `most` of one solid in one paint. `put` places each.
+pub fn Stage.crowd(mut s: Stage, parent: u64, solid: u64, paint: u64, most: u64, shadows: bool = false) -> u64 {
+    let c = Crowd { count: most }
+    for _ in 0..most {
+        for x in [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0] { c.rows.push(x) }
+    }
+    s.crowds.push(move c)
+    s.add(Node { parent, solid: solid.to_i64(), paint: paint.to_i64(), casts: shadows, takes: shadows, crowd: s.crowds.len().to_i64() - 1 })
+}
+
+pub fn Stage.put(mut s: Stage, node: u64, i: u64, p: Pose) {
+    let c = s.nodes[node].crowd.to_u64()
+    for k in 0..12 { s.crowds[c].rows[i * ROW + k] = p.m[k].to_f32() }
+    s.crowds[c].fresh = true
+}
+
+pub fn Stage.tint(mut s: Stage, node: u64, i: u64, color: Hue) {
+    let c = s.nodes[node].crowd.to_u64()
+    s.crowds[c].rows[i * ROW + 12] = color.r.to_f32()
+    s.crowds[c].rows[i * ROW + 13] = color.g.to_f32()
+    s.crowds[c].rows[i * ROW + 14] = color.b.to_f32()
+    s.crowds[c].fresh = true
+}
+
+/// Only the first `n` of the crowd are there.
+pub fn Stage.crowd_size(mut s: Stage, node: u64, n: u64) {
+    let c = s.nodes[node].crowd.to_u64()
+    s.crowds[c].count = n
+}
+
+pub fn Stage.sky(mut s: Stage, k: Sky) {
+    let white = Hue {}
+    if k.top != "" { s.top = hue(k.top) }
+    if k.low != "" { s.low = hue(k.low) }
+    if k.sun != "" {
+        s.glow = hue(k.sun)
+        s.sun_color = s.glow
+    }
+    if k.ground != "" { s.ground = hue(k.ground).lerp(white, 0.35) }
+    if k.height is .Some(_) || k.angle is .Some(_) {
+        let a = k.angle ?? 0.7
+        let e = std.f64.min(1.0, std.f64.max(-0.2, k.height ?? 0.7)) * std.f64.PI / 2.0
+        s.to_sun = spot(std.f64.cos(e) * std.f64.cos(a), std.f64.sin(e), std.f64.cos(e) * std.f64.sin(a)).norm()
+    }
+    if k.power is .Some(p) {
+        s.sun_power = 2.6 * p
+        s.sky_power = 0.7 + 1.6 * p
+    }
+    if k.clouds is .Some(on) { s.clouds = if on { 1.0 } else { 0.0 } }
+    if k.fog is .Some(f) { s.fog = f }
+}
+
+/// Where chance starts: the clock, for a game that is new each time.
+pub fn Stage.seed(mut s: Stage, n: u32) { s.chance = n | 1 }
+
+/// A number from 0 up to 1.
+@overflow(wrap)
+pub fn Stage.random(mut s: Stage) -> f64 {
+    let a: u32 = s.chance ^ (s.chance << 13u32)
+    let b: u32 = a ^ (a >> 17u32)
+    s.chance = b ^ (b << 5u32)
+    s.chance.to_f64() / 4294967296.0
+}
+
+/// Sparks that fly from a place and fall.
+pub fn Stage.burst(mut s: Stage, at: Spot, hex: str, n: u64 = 14) {
+    let c = hue(hex)
+    for _ in 0..n {
+        if s.bits.len() >= MOST_BITS { break }
+        let from = spot(s.random() - 0.5, s.random() - 0.5, s.random() - 0.5).scale(0.6)
+        let v = spot(s.random() - 0.5, s.random() * 0.9 + 0.2, s.random() - 0.5).scale(5.0)
+        let life = 0.4 + s.random() * 0.5
+        let size = 0.06 + s.random() * 0.09
+        s.bits.push(Bit { at: at.add(from), v, life, size, color: c.lighter((s.random() - 0.5) * 0.16) })
+    }
+}
+
+/// Moves the clouds and the sparks on by `dt` seconds. Call it once a frame.
+pub fn Stage.step(mut s: Stage, dt: f64) {
+    s.time += dt
+    let left: Vec<Bit> = []
+    for b in s.bits {
+        let life = b.life - dt
+        if life <= 0.0 { continue }
+        let v = spot(b.v.x, b.v.y - 16.0 * dt, b.v.z)
+        left.push(Bit { at: b.at.add(v.scale(dt)), v, life, size: b.size, color: b.color })
+    }
+    s.bits = move left
+    for i in 0..s.bits.len() {
+        let b: Bit = s.bits[i].clone()
+        let size = b.size * std.f64.min(1.0, b.life * 4.0)
+        s.put(s.bits_node, i, Pose.of(b.at, Spot {}, spot(size, size, size)))
+        s.tint(s.bits_node, i, b.color)
+    }
+    s.crowd_size(s.bits_node, s.bits.len())
+}
+
+pub fn Stage.look_at(mut s: Stage, target: Spot) {
+    let back = s.eye.sub(target).norm()
+    let right = spot(0.0, 1.0, 0.0).cross(back).norm()
+    let up = back.cross(right)
+    s.lens = Pose { m: [right.x, up.x, back.x, 0.0, right.y, up.y, back.y, 0.0, right.z, up.z, back.z, 0.0] }
+}
+
+/// The camera turned `yaw` to the left and `pitch` up, in radians. At 0 it looks along -z.
+pub fn Stage.look(mut s: Stage, yaw: f64, pitch: f64) {
+    s.lens = Pose.spun(Spot {}, Spin.about(spot(0.0, 1.0, 0.0), yaw).mul(Spin.about(spot(1.0, 0.0, 0.0), pitch)), spot(1.0, 1.0, 1.0))
+}
+
+priv fn Stage.slope(s: Stage) -> f64 { std.f64.tan(s.wide * std.f64.PI / 360.0) }
+
+/// The direction from the eye through a point of the view: -1 to 1 from left to right and from below to above.
+pub fn Stage.ray(s: Stage, x: f64, y: f64, aspect: f64) -> Spot {
+    s.lens.apply(spot(x * s.slope() * aspect, y * s.slope(), -1.0)).norm()
+}
+
+/// Where a thing is in the scene, with all its groups.
+pub fn Stage.pose(s: Stage, node: u64) -> Pose {
+    let n: view Node = s.nodes[node]
+    let own = if n.spin is .Some(q) { Pose.spun(n.at, q, n.size) } else { Pose.of(n.at, n.turn, n.size) }
+    if node == 0 || n.parent == 0 { own } else { s.pose(n.parent).mul(own) }
+}
+
+priv fn Stage.settle(mut s: Stage, node: u64) {
+    if s.stamps[node] == s.stamp { return }
+    s.stamps[node] = s.stamp
+    let parent = s.nodes[node].parent
+    let n: view Node = s.nodes[node]
+    let own = if n.spin is .Some(q) { Pose.spun(n.at, q, n.size) } else { Pose.of(n.at, n.turn, n.size) }
+    if node != 0 && parent != 0 {
+        s.settle(parent)
+        s.poses[node] = s.poses[parent].mul(own)
+    } else {
+        s.poses[node] = own
+    }
+}
+
+priv fn Stage.in_sight(s: Stage, node: u64) -> bool {
+    let i = node
+    loop {
+        if !s.nodes[i].seen { return false }
+        if i == 0 { return true }
+        i = s.nodes[i].parent
+    }
+}
+
+/// One draw: some of the frame's rows, or a whole crowd.
+struct Run { solid: u64, paint: u64, takes: bool, flip: bool, crowd: i64, node: u64, first: u64, count: u64 }
+
+struct Glass { node: u64, order: i64, far: i64 }
+
+struct Frame { rows: Vec<f32>, count: u64 }
+
+priv fn Frame.row(mut f: Frame, p: Pose) {
+    for x in p.m { f.rows.push(x.to_f32()) }
+    for _ in 0..3 { f.rows.push(1.0) }
+    f.count += 1
+}
+
+/// What a run of equal things shares, in the order they are drawn in, and last the thing itself.
+priv fn key_of(order: i64, paint: i64, solid: i64, takes: bool, flip: bool, crowd: bool, node: u64) -> u64 {
+    (((order + 8).to_u64() & 15) << 60) | (paint.to_u64() << 46) | (solid.to_u64() << 32) | ((if takes { 4 } else { 0 }) | (if flip { 2 } else { 0 }) | (if crowd { 1 } else { 0 })) << 29 | node
+}
+
+const SAME: u64 = 18446744073172680704
+
+priv fn Stage.runs(s: Stage, mut f: Frame, mut keys: Vec<u64>) -> Vec<Run> {
+    keys.sort()
+    let out: Vec<Run> = []
+    let last: u64 = 0
+    for k in keys {
+        let node = k & 536870911
+        let n: view Node = s.nodes[node]
+        let more = out.len() > 0 && n.crowd < 0 && (k & SAME) == (last & SAME)
+        last = k
+        if more { out[out.len() - 1].count += 1 } else { out.push(s.run(f, node)) }
+        if n.crowd < 0 { f.row(s.poses[node]) }
+    }
+    out
+}
+
+priv fn Stage.run(s: Stage, f: Frame, node: u64) -> Run {
+    let n: view Node = s.nodes[node]
+    Run { solid: n.solid.to_u64(), paint: n.paint.to_u64(), takes: n.takes, flip: s.poses[node].flipped(), crowd: n.crowd, node, first: f.count, count: 1 }
+}
+
+priv fn floats(list: [f32]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(list.len() * 4)
+    for x in list { b.push_u32_le(std.f32.to_bits(x)) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// The canvas is empty again (`web.browser.on_fresh`): the next `draw` gives it everything anew.
+pub fn Stage.again(mut s: Stage) {
+    s.ready = false
+    s.shown_pictures = 0
+    for i in 0..s.fresh.len() { s.fresh[i] = true }
+    for i in 0..s.crowds.len() { s.crowds[i].fresh = true }
+}
+
+priv fn Stage.upload(mut s: Stage, mut g: web.GpuBuf) {
+    if !s.ready {
+        s.ready = true
+        g.create_program(PROG_STAGE, STAGE_VERT, STAGE_FRAG)
+        g.create_program(PROG_STAGE_SHADOW, STAGE_SHADOW_VERT, STAGE_SHADOW_FRAG)
+        g.create_frag_program(PROG_STAGE_SKY, STAGE_SKY_FRAG)
+        g.create_depth_fbo(STAGE_SHADE, STAGE_SHADE, 2048, 2048)
+        g.depth_compare(STAGE_SHADE)
+        g.create_picture(2, 1, 1, [255, 255, 255, 255], false, false, false, false)
+    }
+    while s.shown_pictures < s.pictures.len() {
+        let p: view Picture = s.pictures[s.shown_pictures]
+        // A picture's place counts from below.
+        let rows = std.bytes.Bytes.with_capacity(p.rgba.len())
+        let wide = p.size.to_u64() * 4
+        for y in 0..p.height.to_u64() {
+            let from = (p.height.to_u64() - 1 - y) * wide
+            rows.push_bytes(p.rgba[from..from + wide])
+        }
+        g.create_picture(STAGE_PICTURES + s.shown_pictures.to_u32(), p.size, p.height, rows.view_of(), true, p.smooth, true, true)
+        s.shown_pictures += 1
+    }
+    g.bind_vao(0)
+    for i in 0..s.solids.len() {
+        if !s.fresh[i] { continue }
+        s.fresh[i] = false
+        let id = STAGE_BUFS + i.to_u32() * 2
+        g.create_buffer(id, floats(s.solids[i].corners), false)
+        let index = std.bytes.Bytes.with_capacity(s.solids[i].index.len() * 4)
+        for n in s.solids[i].index { index.push_u32_le(n) }
+        g.create_index_buffer(id, index.view_of(), false)
+        g.bind_vao(id)
+        g.bind_attrib(id, 0, 3, 44, 0)
+        g.bind_attrib(id, 1, 3, 44, 12)
+        g.bind_attrib(id, 2, 2, 44, 24)
+        g.bind_attrib(id, 3, 3, 44, 32)
+        g.bind_vao(0)
+    }
+    for i in 0..s.crowds.len() {
+        if !s.crowds[i].fresh { continue }
+        s.crowds[i].fresh = false
+        g.create_buffer(STAGE_BUFS + 1 + i.to_u32() * 2, floats(s.crowds[i].rows), true)
+    }
+}
+
+/// Sixteen numbers down the columns, for `x`, `y`, `z` and `w` each from a row.
+priv fn rows4(a: [f64; 4], b: [f64; 4], c: [f64; 4], d: [f64; 4]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..4 {
+        for x in [a[i], b[i], c[i], d[i]] { out.push(x.to_f32()) }
+    }
+    out
+}
+
+priv fn row4(axis: Spot, from: Spot, by: f64, add: f64 = 0.0) -> [f64; 4] { [axis.x * by, axis.y * by, axis.z * by, add - axis.dot(from) * by] }
+
+priv fn Stage.send(s: Stage, mut g: web.GpuBuf, r: Run) {
+    let id = STAGE_BUFS + r.solid.to_u32() * 2
+    g.bind_vao(id)
+    let (buf, from): (u32, u32) = if r.crowd >= 0 { (STAGE_BUFS + 1 + r.crowd.to_u32() * 2, 0) } else { (STAGE_ROWS, r.first.to_u32() * 60) }
+    g.bind_attrib_instanced(buf, 4, 4, 60, from, 1)
+    g.bind_attrib_instanced(buf, 5, 4, 60, from + 16, 1)
+    g.bind_attrib_instanced(buf, 6, 4, 60, from + 32, 1)
+    g.bind_attrib_instanced(buf, 7, 3, 60, from + 48, 1)
+    let p = if r.crowd >= 0 { s.poses[r.node] } else { Pose.here() }
+    g.uniform_mat4("u_model", rows4([p.m[0], p.m[1], p.m[2], p.m[3]], [p.m[4], p.m[5], p.m[6], p.m[7]], [p.m[8], p.m[9], p.m[10], p.m[11]], [0.0, 0.0, 0.0, 1.0]))
+    let mode = if s.solids[r.solid].lines { web.GPU_LINES } else { web.GPU_TRIANGLES }
+    let count = if r.crowd >= 0 { s.crowds[r.crowd.to_u64()].count } else { r.count }
+    if count > 0 { g.draw_elements_instanced(mode, id, s.solids[r.solid].index.len().to_u32(), true, 0, count.to_u32()) }
+}
+
+priv fn yes(b: bool) -> f32 { if b { 1.0 } else { 0.0 } }
+
+priv fn Stage.dress(s: Stage, mut g: web.GpuBuf, r: Run) {
+    let p: view Paint = s.paints[r.paint]
+    let lines = s.solids[r.solid].lines
+    g.uniform_4fv("u_paint[0]", [
+        p.color.r.to_f32(), p.color.g.to_f32(), p.color.b.to_f32(), if p.clear { p.opacity.to_f32() } else { 1.0 },
+        p.glow.r.to_f32(), p.glow.g.to_f32(), p.glow.b.to_f32(), yes(!p.flat && !lines),
+        yes(p.picture >= 0), yes(p.corners), yes(r.takes), yes(p.both_sides),
+        p.across.to_f32(), p.up.to_f32(), p.from_x.to_f32(), p.from_y.to_f32(),
+    ])
+    g.uniform_1f("u_side", if r.flip { -1.0 } else { 1.0 })
+    g.bind_texture(1, if p.picture >= 0 { STAGE_PICTURES + p.picture.to_u32() } else { 2 }, "u_picture")
+    g.set_depth(p.hides, p.covers, false)
+}
+
+/// One frame on a canvas of `w` by `h`. `shake` moves the eye in this frame only.
+pub fn Stage.draw(mut s: Stage, mut g: web.GpuBuf, w: f32, h: f32, dpr: f32, shake: Spot = Spot {}) {
+    s.upload(mut g)
+    s.stamp += 1
+    while s.poses.len() < s.nodes.len() {
+        s.poses.push(Pose.here())
+        s.stamps.push(0)
+    }
+    for i in 0..s.nodes.len() { s.settle(i) }
+
+    let aspect = w.to_f64() / std.f64.max(1.0, h.to_f64())
+    let eye = s.eye.add(shake)
+    let right = s.lens.column(0)
+    let up = s.lens.column(1)
+    let back = s.lens.column(2)
+    let sy = s.slope()
+    let sx = sy * aspect
+    let mid = spot((s.eye.x / 4.0 + 0.5).floor() * 4.0, (s.eye.y / 4.0 + 0.5).floor() * 4.0, (s.eye.z / 4.0 + 0.5).floor() * 4.0)
+    let lamp = mid.add(s.to_sun.scale(110.0))
+    let lx = spot(0.0, 1.0, 0.0).cross(s.to_sun).norm()
+    let ly = s.to_sun.cross(lx)
+
+    let solid: Vec<u64> = []
+    let shade: Vec<u64> = []
+    let glass: Vec<Glass> = []
+    for i in 1..s.nodes.len() {
+        let n: view Node = s.nodes[i]
+        if n.solid < 0 || !s.in_sight(i) { continue }
+        let p = s.poses[i]
+        let crowd = n.crowd >= 0
+        let ball: view Solid = s.solids[n.solid.to_u64()]
+        let at = p.apply(ball.mid)
+        let reach = if crowd { 1000000.0 } else { ball.reach * p.largest() }
+        let flip = p.flipped()
+        let ink: view Paint = s.paints[n.paint.to_u64()]
+        if n.casts {
+            let d = at.sub(lamp)
+            if d.dot(lx).abs() <= 42.0 + reach && d.dot(ly).abs() <= 42.0 + reach {
+                shade.push(key_of(0, if ink.both_sides { 1 } else { 0 }, n.solid, false, flip, crowd, i))
+            }
+        }
+        let d = at.sub(eye)
+        let ahead = -d.dot(back)
+        if ahead < s.near - reach || ahead > s.end + reach { continue }
+        if d.dot(right).abs() > ahead * sx + reach * std.f64.sqrt(1.0 + sx * sx) || d.dot(up).abs() > ahead * sy + reach * std.f64.sqrt(1.0 + sy * sy) { continue }
+        if ink.clear { glass.push(Glass { node: i, order: n.order, far: (ahead * 65536.0).to_i64() }) } else { solid.push(key_of(n.order, n.paint, n.solid, n.takes, flip, crowd, i)) }
+    }
+    glass.sort_by() { a, b => if a.order != b.order { a.order.cmp(b.order) } else if a.far != b.far { b.far.cmp(a.far) } else { a.node.cmp(b.node) } }
+
+    let f = Frame { rows: [], count: 0 }
+    let dark = s.runs(mut f, mut shade)
+    let full = s.runs(mut f, mut solid)
+    let thin: Vec<Run> = []
+    for x in glass {
+        thin.push(s.run(f, x.node))
+        if s.nodes[x.node].crowd < 0 { f.row(s.poses[x.node]) }
+    }
+    g.bind_vao(0)
+    g.create_buffer(STAGE_ROWS, floats(f.rows), true)
+
+    g.bind_fbo(STAGE_SHADE)
+    g.viewport(0, 0, 2048, 2048)
+    g.set_blend(web.GPU_BLEND_NONE)
+    g.set_depth(true, true, true)
+    g.use_program(PROG_STAGE_SHADOW)
+    let lz = row4(s.to_sun, lamp, -2.0 / 219.0, -221.0 / 219.0)
+    g.uniform_mat4("u_sun", rows4(row4(lx, lamp, 1.0 / 42.0), row4(ly, lamp, 1.0 / 42.0), lz, [0.0, 0.0, 0.0, 1.0]))
+    for r in dark {
+        // The far side of a closed solid throws the shadow, so its near side never darkens itself.
+        g.set_cull(if s.paints[s.nodes[r.node].paint.to_u64()].both_sides { web.GPU_CULL_NONE } else if r.flip { web.GPU_CULL_BACK } else { web.GPU_CULL_FRONT })
+        s.send(mut g, r)
+    }
+
+    g.bind_fbo(0)
+    g.resize(w, h, dpr)
+    g.set_cull(web.GPU_CULL_NONE)
+    g.set_depth(true, true, true)
+    g.set_depth(false, false, false)
+    g.use_program(PROG_STAGE_SKY)
+    g.uniform_3f("u_right", (right.x * sx).to_f32(), (right.y * sx).to_f32(), (right.z * sx).to_f32())
+    g.uniform_3f("u_up", (up.x * sy).to_f32(), (up.y * sy).to_f32(), (up.z * sy).to_f32())
+    g.uniform_3f("u_ahead", (-back.x).to_f32(), (-back.y).to_f32(), (-back.z).to_f32())
+    color(mut g, "u_top", s.top)
+    color(mut g, "u_low", s.low)
+    color(mut g, "u_glow", s.glow)
+    g.uniform_3f("u_to_sun", s.to_sun.x.to_f32(), s.to_sun.y.to_f32(), s.to_sun.z.to_f32())
+    g.uniform_1f("u_time", s.time.to_f32())
+    g.uniform_1f("u_clouds", s.clouds.to_f32())
+    g.draw_fullscreen()
+
+    g.use_program(PROG_STAGE)
+    let depth = 1.0 / (s.near - s.end)
+    let ez = row4(back, eye, (s.end + s.near) * depth, 2.0 * s.end * s.near * depth)
+    g.uniform_mat4("u_eye", rows4(row4(right, eye, 1.0 / sx), row4(up, eye, 1.0 / sy), ez, row4(back, eye, -1.0)))
+    g.uniform_mat4("u_sun", rows4(row4(lx, lamp, 0.5 / 42.0, 0.5), row4(ly, lamp, 0.5 / 42.0, 0.5), row4(s.to_sun, lamp, -1.0 / 219.0, 0.5 - 110.5 / 219.0), [0.0, 0.0, 0.0, 1.0]))
+    g.uniform_4f("u_ahead", (-back.x).to_f32(), (-back.y).to_f32(), (-back.z).to_f32(), back.dot(eye).to_f32())
+    color(mut g, "u_sky", s.top.lerp(Hue {}, 0.55).scale(s.sky_power))
+    color(mut g, "u_ground", s.ground.scale(s.sky_power))
+    color(mut g, "u_light", s.sun_color.scale(s.sun_power))
+    g.uniform_3f("u_to_sun", s.to_sun.x.to_f32(), s.to_sun.y.to_f32(), s.to_sun.z.to_f32())
+    g.uniform_3f("u_fog", from_linear(s.low.r).to_f32(), from_linear(s.low.g).to_f32(), from_linear(s.low.b).to_f32())
+    g.uniform_3f("u_air", (s.fog * 0.45).to_f32(), s.fog.to_f32(), 1.0)
+    g.bind_texture(0, STAGE_SHADE, "u_shade")
+    for r in full {
+        s.dress(mut g, r)
+        g.set_cull(s.side_of(r, false))
+        s.send(mut g, r)
+    }
+    g.set_blend(web.GPU_BLEND_ALPHA)
+    for r in thin {
+        s.dress(mut g, r)
+        // What has two sides is drawn twice, so that its back shows through its front.
+        if s.paints[r.paint].both_sides {
+            g.set_cull(if r.flip { web.GPU_CULL_BACK } else { web.GPU_CULL_FRONT })
+            s.send(mut g, r)
+        }
+        g.set_cull(s.side_of(r, true))
+        s.send(mut g, r)
+    }
+    g.set_blend(web.GPU_BLEND_NONE)
+    g.bind_texture(0, 0, "")
+    g.bind_vao(0)
+}
+
+priv fn Stage.side_of(s: Stage, r: Run, one: bool) -> u8 {
+    if s.paints[r.paint].both_sides && !one { web.GPU_CULL_NONE } else if r.flip { web.GPU_CULL_FRONT } else { web.GPU_CULL_BACK }
+}
+
+priv fn color(mut g: web.GpuBuf, name: str, c: Hue) { g.uniform_3f(name, c.r.to_f32(), c.g.to_f32(), c.b.to_f32()) }

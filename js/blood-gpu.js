@@ -54,6 +54,8 @@ const OP_DELETE_VAO = 49;
 const OP_CREATE_SCENE_FBO_MS = 50;
 const OP_RESOLVE_FBO = 51;
 const OP_CREATE_TEXTURE_ENCODED = 52;
+const OP_CREATE_PICTURE = 53;
+const OP_DEPTH_COMPARE = 54;
 
 const ATTRIB_TYPES = [0x1406, 0x1401, 0x1400, 0x1403, 0x1402]; // FLOAT, UNSIGNED_BYTE, BYTE, UNSIGNED_SHORT, SHORT
 
@@ -494,6 +496,31 @@ export function applyGpu(canvas, bytes, onContextEvent) {
         if (st.currentVao === id) { gl.bindVertexArray(null); st.currentVao = 0; }
         gl.deleteVertexArray(vao);
         st.vaos.delete(id);
+      }
+    } else if (op === OP_CREATE_PICTURE) {
+      const id = u(), w = u(), h = u();
+      const rgba = blobRef();
+      const flags = bytes[p++], linear = (flags & 2) !== 0, mips = (flags & 8) !== 0;
+      const old = st.textures.get(id);
+      if (old) gl.deleteTexture(old.tex);
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, flags & 1 ? gl.SRGB8_ALPHA8 : gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+      if (mips) gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, linear ? gl.LINEAR : gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mips ? (linear ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST_MIPMAP_LINEAR) : (linear ? gl.LINEAR : gl.NEAREST));
+      const wrap = flags & 4 ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+      st.textures.set(id, { tex, w, h });
+    } else if (op === OP_DEPTH_COMPARE) {
+      const entry = st.textures.get(u());
+      if (entry) {
+        gl.bindTexture(gl.TEXTURE_2D, entry.tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       }
     } else if (op === OP_TEXTURE_MIPS) {
       const entry = st.textures.get(u());

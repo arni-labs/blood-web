@@ -52,3 +52,8 @@ test "what a sound says of itself is read whole" {
     let m = std.json.decode<Media>(r#"{"width":0,"height":0,"at":1.25,"long":30.5,"playing":true,"ended":false,"muted":false,"failed":false}"#)?
     assert m == Media { at: 1.25, long: 30.5, playing: true }
 }
+
+test "how the mouse turned and what kind of screen it is are read whole" {
+    assert std.json.decode<Look>(r#"{"held":true,"refused":false,"dx":-3.5,"dy":2}"#)? == Look { held: true, dx: -3.5, dy: 2.0 }
+    assert std.json.decode<Screen>(r#"{"width":390,"height":844,"touch":true}"#)? == Screen { width: 390, height: 844, touch: true }
+}

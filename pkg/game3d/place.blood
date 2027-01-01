@@ -1,0 +1,248 @@
+/// Places, turns and colours for `Stage`, in `f64`: a game counts in them, and only what goes to the GPU is `f32`.
+namespace game3d
+
+@derive(Copy, Eq, Show, web.Wire)
+pub struct Spot {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub z: f64 = 0.0
+}
+
+impl std.Default for Spot { fn default() -> Spot { Spot {} } }
+
+pub fn spot(x: f64, y: f64, z: f64) -> Spot { Spot { x, y, z } }
+
+pub fn Spot.add(a: Spot, b: Spot) -> Spot { spot(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn Spot.sub(a: Spot, b: Spot) -> Spot { spot(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn Spot.mul(a: Spot, b: Spot) -> Spot { spot(a.x * b.x, a.y * b.y, a.z * b.z) }
+pub fn Spot.scale(a: Spot, n: f64) -> Spot { spot(a.x * n, a.y * n, a.z * n) }
+pub fn Spot.dot(a: Spot, b: Spot) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn Spot.cross(a: Spot, b: Spot) -> Spot { spot(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+pub fn Spot.len(a: Spot) -> f64 { std.f64.sqrt(a.dot(a)) }
+/// The square of the distance: enough to compare by.
+pub fn Spot.far2(a: Spot, b: Spot) -> f64 { let d = a.sub(b); d.dot(d) }
+pub fn Spot.far(a: Spot, b: Spot) -> f64 { a.sub(b).len() }
+pub fn Spot.lerp(a: Spot, b: Spot, t: f64) -> Spot { spot(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t) }
+pub fn Spot.norm(a: Spot) -> Spot {
+    let n = a.len()
+    if n == 0.0 { a } else { a.scale(1.0 / n) }
+}
+
+/// A turn that is not three angles: one that follows a surface, or faces a place.
+@derive(Copy, Eq, Show, web.Wire)
+pub struct Spin {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub z: f64 = 0.0
+    pub w: f64 = 1.0
+}
+
+pub fn Spin.about(axis: Spot, angle: f64) -> Spin {
+    let s = std.f64.sin(angle / 2.0)
+    Spin { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: std.f64.cos(angle / 2.0) }
+}
+
+/// First about x, then y, then z, each in the turned frame: the same turn as `Node.turn`.
+pub fn Spin.of(turn: Spot) -> Spin {
+    Spin.about(spot(1.0, 0.0, 0.0), turn.x).mul(Spin.about(spot(0.0, 1.0, 0.0), turn.y)).mul(Spin.about(spot(0.0, 0.0, 1.0), turn.z))
+}
+
+/// The shortest turn that brings direction `from` to `to`, both of length 1.
+pub fn Spin.between(from: Spot, to: Spot) -> Spin {
+    let r = from.dot(to) + 1.0
+    let q = if r < 0.000000000000000222 {
+        if from.x.abs() > from.z.abs() { Spin { x: -from.y, y: from.x, z: 0.0, w: 0.0 } } else { Spin { x: 0.0, y: -from.z, z: from.y, w: 0.0 } }
+    } else {
+        let c = from.cross(to)
+        Spin { x: c.x, y: c.y, z: c.z, w: r }
+    }
+    q.norm()
+}
+
+pub fn Spin.mul(a: Spin, b: Spin) -> Spin {
+    Spin {
+        x: a.x * b.w + a.w * b.x + a.y * b.z - a.z * b.y,
+        y: a.y * b.w + a.w * b.y + a.z * b.x - a.x * b.z,
+        z: a.z * b.w + a.w * b.z + a.x * b.y - a.y * b.x,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }
+}
+
+pub fn Spin.norm(q: Spin) -> Spin {
+    let n = std.f64.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if n == 0.0 { return Spin {} }
+    Spin { x: q.x / n, y: q.y / n, z: q.z / n, w: q.w / n }
+}
+
+/// Part of the way from `a` to `b`, by the shorter way round.
+pub fn Spin.slerp(a: Spin, b: Spin, t: f64) -> Spin {
+    let dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+    let sign = if dot < 0.0 { -1.0 } else { 1.0 }
+    let near = dot * sign
+    let s = 1.0 - t
+    let u = t
+    if near < 0.9995 {
+        let angle = std.f64.acos(near)
+        let sin = std.f64.sin(angle)
+        s = std.f64.sin(s * angle) / sin
+        u = std.f64.sin(u * angle) / sin
+    }
+    Spin { x: a.x * s + b.x * u * sign, y: a.y * s + b.y * u * sign, z: a.z * s + b.z * u * sign, w: a.w * s + b.w * u * sign }.norm()
+}
+
+pub fn Spot.spun(a: Spot, q: Spin) -> Spot {
+    let t = spot(q.x, q.y, q.z).cross(a).scale(2.0)
+    a.add(t.scale(q.w)).add(spot(q.x, q.y, q.z).cross(t))
+}
+
+/// Where a thing stands, how it is turned and how large it is, as three rows of four.
+@derive(Copy, Eq, Show)
+pub struct Pose { pub m: [f64; 12] }
+
+impl web.Wire for Pose {
+    fn schema() -> u64 { web.wire_hash(web.FNV_OFFSET, "game3d.Pose") }
+    fn put(x: Pose, mut out: web.WireOut) {
+        for i in 0u64..12u64 { out.f64(x.m[i]) }
+    }
+    fn take(mut src: web.WireIn) -> Pose fails { web.WireError } {
+        let m: [f64; 12] = [0.0; 12]
+        for i in 0u64..12u64 { m[i] = src.f64()? }
+        Pose { m }
+    }
+}
+
+pub fn Pose.here() -> Pose { Pose { m: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0] } }
+
+/// `turn` is in radians: first about x, then y, then z, each in the turned frame.
+pub fn Pose.of(at: Spot, turn: Spot, size: Spot) -> Pose {
+    let a = std.f64.cos(turn.x)
+    let b = std.f64.sin(turn.x)
+    let c = std.f64.cos(turn.y)
+    let d = std.f64.sin(turn.y)
+    let e = std.f64.cos(turn.z)
+    let f = std.f64.sin(turn.z)
+    Pose { m: [
+        c * e * size.x, -c * f * size.y, d * size.z, at.x,
+        (a * f + b * e * d) * size.x, (a * e - b * f * d) * size.y, -b * c * size.z, at.y,
+        (b * f - a * e * d) * size.x, (b * e + a * f * d) * size.y, a * c * size.z, at.z,
+    ] }
+}
+
+pub fn Pose.spun(at: Spot, q: Spin, size: Spot) -> Pose {
+    Pose { m: [
+        (1.0 - 2.0 * (q.y * q.y + q.z * q.z)) * size.x, 2.0 * (q.x * q.y - q.w * q.z) * size.y, 2.0 * (q.x * q.z + q.w * q.y) * size.z, at.x,
+        2.0 * (q.x * q.y + q.w * q.z) * size.x, (1.0 - 2.0 * (q.x * q.x + q.z * q.z)) * size.y, 2.0 * (q.y * q.z - q.w * q.x) * size.z, at.y,
+        2.0 * (q.x * q.z - q.w * q.y) * size.x, 2.0 * (q.y * q.z + q.w * q.x) * size.y, (1.0 - 2.0 * (q.x * q.x + q.y * q.y)) * size.z, at.z,
+    ] }
+}
+
+/// `b` inside `a`.
+pub fn Pose.mul(a: Pose, b: Pose) -> Pose {
+    let out: [f64; 12] = [0.0; 12]
+    for r in 0u64..3u64 {
+        let k = r * 4
+        for c in 0u64..4u64 {
+            out[k + c] = a.m[k] * b.m[c] + a.m[k + 1] * b.m[4 + c] + a.m[k + 2] * b.m[8 + c]
+        }
+        out[k + 3] += a.m[k + 3]
+    }
+    Pose { m: out }
+}
+
+pub fn Pose.at(p: Pose) -> Spot { spot(p.m[3], p.m[7], p.m[11]) }
+
+pub fn Pose.apply(p: Pose, v: Spot) -> Spot {
+    spot(
+        p.m[0] * v.x + p.m[1] * v.y + p.m[2] * v.z + p.m[3],
+        p.m[4] * v.x + p.m[5] * v.y + p.m[6] * v.z + p.m[7],
+        p.m[8] * v.x + p.m[9] * v.y + p.m[10] * v.z + p.m[11],
+    )
+}
+
+/// A direction, without the place.
+pub fn Pose.along(p: Pose, v: Spot) -> Spot { p.apply(v).sub(p.at()) }
+
+fn Pose.column(p: Pose, i: u64) -> Spot { spot(p.m[i], p.m[4 + i], p.m[8 + i]) }
+
+/// It is turned inside out, as in a mirror.
+fn Pose.flipped(p: Pose) -> bool { p.column(0).cross(p.column(1)).dot(p.column(2)) < 0.0 }
+
+fn Pose.largest(p: Pose) -> f64 {
+    std.f64.sqrt(std.f64.max(p.column(0).dot(p.column(0)), std.f64.max(p.column(1).dot(p.column(1)), p.column(2).dot(p.column(2)))))
+}
+
+/// A colour in linear light, 0 to 1: what is mixed in it looks as it does in a lit scene.
+@derive(Copy, Eq, Show, web.Wire)
+pub struct Hue {
+    pub r: f64 = 1.0
+    pub g: f64 = 1.0
+    pub b: f64 = 1.0
+}
+
+impl std.Default for Hue { fn default() -> Hue { Hue {} } }
+
+priv fn nibble(c: u8) -> u64 {
+    if c >= 48 && c <= 57 { (c - 48).to_u64() } else if c >= 97 && c <= 102 { (c - 87).to_u64() } else if c >= 65 && c <= 70 { (c - 55).to_u64() } else { 0 }
+}
+
+priv fn to_linear(c: f64) -> f64 { if c < 0.04045 { c * 0.0773993808 } else { std.f64.pow(c * 0.9478672986 + 0.0521327014, 2.4) } }
+fn from_linear(c: f64) -> f64 { if c < 0.0031308 { c * 12.92 } else { 1.055 * std.f64.pow(c, 0.41666) - 0.055 } }
+
+/// The colour of `"#efab82"` or `"#fff"`.
+pub fn hue(hex: str) -> Hue {
+    Hue { r: channel(hex, 0), g: channel(hex, 1), b: channel(hex, 2) }
+}
+
+priv fn channel(hex: str, i: u64) -> f64 {
+    let n = if hex.len() == 4 { nibble(hex.byte(i + 1)) * 17 } else if hex.len() == 7 { nibble(hex.byte(i * 2 + 1)) * 16 + nibble(hex.byte(i * 2 + 2)) } else { 255 }
+    to_linear(n.to_f64() / 255.0)
+}
+
+pub fn Hue.lerp(a: Hue, b: Hue, t: f64) -> Hue { Hue { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t } }
+pub fn Hue.scale(a: Hue, n: f64) -> Hue { Hue { r: a.r * n, g: a.g * n, b: a.b * n } }
+
+/// The colour as a screen has it: red, green and blue, 0 to 255.
+pub fn Hue.bytes(c: Hue) -> [u8; 3] { [byte_of(c.r), byte_of(c.g), byte_of(c.b)] }
+
+priv fn byte_of(v: f64) -> u8 { std.f64.min(255.0, std.f64.max(0.0, from_linear(v) * 255.0)).round().to_u8() }
+
+pub fn Hue.hex(c: Hue) -> str {
+    let marks = "0123456789abcdef"
+    let out = "#"
+    for b in c.bytes() {
+        let n = b.to_u64()
+        out = "$out${marks[n / 16..n / 16 + 1]}${marks[n % 16..n % 16 + 1]}"
+    }
+    out
+}
+
+/// A lighter or darker colour: `n` from -1 to 1.
+pub fn shade(hex: str, n: f64) -> str { hue(hex).lerp(if n < 0.0 { hue("#000") } else { Hue {} }, n.abs()).hex() }
+
+priv fn hue_part(p: f64, q: f64, t: f64) -> f64 {
+    let u = if t < 0.0 { t + 1.0 } else if t > 1.0 { t - 1.0 } else { t }
+    if u < 1.0 / 6.0 { p + (q - p) * 6.0 * u } else if u < 0.5 { q } else if u < 2.0 / 3.0 { p + (q - p) * 6.0 * (2.0 / 3.0 - u) } else { p }
+}
+
+/// The colour of a hue, a strength and a lightness, each 0 to 1.
+pub fn Hue.hsl(h: f64, s: f64, l: f64) -> Hue {
+    let t = h - h.floor()
+    let sat = std.f64.min(1.0, std.f64.max(0.0, s))
+    let light = std.f64.min(1.0, std.f64.max(0.0, l))
+    if sat == 0.0 { return Hue { r: light, g: light, b: light } }
+    let p = if light <= 0.5 { light * (1.0 + sat) } else { light + sat - light * sat }
+    let q = 2.0 * light - p
+    Hue { r: hue_part(q, p, t + 1.0 / 3.0), g: hue_part(q, p, t), b: hue_part(q, p, t - 1.0 / 3.0) }
+}
+
+/// The same colour, lighter by `by`, or darker below 0.
+pub fn Hue.lighter(c: Hue, by: f64) -> Hue {
+    let hi = std.f64.max(c.r, std.f64.max(c.g, c.b))
+    let lo = std.f64.min(c.r, std.f64.min(c.g, c.b))
+    let l = (hi + lo) / 2.0
+    if hi == lo { return Hue.hsl(0.0, 0.0, l + by) }
+    let d = hi - lo
+    let s = if l <= 0.5 { d / (hi + lo) } else { d / (2.0 - hi - lo) }
+    let h = if hi == c.r { (c.g - c.b) / d + (if c.g < c.b { 6.0 } else { 0.0 }) } else if hi == c.g { (c.b - c.r) / d + 2.0 } else { (c.r - c.g) / d + 4.0 }
+    Hue.hsl(h / 6.0, s, l + by)
+}

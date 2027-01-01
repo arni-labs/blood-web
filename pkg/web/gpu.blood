@@ -75,6 +75,8 @@ pub const GPU_OP_DELETE_VAO: u8 = 49u8
 pub const GPU_OP_CREATE_SCENE_FBO_MS: u8 = 50u8
 pub const GPU_OP_RESOLVE_FBO: u8 = 51u8
 pub const GPU_OP_CREATE_TEXTURE_ENCODED: u8 = 52u8
+pub const GPU_OP_CREATE_PICTURE: u8 = 53u8
+pub const GPU_OP_DEPTH_COMPARE: u8 = 54u8
 
 pub const GPU_F32: u8 = 0u8
 pub const GPU_U8: u8 = 1u8
@@ -653,5 +655,27 @@ pub fn GpuBuf.create_texture_encoded(
     b.push_str_ref(mime)
     b.push_bytes_ref(bytes)
     b.ops.push_byte(flags)
+    b.count += 1u32
+}
+
+/// Creates a 2D texture whose bytes are screen colours (`srgb`), read as linear light in a shader.
+/// Without `linear` it stays crisp up close; `mips` keeps it calm far away.
+pub fn GpuBuf.create_picture(
+    mut b: GpuBuf, id: u32, w: u32, h: u32, rgba: [u8], srgb: bool, linear: bool, repeat: bool, mips: bool
+) {
+    b.ops.push_byte(GPU_OP_CREATE_PICTURE)
+    b.push_var(id)
+    b.push_var(w)
+    b.push_var(h)
+    b.push_bytes_ref(rgba)
+    b.ops.push_byte((if srgb { 1u8 } else { 0u8 }) | (if linear { 2u8 } else { 0u8 }) | (if repeat { 4u8 } else { 0u8 }) | (if mips { 8u8 } else { 0u8 }))
+    b.count += 1u32
+}
+
+/// Makes the depth texture of `create_depth_fbo` a `sampler2DShadow`: a shader asks if a depth is in the light
+/// and hears how much of the four nearest texels are. Call it once, after `create_depth_fbo`.
+pub fn GpuBuf.depth_compare(mut b: GpuBuf, depth_tex_id: u32) {
+    b.ops.push_byte(GPU_OP_DEPTH_COMPARE)
+    b.push_var(depth_tex_id)
     b.count += 1u32
 }
