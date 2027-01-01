@@ -127,6 +127,41 @@
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
 
+  function box(el, stream) {
+    let last = "";
+    const tell = () => {
+      const now = JSON.stringify({ width: el.clientWidth, height: el.clientHeight, full_width: el.scrollWidth, full_height: el.scrollHeight });
+      if (now !== last) stream.dispatchEvent(new MessageEvent("box", { data: (last = now) }));
+    };
+    const size = new ResizeObserver(tell), inside = new MutationObserver(tell);
+    size.observe(el);
+    inside.observe(el, { childList: true, characterData: true, subtree: true });
+    tell();
+    return () => { size.disconnect(); inside.disconnect(); };
+  }
+
+  // Where each thing stood after the last patch is where it slides from after this one, before the browser paints.
+  function slide(el, _, q) {
+    const ready = performance.now() + +q.get("after");
+    let was = new Map();
+    const look = () => {
+      const base = el.getBoundingClientRect(), now = new Map();
+      const still = performance.now() < ready || matchMedia("(prefers-reduced-motion: reduce)").matches;
+      for (const one of el.querySelectorAll("[data-slide]")) {
+        const r = one.getBoundingClientRect(), at = { x: r.left - base.left, y: r.top - base.top, lane: one.dataset.lane }, before = was.get(one.dataset.slide);
+        now.set(one.dataset.slide, at);
+        if (still) continue;
+        if (!before) one.animate([{ opacity: 0, transform: "scale(.98)" }, { opacity: 1, transform: "none" }], { duration: 220, easing: "ease-out" });
+        else if (before.lane !== at.lane) one.animate([{ transform: `translate(${before.x - at.x}px, ${before.y - at.y}px)` }, { transform: "none" }], { duration: 400, easing: "cubic-bezier(.2,.7,.2,1)" });
+      }
+      was = now;
+    };
+    const inside = new MutationObserver(look);
+    inside.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-slide", "data-lane"] });
+    look();
+    return () => inside.disconnect();
+  }
+
   (globalThis.__bwPorts ??= {}).browser = {
     async fetch(path, { method, body }) {
       const { pathname, searchParams: q } = new URL(path, "port:/");
@@ -137,10 +172,16 @@
       if (what === "origin") return text(location.origin);
       if (what === "back") { globalThis.__bwRouter?.back ? __bwRouter.back() : history.back(); return text(""); }
       if (what === "top") { scrollTo({ top: 0, behavior: "instant" }); return text(""); }
-      if (what === "into") {
+      if (what === "into" || what === "along") {
         // The patch that brings the element may not be on the page yet.
         let el;
         for (let n = 0; n < 30 && !(el = document.getElementById(name)); n++) await new Promise(requestAnimationFrame);
+        if (what === "along") {
+          let row = el?.parentElement;
+          while (row && !(row.scrollWidth > row.clientWidth && /auto|scroll|hidden/.test(getComputedStyle(row).overflowX))) row = row.parentElement;
+          if (row && row !== document.documentElement && row !== document.body) row.scrollLeft += el.getBoundingClientRect().left - row.getBoundingClientRect().left - row.clientLeft - q.get("px");
+          return text("", el ? 200 : 404);
+        }
         const smooth = q.get("smooth") === "true" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
         el?.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: q.get("block") });
         return text("", el ? 200 : 404);
@@ -179,6 +220,22 @@
         };
         find();
         stream.close = () => { cancelAnimationFrame(wait); look.disconnect(); if (foot) foot.remove(); };
+        return stream;
+      }
+      if (pathname.startsWith("/box/") || pathname.startsWith("/slide/")) {
+        const id = decodeURIComponent(pathname.slice(pathname.indexOf("/", 1) + 1)), watch = pathname.startsWith("/box/") ? box : slide;
+        // The element comes with a later patch, and another one may take its place.
+        let el, stop = () => {};
+        const find = () => {
+          const now = document.getElementById(id);
+          if (now === el) return;
+          stop();
+          stop = (el = now) ? watch(el, stream, q) : () => {};
+        };
+        const page = new MutationObserver(find);
+        page.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["id"] });
+        queueMicrotask(find);
+        stream.close = () => { page.disconnect(); stop(); };
         return stream;
       }
       if (path !== "/screen") { stream.close = () => {}; return stream; }

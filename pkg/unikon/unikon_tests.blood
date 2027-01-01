@@ -276,12 +276,13 @@ test "a query says words, a time, fields and any of several values, each as its 
 }
 
 test "a row says who made it and how it moved last" {
-    let page = read_page("{\"rows\":[{\"id\":\"a\",\"place\":\"open\",\"fields\":{\"starts\":1},\"title\":\"Call\",\"created\":5,\"by\":{\"id\":\"p\",\"name\":\"Ana\"},\"moved_by\":{\"id\":\"p\",\"name\":\"Ana’s agent\"},\"via\":\"agent:x\",\"fresh\":true}]}", Query { thing: "Slot" })?
-    assert page.rows[0].more == More { title: "Call", created: 5, made_by: Who { id: "p", name: "Ana" }, moved_by: Who { id: "p", name: "Ana’s agent" }, via: "agent:x", fresh: true }
+    let page = read_page("{\"rows\":[{\"id\":\"a\",\"place\":\"open\",\"fields\":{\"starts\":1},\"title\":\"Call\",\"created\":5,\"by\":{\"id\":\"p\",\"name\":\"Ana\"},\"moved_by\":{\"id\":\"p\",\"name\":\"Ana’s agent\"},\"via\":\"agent:x\",\"fresh\":true,\"asked\":true,\"waiting\":true}]}", Query { thing: "Slot" })?
+    assert page.rows[0].more == More { title: "Call", created: 5, made_by: Who { id: "p", name: "Ana" }, moved_by: Who { id: "p", name: "Ana’s agent" }, via: "agent:x", fresh: true, asked: true, waiting: true }
 }
 
 test "a history, a run and the app are read as the kit says them, and anything else is none" {
     let h = read_history("{\"ok\":true,\"moves\":[{\"at\":3,\"move\":\"book\",\"from\":\"open\",\"to\":\"booked\",\"via\":\"page\",\"by\":[{\"id\":\"p\",\"name\":\"you\"}]}],\"whole\":true,\"gap\":\"\"}")?
+    assert h.whole
     assert h.moves == [Moved { at: 3, name: "book", from: "open", to: "booked", via: "page", by: [Who { id: "p", name: "you" }] }]
     let r = read_run("{\"id\":\"r\",\"move\":\"draft\",\"state\":\"running\",\"line\":\"Reading\",\"started\":9,\"ended\":0,\"heard\":12,\"numbers\":{\"pages\":2}}")?
     assert r == Run { state: .Running, name: "draft", line: "Reading", started: 9, ended: 0, heard: 12, numbers: "{\"pages\":2}" }

@@ -75,6 +75,32 @@ pub fn on_screen<M>(mut v: web.View<M>, send: Screen -> M) {
     }
 }
 
+/// An element's own room in CSS pixels, without its borders, and how much its content takes: where `full_height` is the
+/// larger, some of it is cut off or scrolled.
+@derive(Copy, Eq, Show, Default, std.Json, web.Wire)
+pub struct Box { pub width: i64 = 0, pub height: i64 = 0, pub full_width: i64 = 0, pub full_height: i64 = 0 }
+
+/// Says how large the element with that id is, as soon as it is drawn and whenever that changes, while `draw` mentions
+/// it: for a chart as wide as its column, or a button that is there only when a text is cut off.
+pub fn on_box<M>(mut v: web.View<M>, id: str, send: Box -> M) {
+    web.net.events(mut v, "browser:box:$id", "port:browser/box/${web.percent_encode(id)}", events: ["box"]) { move ev =>
+        let words = if ev is .Event { data, .. } { data.clone() } else { "" }
+        send(match try { std.json.decode<Box>(words)? } { .Ok(b) => b, .Err(_) => Box {} })
+    }
+}
+
+/// Lets what is in the element with that id slide to its new place, while `draw` mentions it. Each thing that can move has
+/// a `data-slide` with its own name and a `data-lane` with the name of where it is: a card that goes to another lane
+/// slides there, and a new one fades in. In the first `after` milliseconds nothing does, as the page is still filling.
+/// For someone who asked for less motion nothing ever does.
+pub fn slide<M>(mut v: web.View<M>, id: str, after: i64 = 4000) {
+    if v.core.is_route() { return }
+    v.core.feat_mask = v.core.feat_mask | web.FEAT_NET
+    if !v.core.is_ssr() {
+        v.core.sse_decls.push(web.SseDecl { key: "browser:slide:$id", url: "port:browser/slide/${web.percent_encode(id)}?after=$after", events: [] })
+    }
+}
+
 /// Says that the element with that id is within `px` of what the person sees, while `draw` mentions it: put it at the
 /// end of a long list and draw more rows then. It says so once for each id, so give the end another one as the list
 /// grows: `"end-$shown"`.
@@ -100,6 +126,12 @@ pub fn to_top<M>(mut c: web.Cmds<M>) { c.fetch("browser:top", "port:browser/top"
 /// For someone who asked for less motion `smooth` is not.
 pub fn scroll_to<M>(mut c: web.Cmds<M>, id: str, smooth: bool = false, block: str = "start") {
     c.fetch("browser:into", "port:browser/into/${web.percent_encode(id)}?smooth=$smooth&block=$block")
+}
+
+/// Scrolls a row of tabs or pictures sideways, so that the element with that id stands `px` from its left end. The page
+/// stays where it is, and so does a row that has room for everything.
+pub fn scroll_along<M>(mut c: web.Cmds<M>, id: str, px: i64 = 0) {
+    c.fetch("browser:along", "port:browser/along/${web.percent_encode(id)}?px=$px")
 }
 
 /// Opens the `dialog` element with that id over the page. Escape closes it, and its part isn't told.

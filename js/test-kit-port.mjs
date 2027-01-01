@@ -17,6 +17,7 @@ const kit = {
   records: (thing) => (thing === "note" ? notes : come ? [rec] : []), more: (thing) => thing === "note" && notes.length < 5,
   next: () => { asks += 1; }, record: (_, id) => (id === "s1" ? rec : null), coming: () => !come,
   count: () => tally, who: (p) => p.name, history: async () => ({ ok: true, moves: [{ at: "2026-12-31T00:00:00Z", move: "book", from: "", to: "open", by: [{ id: "p", name: "Ana" }] }], whole: true, gap: "" }),
+  waiting: (thing, id) => thing === "slot" && id === "s1", why: (thing, r, name) => (name === "book" ? "" : `${name} is not possible while this ${thing} is ${r.place}.`),
   run: () => null, busy: (on) => did.push(["busy", on]), howItWorks: () => did.push(["how"]), route: (...a) => did.push(["route", ...a]),
   simulate: async ({ steps }) => (steps > 5 ? { ok: false, reason: "Too far.", wouldPass: "Fewer steps." } : { ok: true, forecast: { runs: [{ steps }] } }),
   open: async (url) => { did.push(["open", url]); return { ok: true }; },
@@ -42,7 +43,7 @@ const ask = async (path, body, type = "") => {
   await new Promise((r) => setTimeout(r));
   come = true; tally = 7;
   emit("change");
-  assert.deepEqual((await list).rows, [{ id: "s1", place: "open", title: "Call", fields: { starts: 1 }, can: ["book"], moved: Date.parse(rec.moved_at), created: Date.parse(rec.created_at), by: { id: "p", name: "Ana" }, moved_by: { id: "p", name: "Ana" }, via: "page", fresh: false }]);
+  assert.deepEqual((await list).rows, [{ id: "s1", place: "open", title: "Call", fields: { starts: 1 }, can: ["book"], moved: Date.parse(rec.moved_at), created: Date.parse(rec.created_at), by: { id: "p", name: "Ana" }, moved_by: { id: "p", name: "Ana" }, via: "page", fresh: false, asked: false, waiting: true }]);
   assert.equal(await count, 7);
   assert.equal((await ask("/list/slot?q=%7B%7D&id=s1")).rows.length, 1);
   assert.equal((await ask("/list/slot?q=%7B%7D&id=gone")).rows.length, 0);
@@ -89,6 +90,8 @@ const ask = async (path, body, type = "") => {
   await ask("/open", "https://example.org/a?b=1", "text/plain; charset=utf-8");
   await ask("/busy/true"); await ask("/busy/false"); await ask("/how");
   assert.deepEqual(did, [["move", "slot", "open_slot", [{ values: { label: "x" } }]], ["open", "https://example.org/a?b=1"], ["busy", true], ["busy", false], ["how"]]);
+  assert.equal(await ask("/why/slot/s1/drop"), "drop is not possible while this slot is open.");
+  assert.equal(await ask("/why/slot/s1/book"), "");
   assert.equal((await ask("/history/slot/s1")).moves[0].at, Date.parse("2026-12-31T00:00:00Z"));
   assert.equal(await ask("/run/slot/s1"), null);
   assert.deepEqual(await ask("/simulate", '{"steps":2}', "application/json"), { runs: [{ steps: 2 }] });

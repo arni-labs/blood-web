@@ -41,9 +41,10 @@
   const who = (p) => (p ? { id: p.id ?? "", name: kit.who(p) } : undefined);
   // A field without a value is left out, so that the page's struct has its own default there.
   const set = (fields) => Object.fromEntries(Object.entries(fields ?? {}).filter(([, value]) => value != null));
-  const row = (r) => ({
+  const row = (thing) => (r) => ({
     id: r.id, place: r.place, fields: set(r.fields), can: r.can, moved: at(r.moved_at),
     title: r.title ?? "", created: at(r.created_at), by: who(r.made_by), moved_by: who(r.moved_by), via: r.moved_via ?? "", fresh: !!r.fresh,
+    asked: !!r.asked, waiting: kit.waiting(thing, r.id),
   });
   const asked = (params) => JSON.parse(params.get("q") || "{}");
 
@@ -86,7 +87,7 @@
         kit.record(thing, id);
         await until(() => !kit.coming(thing, { id }));
         const one = kit.record(thing, id);
-        return json({ rows: one ? [row(one)] : [] });
+        return json({ rows: one ? [row(thing)(one)] : [] });
       }
       kit.records(thing, query);
       const room = +params.get("room");
@@ -99,7 +100,7 @@
         }
         return true;
       });
-      return json({ rows: kit.records(thing, query).map(row), more: kit.more(thing, query) });
+      return json({ rows: kit.records(thing, query).map(row(thing)), more: kit.more(thing, query) });
     },
     async count([thing], params) {
       const { places, where, find } = asked(params);
@@ -111,6 +112,7 @@
       const h = await kit.history(thing, id);
       return json({ ...h, moves: (h.moves ?? []).map((m) => ({ ...m, at: at(m.at), by: (m.by ?? []).map(who) })) });
     },
+    why: ([thing, id, name]) => json(kit.why(thing, kit.record(thing, id), name)),
     async simulate(_, __, request) {
       const a = await kit.simulate(request);
       return json(a.ok ? a.forecast : { reason: a.reason, would_pass: a.wouldPass }, a.ok ? 200 : 422);

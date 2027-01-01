@@ -68,6 +68,8 @@ pub struct History {
     pub why: str = ""
     /// What is missing, when only the later moves are kept.
     pub gap: str = ""
+    /// The moves begin with the one that made it.
+    pub whole: bool = false
 }
 
 /// Asks for every move the record went through. Its answer comes to `on_history(key)`.
@@ -92,10 +94,20 @@ priv fn read_history(body: str) -> History fails { std.json.Bad } {
         while people.next_elem()? is .Some(p) { by.push(read_who(p)?) }
         moves.push(Moved { at: m.i64_or("at", 0)?, name: m.str_or("move", "")?, from: m.str_or("from", "")?, to: m.str_or("to", "")?, via: m.str_or("via", "")?, by: move by })
     }
-    History { moves: move moves, gap: root.str_or("gap", "")?, why: root.str_or("reason", "")? }
+    History { moves: move moves, gap: root.str_or("gap", "")?, why: root.str_or("reason", "")?, whole: root.bool_or("whole", false)? }
 }
 
 fn read_who(c: std.json.Cursor) -> Who fails { std.json.Bad } { Who { id: c.str_or("id", "")?, name: c.str_or("name", "")? } }
+
+/// Asks why the person can't make a move on the record now, in the words that the kit's own keys have for it. Its answer
+/// comes to `on_why(key)`, and is `""` if nothing is in the way.
+pub fn Host.why<M>(h: Host, mut c: web.Cmds<M>, key: str, thing: str, id: str, name: str) {
+    if h is .Kit { c.fetch(key, "$PORT/why/${snake(thing)}/${web.percent_encode(id)}/${snake(name)}") }
+}
+
+pub fn on_why<M>(mut v: web.View<M>, key: str, send: (move str) -> M) {
+    v.on_fetch(key) { move r => send(if r is .Ok(reply) { try { std.json.decode<str>(reply.text())? } ?? "" } else { "" }) }
+}
 
 // ── What a move would lead to ────────────────────────────────────────────────
 

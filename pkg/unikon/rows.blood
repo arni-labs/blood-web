@@ -1,6 +1,6 @@
 /// Reads every host's records into one shape. This is the only place that knows how each writes them:
 ///
-///   Kit    {"id","place","title","fields","can","moved","created","by","moved_by","via","fresh"}
+///   Kit    {"id","place","title","fields","can","moved","created","by","moved_by","via","fresh","asked","waiting"}
 ///   Metal  {"id","status","row","updated"}
 ///   Node   {"id","position","fields":{"status",..,"updated"}}
 namespace unikon
@@ -33,6 +33,10 @@ pub struct More {
     pub via: str = ""
     /// It moved a moment ago, and not by this person's press.
     pub fresh: bool = false
+    /// UniKon has said what `can` holds. It asks once the record is on the screen: until then `can` is empty.
+    pub asked: bool = false
+    /// UniKon is asking the person about a move on it, over the page.
+    pub waiting: bool = false
 }
 
 /// A field of a record that holds a time, whichever way the app keeps it: milliseconds, the same as text, or
@@ -105,7 +109,7 @@ priv fn read_row(r: std.json.Cursor, q: Query) -> (Raw, bool) fails { std.json.B
 priv fn read_more(r: std.json.Cursor) -> More fails { std.json.Bad } {
     let made_by = if r.opt_field("by")? is .Some(w) { read_who(w)? } else { Who {} }
     let moved_by = if r.opt_field("moved_by")? is .Some(w) { read_who(w)? } else { Who {} }
-    More { title: r.str_or("title", "")?, created: r.i64_or("created", 0)?, made_by, moved_by, via: r.str_or("via", "")?, fresh: r.bool_or("fresh", false)? }
+    More { title: r.str_or("title", "")?, created: r.i64_or("created", 0)?, made_by, moved_by, via: r.str_or("via", "")?, fresh: r.bool_or("fresh", false)?, asked: r.bool_or("asked", false)?, waiting: r.bool_or("waiting", false)? }
 }
 
 priv fn passes(fields: std.json.Cursor, tests: Vec<Test>) -> bool fails { std.json.Bad } {
