@@ -1,0 +1,147 @@
+/// How someone writes numbers, money and dates in their language, as their browser says it.
+namespace web.browser
+
+/// The writing of one language. The browser gives it once, and from then on every number and date is written here.
+/// Before the browser has answered it is that of American English.
+@derive(Eq, Show, std.Json, web.Wire)
+pub struct Locale {
+    /// `"de-AT"`.
+    pub lang: str = "en-US"
+    /// `"AT"`: what the language says of the country, for an app that picks a currency by it.
+    pub country: str = "US"
+    pub numbers: Digits = Digits {}
+    /// How the currency that was asked for is written.
+    pub money: Money = Money {}
+    /// The 36 ways to name a day, by `Parts.shape`. Empty until the browser has answered.
+    pub days: Vec<DayShape> = []
+    /// Lists of 12 months or 7 weekdays from Sunday, which `days` points to.
+    pub names: Vec<Vec<str>> = []
+}
+
+@derive(Eq, Show, std.Json, web.Wire)
+pub struct Digits {
+    /// The ten digits when they aren't `0` to `9`.
+    pub ten: Vec<str> = []
+    pub point: str = "."
+    pub comma: str = ","
+    pub minus: str = "-"
+    /// How many digits stand together before the point, and in each group further left: 3 and 2 in Hindi.
+    pub first: i64 = 3
+    pub rest: i64 = 3
+    /// The fewest digits that are parted at all: 5 in Spanish, where 1234 stays whole.
+    pub least: i64 = 4
+}
+
+@derive(Eq, Show, std.Json, web.Wire)
+pub struct Money {
+    pub digits: Digits = Digits {}
+    /// How many places the currency has: 2 for dollars, 0 for yen.
+    pub places: i64 = 2
+    pub before: str = "$$"
+    pub after: str = ""
+    pub minus_before: str = "-$$"
+    pub minus_after: str = ""
+}
+
+/// `{w}`, `{d}`, `{m}` and `{y}` stand for the weekday, day, month and year, `{dd}` for a day of two digits.
+@derive(Eq, Show, std.Json, web.Wire)
+pub struct DayShape { pub text: str, pub weekdays: i64, pub months: i64 }
+
+/// How a weekday or month is named in a date.
+@derive(Copy, Eq, Show, web.Wire)
+pub enum Name { No, Short, Long }
+
+/// What a date says. `l.date(t, weekday: .Short, year: true)` is `"Tue, December 29, 2026"`.
+@derive(Copy, Eq, Show, web.Wire)
+pub struct Parts { pub weekday: Name = .No, pub day: bool = true, pub month: Name = .Long, pub year: bool = false }
+
+/// Asks how `lang` is written, or the browser's own language for `""` or one it doesn't know. `currency` is a code such
+/// as `"EUR"`; an unknown one is taken as dollars.
+pub fn ask_locale<M>(mut c: web.Cmds<M>, key: str, lang: str = "", currency: str = "USD") {
+    c.fetch(key, "port:browser/locale?lang=${web.percent_encode(lang)}&currency=${web.percent_encode(currency)}")
+}
+
+pub fn on_locale<M>(mut v: web.View<M>, key: str, send: (move Locale) -> M) {
+    v.on_fetch(key) { move r => send(decoded<Locale>(move r) ?? Locale {}) }
+}
+
+/// `1234567` is `"1,234,567"`, and with 2 `places` `"12,345.67"`.
+pub fn Locale.number(l: Locale, n: i64, places: i64 = 0) -> str {
+    let body = l.numbers.write(n, places)
+    if n < 0 { "${l.numbers.minus}$body" } else { move body }
+}
+
+/// Hundredths of the currency as money: `1250` is `"$12.50"`. A currency without places is rounded: `"¥13"`.
+pub fn Locale.cents(l: Locale, n: i64) -> str { l.priced(n, false) }
+
+/// The same, but a whole amount has no places: `1200` is `"$12"`.
+pub fn Locale.short_cents(l: Locale, n: i64) -> str { l.priced(n, true) }
+
+priv fn Locale.priced(l: Locale, n: i64, short: bool) -> str {
+    let m = l.money
+    let body = if m.places == 0 { m.digits.write(half_up(n), 0) }
+        else if short && n % 100 == 0 { m.digits.write(n / 100, 0) }
+        else { m.digits.write(if m.places == 3 { n * 10 } else { n }, if m.places == 3 { 3 } else { 2 }) }
+    if n < 0 { "${m.minus_before}$body${m.minus_after}" } else { "${m.before}$body${m.after}" }
+}
+
+priv fn half_up(n: i64) -> i64 { if n < 0 { (n - 50) / 100 } else { (n + 50) / 100 } }
+
+/// `"December 29"`, or what `parts` asks for, in the order and words of the language.
+pub fn Locale.date(l: Locale, t: Civil, parts: Parts = .{}) -> str {
+    let at = parts.shape().to_u64()
+    if at >= l.days.len() { return parts.american(t) }
+    let s = l.days[at]
+    s.text.replace("{w}", l.name(s.weekdays, t.weekday)).replace("{m}", l.name(s.months, t.month - 1))
+        .replace("{dd}", l.numbers.plain("${if t.day < 10 { "0" } else { "" }}${t.day}")).replace("{d}", l.numbers.plain("${t.day}")).replace("{y}", l.numbers.plain("${t.year}"))
+}
+
+priv fn Locale.name(l: Locale, list: i64, at: i64) -> str {
+    if list < 0 || list.to_u64() >= l.names.len() || at.to_u64() >= l.names[list.to_u64()].len() { return "" }
+    l.names[list.to_u64()][at.to_u64()].clone()
+}
+
+priv fn rank(n: Name) -> i64 { match n { .No => 0, .Short => 1, .Long => 2 } }
+
+// The order `js/blood-browser.js` makes them in.
+fn Parts.shape(p: Parts) -> i64 {
+    ((rank(p.weekday) * 2 + (if p.day { 1 } else { 0 })) * 3 + rank(p.month)) * 2 + (if p.year { 1 } else { 0 })
+}
+
+priv fn Parts.american(p: Parts, t: Civil) -> str {
+    let w = named(p.weekday, t.weekday_name())
+    let m = named(p.month, t.month_name())
+    let d = if p.day { "${t.day}" } else { "" }
+    if m == "" && !p.year { return spaced([d.clone(), w.clone()]) }
+    let date = spaced([m.clone(), d.clone()])
+    let full = if !p.year { move date } else if date == "" { "${t.year}" } else { "$date${if p.day { "," } else { "" }} ${t.year}" }
+    if w == "" { move full } else { "$w, $full" }
+}
+
+priv fn spaced(words: Vec<str>) -> str { std.text.join([w.clone() for w in words if w != ""], " ") }
+
+priv fn named(n: Name, full: str) -> str { match n { .No => "", .Short => full[0..3].clone(), .Long => full.clone() } }
+
+// The digits of `n` without its sign.
+priv fn Digits.write(g: Digits, n: i64, places: i64) -> str {
+    let all = "$n".replace("-", "")
+    while all.len().to_i64() <= places { all = "0$all" }
+    let whole = all.len().to_i64() - places
+    let out = ""
+    for i in 0..whole {
+        let left = whole - i
+        if i > 0 && whole >= g.least && left >= g.first && (left - g.first) % g.rest == 0 { out = "$out${g.comma}" }
+        let digit = all[i.to_u64()..i.to_u64() + 1].clone()
+        out = "$out${g.plain(digit)}"
+    }
+    if places == 0 { return move out }
+    let part = all[whole.to_u64()..all.len()].clone()
+    "$out${g.point}${g.plain(part)}"
+}
+
+priv fn Digits.plain(g: Digits, digits: str) -> str {
+    if g.ten.len() != 10 { return digits.clone() }
+    let out = ""
+    for b in std.bytes.of_str(digits) { out = "$out${if b >= '0' && b <= '9' { g.ten[(b - '0').to_u64()].clone() } else { "" }}" }
+    move out
+}

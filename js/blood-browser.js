@@ -45,6 +45,52 @@
     return { zone, here, now, hour12: !!Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hour12, month_first: monthFirst(), shifts };
   }
 
+  const DAYS = [undefined, "short", "long"], YEAR = 2023; // 1 January 2023 is a Sunday.
+  // What stands between the digits, and how they are grouped.
+  function digits(f, ten) {
+    const parts = f.formatToParts(-123456789), of = (type) => parts.find((p) => p.type === type)?.value;
+    const whole = parts.filter((p) => p.type === "integer").map((p) => [...p.value].length);
+    const least = [4, 5, 6].find((n) => f.formatToParts(10 ** (n - 1)).some((p) => p.type === "group"));
+    const tenth = f.formatToParts(0.5).find((p) => p.type === "decimal")?.value;
+    return { ten, point: tenth ?? ".", comma: of("group") ?? "", minus: around(f, -1)[0], first: whole.at(-1), rest: whole.at(-2) ?? 3, least: least ?? 99 };
+  }
+  // What stands before the first digit of `n` and after the last.
+  function around(f, n) {
+    const parts = f.formatToParts(n), number = (p) => p.type === "integer" || p.type === "fraction";
+    const text = (some) => some.map((p) => p.value).join("");
+    return [text(parts.slice(0, parts.findIndex(number))), text(parts.slice(parts.findLastIndex(number) + 1))];
+  }
+  function locale(asked, currency) {
+    let lang = asked || navigator.language || "en-US";
+    try { new Intl.Locale(lang); } catch { lang = navigator.language || "en-US"; }
+    const plain = new Intl.NumberFormat(lang, { useGrouping: false }), ten = [...Array(10).keys()].map((n) => plain.format(n));
+    let money;
+    try { money = new Intl.NumberFormat(lang, { style: "currency", currency }); } catch { money = new Intl.NumberFormat(lang, { style: "currency", currency: "USD" }); }
+    const names = [], known = new Map();
+    const list = (all) => {
+      const key = all.join("\n");
+      if (!known.has(key)) known.set(key, names.push(all) - 1);
+      return known.get(key);
+    };
+    const days = [];
+    for (const weekday of DAYS) for (const day of [undefined, "numeric"]) for (const month of DAYS) for (const year of [undefined, "numeric"]) {
+      if (!weekday && !day && !month && !year) { days.push({ text: "", weekdays: -1, months: -1 }); continue; }
+      const f = new Intl.DateTimeFormat(lang, { calendar: "gregory", timeZone: "UTC", weekday, day, month, year });
+      const said = (m, d) => f.formatToParts(Date.UTC(YEAR, m, d)), one = (parts, type) => parts.find((p) => p.type === type)?.value ?? "";
+      days.push({
+        text: said(0, 1).map((p) => ({ weekday: "{w}", day: plain.format(1) === p.value ? "{d}" : "{dd}", month: "{m}", year: "{y}" })[p.type] ?? p.value).join(""),
+        weekdays: weekday ? list([1, 2, 3, 4, 5, 6, 7].map((d) => one(said(0, d), "weekday"))) : -1,
+        months: month ? list([...Array(12).keys()].map((m) => one(said(m, 1), "month"))) : -1,
+      });
+    }
+    const [before, after] = around(money, 1), [minus_before, minus_after] = around(money, -1);
+    const western = ten.join("") === "0123456789" ? [] : ten;
+    return {
+      lang, country: new Intl.Locale(lang).maximize().region ?? "", numbers: digits(new Intl.NumberFormat(lang), western),
+      money: { digits: digits(money, western), places: money.resolvedOptions().maximumFractionDigits, before, after, minus_before, minus_after }, days, names,
+    };
+  }
+
   async function copy(value) {
     try { await navigator.clipboard.writeText(value); return true; } catch { /* the older way */ }
     const box = document.createElement("textarea");
@@ -67,6 +113,7 @@
       const { pathname, searchParams: q } = new URL(path, "port:/");
       const [, what, name] = pathname.split("/").map(decodeURIComponent);
       if (what === "clock") return json(clock(q.get("zone"), +q.get("from"), +q.get("to")));
+      if (what === "locale") return json(locale(q.get("lang"), q.get("currency")));
       if (what === "zones") return json([...new Set([...(Intl.supportedValuesOf?.("timeZone") ?? []), "UTC"])].sort());
       if (what === "origin") return text(location.origin);
       if (what === "top") { scrollTo({ top: 0, behavior: "instant" }); return text(""); }
