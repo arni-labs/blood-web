@@ -37,7 +37,7 @@ void main() {
 }
 """
 
-/// `u_paint`: colour and opacity; glow and if it is lit; if it has a picture, corner colours, takes shadow, has two sides;
+/// `u_paint`: colour and opacity; glow and if it is lit, below 0 if it is not filmed either; if it has a picture, corner colours, takes shadow, has two sides;
 /// how its picture repeats and where it starts.
 const STAGE_FRAG: str = """
 #version 300 es
@@ -88,7 +88,8 @@ void main() {
     vec3 sun = clamp(dot(n, u_to_sun), 0.0, 1.0) * u_light * (u_paint[2].z > 0.0 ? shade : 1.0);
     light = (sun + mix(u_ground, u_sky, 0.5 * n.y + 0.5)) * 0.3183098861837907 * c.rgb + u_paint[1].rgb;
   }
-  light = screen(film(light));
+  if (u_paint[1].a >= 0.0) light = film(light);
+  light = screen(light);
   if (u_air.z > 0.0) light = mix(light, u_fog, smoothstep(u_air.x, u_air.y, v_far));
   o = vec4(light, c.a);
 }

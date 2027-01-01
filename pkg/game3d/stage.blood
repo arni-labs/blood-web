@@ -8,6 +8,8 @@ pub struct Paint {
     pub color: Hue = Hue {}
     /// The same colour in any light.
     pub flat: bool = false
+    /// Flat, and on the screen exactly this colour: the film look of the scene leaves it alone.
+    pub pure: bool = false
     /// Light of its own, added to what falls on it.
     pub glow: Hue = Hue { r: 0.0, g: 0.0, b: 0.0 }
     /// A picture from `Stage.picture`, or -1. It repeats `across` and `up` times and starts at `from_x` and `from_y`.
@@ -462,7 +464,7 @@ priv fn Stage.dress(s: Stage, mut g: web.GpuBuf, r: Run) {
     let lines = s.solids[r.solid].lines
     g.uniform_4fv("u_paint[0]", [
         p.color.r.to_f32(), p.color.g.to_f32(), p.color.b.to_f32(), if p.clear { p.opacity.to_f32() } else { 1.0 },
-        p.glow.r.to_f32(), p.glow.g.to_f32(), p.glow.b.to_f32(), yes(!p.flat && !lines),
+        p.glow.r.to_f32(), p.glow.g.to_f32(), p.glow.b.to_f32(), if p.pure { -1.0 } else { yes(!p.flat && !lines) },
         yes(p.picture >= 0), yes(p.corners), yes(r.takes), yes(p.both_sides),
         p.across.to_f32(), p.up.to_f32(), p.from_x.to_f32(), p.from_y.to_f32(),
     ])
