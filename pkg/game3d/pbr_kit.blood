@@ -267,21 +267,40 @@ layout(location=0) in vec3 a_pos;
 layout(location=1) in vec3 a_norm;
 layout(location=2) in vec2 a_uv;
 layout(location=3) in vec4 a_tangent;
+layout(location=4) in vec4 a_joints;
+layout(location=5) in vec4 a_weights;
 uniform mat4 u_vp;
 uniform mat4 u_model;
 uniform mat4 u_light_vp;
+uniform int u_skinned;
+uniform mat4 u_bones[72];
 out vec3 v_wpos;
 out vec3 v_wnorm;
 out vec2 v_uv;
 out vec4 v_wtan;
 out vec4 v_lpos;
 void main() {
-    vec4 wp = u_model * vec4(a_pos, 1.0);
+    vec4 lp = vec4(a_pos, 1.0);
+    vec3 ln = a_norm;
+    vec3 lt = a_tangent.xyz;
+    if (u_skinned != 0) {
+        int j0 = clamp(int(a_joints.x + 0.5), 0, 71);
+        int j1 = clamp(int(a_joints.y + 0.5), 0, 71);
+        int j2 = clamp(int(a_joints.z + 0.5), 0, 71);
+        int j3 = clamp(int(a_joints.w + 0.5), 0, 71);
+        mat4 sm = a_weights.x * u_bones[j0] + a_weights.y * u_bones[j1]
+                + a_weights.z * u_bones[j2] + a_weights.w * u_bones[j3];
+        lp = sm * lp;
+        mat3 snm = mat3(sm);
+        ln = snm * ln;
+        lt = snm * lt;
+    }
+    vec4 wp = u_model * lp;
     mat3 nm = mat3(u_model);
     v_wpos = wp.xyz;
-    v_wnorm = normalize(nm * a_norm);
+    v_wnorm = normalize(nm * ln);
     v_uv = a_uv;
-    v_wtan = vec4(normalize(nm * a_tangent.xyz), a_tangent.w);
+    v_wtan = vec4(normalize(nm * lt), a_tangent.w);
     v_lpos = u_light_vp * wp;
     gl_Position = u_vp * wp;
 }
@@ -291,10 +310,24 @@ pub const PBR_GLB_SHADOW_VERT: str = """
 #version 300 es
 precision highp float;
 layout(location=0) in vec3 a_pos;
+layout(location=4) in vec4 a_joints;
+layout(location=5) in vec4 a_weights;
 uniform mat4 u_light_vp;
 uniform mat4 u_model;
+uniform int u_skinned;
+uniform mat4 u_bones[72];
 void main() {
-    gl_Position = u_light_vp * u_model * vec4(a_pos, 1.0);
+    vec4 lp = vec4(a_pos, 1.0);
+    if (u_skinned != 0) {
+        int j0 = clamp(int(a_joints.x + 0.5), 0, 71);
+        int j1 = clamp(int(a_joints.y + 0.5), 0, 71);
+        int j2 = clamp(int(a_joints.z + 0.5), 0, 71);
+        int j3 = clamp(int(a_joints.w + 0.5), 0, 71);
+        mat4 sm = a_weights.x * u_bones[j0] + a_weights.y * u_bones[j1]
+                + a_weights.z * u_bones[j2] + a_weights.w * u_bones[j3];
+        lp = sm * lp;
+    }
+    gl_Position = u_light_vp * u_model * lp;
 }
 """
 
@@ -392,6 +425,7 @@ pub fn draw_glb_scene_shadow(mut g: web.GpuBuf, prog_shadow: u32, asset: GlbGpuA
     if !asset.loaded || asset.parts.len() == 0u64 { return }
     g.use_program(prog_shadow)
     g.uniform_mat4("u_light_vp", light_vp.m)
+    g.uniform_1i("u_skinned", 0i32)
     for i in 0u64..asset.parts.len() {
         let p = asset.parts[i]
         let m = root_model.mul(p.world_mat)
@@ -404,11 +438,34 @@ pub fn draw_glb_scene_shadow(mut g: web.GpuBuf, prog_shadow: u32, asset: GlbGpuA
     g.set_cull(web.GPU_CULL_BACK)
 }
 
-/// Draws an uploaded `GlbGpuAsset` with full metallic-roughness PBR, normal maps, and 16-tap PCF shadows.
-pub fn draw_glb_scene_pbr(
-    mut g: web.GpuBuf, prog_pbr: u32, asset: GlbGpuAsset, root_model: Mat4, fm: FrameMats, light: PbrLight
+/// Draws a skinned or node-animated `GlbGpuAsset` into the currently bound shadow-map FBO (`GlbPose` from `GlbAnimator.eval`).
+pub fn draw_glb_animated_shadow(
+    mut g: web.GpuBuf, prog_shadow: u32, asset: GlbGpuAsset, pose: GlbPose, root_model: Mat4, light_vp: Mat4
 ) {
     if !asset.loaded || asset.parts.len() == 0u64 { return }
+    g.use_program(prog_shadow)
+    g.uniform_mat4("u_light_vp", light_vp.m)
+    for i in 0u64..asset.parts.len() {
+        let p = asset.parts[i]
+        if p.skin_idx >= 0i32 && p.skin_idx.to_u64() < pose.skin_palettes.len() {
+            g.uniform_1i("u_skinned", 1i32)
+            g.uniform_mat4("u_model", root_model.m)
+            g.uniform_mat4v("u_bones[0]", pose.skin_palettes[p.skin_idx.to_u64()])
+        } else {
+            g.uniform_1i("u_skinned", 0i32)
+            let nw = if p.node_idx >= 0i32 && p.node_idx.to_u64() < pose.world_mats.len() { pose.world_mats[p.node_idx.to_u64()] } else { p.world_mat }
+            g.uniform_mat4("u_model", root_model.mul(nw).m)
+        }
+        g.set_cull(if p.mat.double_sided { web.GPU_CULL_NONE } else { web.GPU_CULL_BACK })
+        g.bind_vao(p.vao_id)
+        g.draw_elements(web.GPU_TRIANGLES, p.ibo_id, p.index_count, true, 0u32)
+    }
+    g.uniform_1i("u_skinned", 0i32)
+    g.bind_vao(0u32)
+    g.set_cull(web.GPU_CULL_BACK)
+}
+
+priv fn bind_pbr_glb_light(mut g: web.GpuBuf, prog_pbr: u32, fm: FrameMats, light: PbrLight) {
     g.use_program(prog_pbr)
     g.uniform_mat4("u_vp", fm.vp.m)
     g.uniform_mat4("u_light_vp", fm.light_vp.m)
@@ -439,22 +496,57 @@ pub fn draw_glb_scene_pbr(
         g.uniform_4fv("u_pt_pos[0]", ppos)
         g.uniform_4fv("u_pt_col[0]", pcol)
     }
+}
 
+priv fn draw_pbr_part(mut g: web.GpuBuf, p: GlbGpuPart) {
+    g.uniform_4f("u_base_factor", p.mat.base_color.x, p.mat.base_color.y, p.mat.base_color.z, p.mat.base_alpha)
+    g.uniform_4f("u_mr_norm_alpha", p.mat.metallic, p.mat.roughness, p.mat.normal_scale, p.mat.alpha_cutoff)
+    g.uniform_3f("u_emissive_factor", p.mat.emissive.x, p.mat.emissive.y, p.mat.emissive.z)
+    g.bind_texture(0u32, p.base_tex_id, "u_base_tex")
+    g.bind_texture(1u32, p.normal_tex_id, "u_normal_tex")
+    g.bind_texture(2u32, p.mr_tex_id, "u_mr_tex")
+    g.bind_texture(3u32, p.emissive_tex_id, "u_emissive_tex")
+    g.set_cull(if p.mat.double_sided { web.GPU_CULL_NONE } else { web.GPU_CULL_BACK })
+    g.bind_vao(p.vao_id)
+    g.draw_elements(web.GPU_TRIANGLES, p.ibo_id, p.index_count, true, 0u32)
+}
+
+/// Draws an uploaded static `GlbGpuAsset` with full metallic-roughness PBR, HDRI IBL, and PCSS shadows.
+pub fn draw_glb_scene_pbr(
+    mut g: web.GpuBuf, prog_pbr: u32, asset: GlbGpuAsset, root_model: Mat4, fm: FrameMats, light: PbrLight
+) {
+    if !asset.loaded || asset.parts.len() == 0u64 { return }
+    bind_pbr_glb_light(mut g, prog_pbr, fm, light)
+    g.uniform_1i("u_skinned", 0i32)
     for i in 0u64..asset.parts.len() {
         let p = asset.parts[i]
-        let m = root_model.mul(p.world_mat)
-        g.uniform_mat4("u_model", m.m)
-        g.uniform_4f("u_base_factor", p.mat.base_color.x, p.mat.base_color.y, p.mat.base_color.z, p.mat.base_alpha)
-        g.uniform_4f("u_mr_norm_alpha", p.mat.metallic, p.mat.roughness, p.mat.normal_scale, p.mat.alpha_cutoff)
-        g.uniform_3f("u_emissive_factor", p.mat.emissive.x, p.mat.emissive.y, p.mat.emissive.z)
-        g.bind_texture(0u32, p.base_tex_id, "u_base_tex")
-        g.bind_texture(1u32, p.normal_tex_id, "u_normal_tex")
-        g.bind_texture(2u32, p.mr_tex_id, "u_mr_tex")
-        g.bind_texture(3u32, p.emissive_tex_id, "u_emissive_tex")
-        g.set_cull(if p.mat.double_sided { web.GPU_CULL_NONE } else { web.GPU_CULL_BACK })
-        g.bind_vao(p.vao_id)
-        g.draw_elements(web.GPU_TRIANGLES, p.ibo_id, p.index_count, true, 0u32)
+        g.uniform_mat4("u_model", root_model.mul(p.world_mat).m)
+        draw_pbr_part(mut g, p)
     }
+    g.bind_vao(0u32)
+    g.set_cull(web.GPU_CULL_BACK)
+}
+
+/// Draws an animated/skinned `GlbGpuAsset` using `pose` from `GlbAnimator.eval()` (supports BOTH GPU skinning & rigid animated nodes).
+pub fn draw_glb_animated_pbr(
+    mut g: web.GpuBuf, prog_pbr: u32, asset: GlbGpuAsset, pose: GlbPose, root_model: Mat4, fm: FrameMats, light: PbrLight
+) {
+    if !asset.loaded || asset.parts.len() == 0u64 { return }
+    bind_pbr_glb_light(mut g, prog_pbr, fm, light)
+    for i in 0u64..asset.parts.len() {
+        let p = asset.parts[i]
+        if p.skin_idx >= 0i32 && p.skin_idx.to_u64() < pose.skin_palettes.len() {
+            g.uniform_1i("u_skinned", 1i32)
+            g.uniform_mat4("u_model", root_model.m)
+            g.uniform_mat4v("u_bones[0]", pose.skin_palettes[p.skin_idx.to_u64()])
+        } else {
+            g.uniform_1i("u_skinned", 0i32)
+            let nw = if p.node_idx >= 0i32 && p.node_idx.to_u64() < pose.world_mats.len() { pose.world_mats[p.node_idx.to_u64()] } else { p.world_mat }
+            g.uniform_mat4("u_model", root_model.mul(nw).m)
+        }
+        draw_pbr_part(mut g, p)
+    }
+    g.uniform_1i("u_skinned", 0i32)
     g.bind_vao(0u32)
     g.set_cull(web.GPU_CULL_BACK)
 }

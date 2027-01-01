@@ -1,0 +1,261 @@
+/// Data-driven Pure-Blood Multi-Biome Sculpted 3D Terrain Engine (MIT, inspired by Vespera's
+/// data-driven world presets + `game3d` triplanar PBR shaders).
+///
+/// Replaces single-island hardcoding and prevents flat floating checkerboard slabs or box walls.
+/// Supports 5 sculpted biomes out of the box (`BIOME_CANYON`, `BIOME_ALPINE`, `BIOME_COASTAL`,
+/// `BIOME_DUNE`, `BIOME_COURTYARD`) with continuous analytical heightfields, slope-blended
+/// stratified cliff rock vs mottled meadow/dirt/sand/snow, meandering trails/valleys, and
+/// exact player/camera/prop grounding. Zero JS, `caps: []`.
+namespace game3d
+
+pub const BIOME_CANYON: u32 = 0u32
+pub const BIOME_ALPINE: u32 = 1u32
+pub const BIOME_COASTAL: u32 = 2u32
+pub const BIOME_DUNE: u32 = 3u32
+pub const BIOME_COURTYARD: u32 = 4u32
+
+@derive(Copy, Eq, Show, web.Wire)
+pub struct TerrainField {
+    pub biome: u32 = 0u32
+    pub seed: u32 = 7u32
+    pub half_extent: f32 = 64.0f32
+    pub base_amp: f32 = 3.5f32
+    pub cliff_amp: f32 = 26.0f32
+    pub valley_width: f32 = 11.5f32
+    pub trail_amp: f32 = 6.5f32
+    pub trail_freq: f32 = 0.055f32
+    pub snow_line: f32 = 999.0f32
+    pub grass_col: Vec3 = Vec3 { x: 0.24f32, y: 0.42f32, z: 0.16f32 }
+    pub rock_col: Vec3 = Vec3 { x: 0.42f32, y: 0.34f32, z: 0.28f32 }
+    pub path_col: Vec3 = Vec3 { x: 0.56f32, y: 0.45f32, z: 0.32f32 }
+    pub accent_col: Vec3 = Vec3 { x: 0.86f32, y: 0.88f32, z: 0.92f32 }
+}
+
+pub fn TerrainField.new(biome: u32, seed: u32 = 7u32, half_extent: f32 = 64.0f32) -> TerrainField {
+    if biome == BIOME_CANYON {
+        TerrainField {
+            biome, seed, half_extent,
+            base_amp: 2.2f32, cliff_amp: 28.0f32, valley_width: 10.5f32,
+            trail_amp: 6.2f32, trail_freq: 0.052f32, snow_line: 999.0f32,
+            grass_col: vec3(0.24f32, 0.39f32, 0.19f32),
+            rock_col: vec3(0.46f32, 0.34f32, 0.27f32),
+            path_col: vec3(0.55f32, 0.44f32, 0.33f32),
+            accent_col: vec3(0.32f32, 0.44f32, 0.24f32),
+        }
+    } else if biome == BIOME_ALPINE {
+        TerrainField {
+            biome, seed, half_extent,
+            base_amp: 4.0f32, cliff_amp: 34.0f32, valley_width: 18.0f32,
+            trail_amp: 8.0f32, trail_freq: 0.042f32, snow_line: 16.5f32,
+            grass_col: vec3(0.21f32, 0.40f32, 0.16f32),
+            rock_col: vec3(0.34f32, 0.35f32, 0.39f32),
+            path_col: vec3(0.48f32, 0.41f32, 0.31f32),
+            accent_col: vec3(0.88f32, 0.91f32, 0.96f32),
+        }
+    } else if biome == BIOME_DUNE {
+        TerrainField {
+            biome, seed, half_extent,
+            base_amp: 4.8f32, cliff_amp: 22.0f32, valley_width: 16.0f32,
+            trail_amp: 9.0f32, trail_freq: 0.048f32, snow_line: 999.0f32,
+            grass_col: vec3(0.68f32, 0.52f32, 0.31f32),
+            rock_col: vec3(0.56f32, 0.34f32, 0.23f32),
+            path_col: vec3(0.76f32, 0.60f32, 0.38f32),
+            accent_col: vec3(0.42f32, 0.36f32, 0.22f32),
+        }
+    } else if biome == BIOME_COURTYARD {
+        TerrainField {
+            biome, seed, half_extent,
+            base_amp: 3.2f32, cliff_amp: 18.0f32, valley_width: 17.0f32,
+            trail_amp: 4.0f32, trail_freq: 0.040f32, snow_line: 999.0f32,
+            grass_col: vec3(0.22f32, 0.41f32, 0.15f32),
+            rock_col: vec3(0.44f32, 0.42f32, 0.38f32),
+            path_col: vec3(0.60f32, 0.54f32, 0.44f32),
+            accent_col: vec3(0.30f32, 0.46f32, 0.20f32),
+        }
+    } else {
+        // BIOME_COASTAL
+        TerrainField {
+            biome: BIOME_COASTAL, seed, half_extent,
+            base_amp: 3.0f32, cliff_amp: 14.0f32, valley_width: 15.0f32,
+            trail_amp: 5.0f32, trail_freq: 0.045f32, snow_line: 999.0f32,
+            grass_col: vec3(0.22f32, 0.44f32, 0.17f32),
+            rock_col: vec3(0.38f32, 0.36f32, 0.34f32),
+            path_col: vec3(0.76f32, 0.68f32, 0.48f32),
+            accent_col: vec3(0.30f32, 0.50f32, 0.22f32),
+        }
+    }
+}
+
+priv fn tf_sstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = clampf((x - e0) / maxf(e1 - e0, 0.0001f32), 0.0f32, 1.0f32)
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+
+priv fn tf_vnoise(x: f32, z: f32) -> f32 {
+    let ix = std.f32.floor(x)
+    let iz = std.f32.floor(z)
+    let fx = x - ix
+    let fz = z - iz
+    let ux = fx * fx * (3.0f32 - 2.0f32 * fx)
+    let uz = fz * fz * (3.0f32 - 2.0f32 * fz)
+    let a = hash2(ix, iz)
+    let b = hash2(ix + 1.0f32, iz)
+    let c = hash2(ix, iz + 1.0f32)
+    let d = hash2(ix + 1.0f32, iz + 1.0f32)
+    lerpf(lerpf(a, b, ux), lerpf(c, d, ux), uz)
+}
+
+priv fn tf_fbm(x: f32, z: f32) -> f32 {
+    let n0 = tf_vnoise(x, z)
+    let n1 = tf_vnoise(x * 2.03f32 + 13.7f32, z * 2.01f32 + 7.3f32)
+    let n2 = tf_vnoise(x * 4.07f32 + 29.1f32, z * 4.09f32 + 19.4f32)
+    let n3 = tf_vnoise(x * 8.11f32 + 51.3f32, z * 8.07f32 + 41.9f32)
+    n0 * 0.50f32 + n1 * 0.26f32 + n2 * 0.15f32 + n3 * 0.09f32
+}
+
+priv fn tf_ridged(x: f32, z: f32) -> f32 {
+    let a = 1.0f32 - absf(tf_vnoise(x, z) * 2.0f32 - 1.0f32)
+    let b = 1.0f32 - absf(tf_vnoise(x * 2.13f32 + 9.4f32, z * 2.09f32 + 17.2f32) * 2.0f32 - 1.0f32)
+    let c = 1.0f32 - absf(tf_vnoise(x * 4.21f32 + 23.1f32, z * 4.17f32 + 31.8f32) * 2.0f32 - 1.0f32)
+    a * a * 0.55f32 + b * b * 0.30f32 + c * c * 0.15f32
+}
+
+/// Centerline X of the canyon/valley path at world Z.
+pub fn TerrainField.trail_x(tf: TerrainField, z: f32) -> f32 {
+    let ph = (tf.seed % 97u32).to_f32() * 0.17f32
+    std.f32.sin(z * tf.trail_freq + ph) * tf.trail_amp
+        + std.f32.cos(z * tf.trail_freq * 0.47f32 + ph * 1.3f32) * (tf.trail_amp * 0.45f32)
+}
+
+/// Continuous analytical ground elevation at `(x, z)` for physics, camera, props, and mesh generation.
+pub fn TerrainField.height_at(tf: TerrainField, x: f32, z: f32) -> f32 {
+    let sx = (tf.seed % 131u32).to_f32() * 3.1f32
+    let sz = ((tf.seed / 7u32) % 131u32).to_f32() * 2.7f32
+    let f = tf_fbm(x * 0.032f32 + sx, z * 0.032f32 + sz)
+    let r = tf_ridged(x * 0.026f32 + sx * 0.5f32, z * 0.026f32 + sz * 0.5f32)
+
+    if tf.biome == BIOME_CANYON {
+        // Winding sunlit gorge floor + stepped sedimentary cliff walls + subtle side alcoves
+        let cx = tf.trail_x(z)
+        let dx = absf(x - cx)
+        let edge_noise = (tf_fbm(x * 0.065f32 + sx, z * 0.065f32 + sz) - 0.5f32) * 5.8f32
+        let d_eff = maxf(0.0f32, dx + edge_noise)
+        // Wide gentle walkable valley floor (d < valley_width * 0.65), rising into terraced cliffs
+        let wall_t = tf_sstep(tf.valley_width * 0.55f32, tf.valley_width * 2.45f32, d_eff)
+        let raw_wall = wall_t * tf.cliff_amp * (0.58f32 + 0.62f32 * r)
+        // Sedimentary rock benching (natural canyon terraces!)
+        let terrace = std.f32.sin(raw_wall * 0.65f32) * 0.85f32 * wall_t
+        let floor_undul = (f - 0.5f32) * tf.base_amp * (1.0f32 - 0.45f32 * tf_sstep(0.0f32, 4.5f32, 4.5f32 - dx))
+        let gentle_slope = clampf((12.0f32 - z) * 0.045f32, -1.2f32, 3.2f32)
+        // Soft start clearing around (trail_x(16), 16)
+        let ds = std.f32.sqrt((x - tf.trail_x(16.0f32)) * (x - tf.trail_x(16.0f32)) + (z - 16.0f32) * (z - 16.0f32))
+        let pad_flat = 1.0f32 - tf_sstep(3.5f32, 9.5f32, ds)
+        let h = 1.2f32 + gentle_slope + floor_undul + raw_wall + terrace
+        return lerpf(h, 1.35f32, pad_flat * 0.65f32)
+    } else if tf.biome == BIOME_ALPINE {
+        let rad = std.f32.sqrt(x * x + z * z)
+        let ring = tf_sstep(tf.valley_width * 0.7f32, tf.half_extent * 0.88f32, rad)
+        let valley = 1.4f32 + (f - 0.48f32) * tf.base_amp
+        let peaks = ring * ring * tf.cliff_amp * (0.45f32 + 0.85f32 * r)
+        return valley + peaks
+    } else if tf.biome == BIOME_DUNE {
+        let dune = std.f32.sin(x * 0.11f32 + f * 3.8f32) * 1.45f32 + std.f32.cos(z * 0.08f32 + f * 2.2f32) * 1.15f32
+        let rad = std.f32.sqrt(x * x + z * z)
+        let mesa_ring = tf_sstep(tf.valley_width * 0.9f32, tf.half_extent * 0.85f32, rad)
+        let mesa = tf_sstep(0.45f32, 0.75f32, r) * mesa_ring * tf.cliff_amp
+        return 1.6f32 + dune + (f - 0.5f32) * tf.base_amp + mesa
+    } else if tf.biome == BIOME_COURTYARD {
+        let rad = std.f32.sqrt(x * x + z * z)
+        let plaza = 1.0f32 - tf_sstep(11.0f32, 18.0f32, rad)
+        let hills = tf_sstep(16.0f32, tf.half_extent * 0.90f32, rad) * tf.cliff_amp * (0.40f32 + 0.65f32 * r)
+        let h = 1.8f32 + (f - 0.5f32) * tf.base_amp + hills
+        return lerpf(h, 2.0f32, plaza * 0.85f32)
+    } else {
+        // BIOME_COASTAL
+        let rad = std.f32.sqrt(x * x + z * z)
+        let coast_r = tf.half_extent * 0.62f32 + (f - 0.5f32) * 11.0f32
+        let mask = 1.0f32 - tf_sstep(coast_r * 0.48f32, coast_r, rad)
+        let shore = 1.0f32 - tf_sstep(coast_r * 0.72f32, coast_r * 1.15f32, rad)
+        return -1.8f32 + shore * 2.1f32 + mask * (2.6f32 + (f - 0.35f32) * tf.base_amp + r * tf.cliff_amp * 0.32f32)
+    }
+}
+
+pub fn TerrainField.normal_at(tf: TerrainField, x: f32, z: f32) -> Vec3 {
+    let e = 0.45f32
+    let hx = tf.height_at(x + e, z) - tf.height_at(x - e, z)
+    let hz = tf.height_at(x, z + e) - tf.height_at(x, z - e)
+    vec3(-hx, 2.0f32 * e, -hz).norm()
+}
+
+pub fn TerrainField.slope_at(tf: TerrainField, x: f32, z: f32) -> f32 {
+    1.0f32 - tf.normal_at(x, z).y
+}
+
+/// Grounds `body` and `cam` cleanly onto `tf` and clamps inside playable radius.
+pub fn TerrainField.ground_player(tf: TerrainField, mut w: World, max_r: f32, min_y: f32 = -0.35f32) {
+    let r = std.f32.sqrt(w.player.pos.x * w.player.pos.x + w.player.pos.z * w.player.pos.z)
+    if r > max_r {
+        let k = max_r / r
+        w.player.pos.x *= k
+        w.player.pos.z *= k
+    }
+    let gy = maxf(tf.height_at(w.player.pos.x, w.player.pos.z), min_y)
+    if w.player.vel.y <= 0.0f32 && w.player.pos.y <= gy + 0.08f32 {
+        w.player.pos.y = gy
+        w.player.vel.y = 0.0f32
+        w.player.grounded = true
+        w.player.gliding = false
+    }
+    let cg = maxf(tf.height_at(w.cam.eye.x, w.cam.eye.z), min_y + 0.5f32) + 0.95f32
+    if w.cam.eye.y < cg { w.cam.eye.y = cg }
+}
+
+/// Adds the sculpted continuous multi-biome terrain mesh to `mb` (slope-blended cliff strata + meadow + footpath).
+pub fn TerrainField.add_to_mesh(tf: TerrainField, mut mb: MeshBuilder, grid_res: u32 = 88u32) {
+    let n = if grid_res < 16u32 { 16u32 } else { grid_res }
+    let nf = n.to_f32()
+    let span = tf.half_extent * 2.0f32
+    let base = mb.vcount
+
+    for iz in 0u32..(n + 1u32) {
+        let vz = iz.to_f32() / nf
+        let z = -tf.half_extent + vz * span
+        let tx = tf.trail_x(z)
+        for ix in 0u32..(n + 1u32) {
+            let vx = ix.to_f32() / nf
+            let x = -tf.half_extent + vx * span
+            let y = tf.height_at(x, z)
+            let norm = tf.normal_at(x, z)
+            let slope = 1.0f32 - norm.y
+            let mottle = tf_fbm(x * 0.14f32 + 5.1f32, z * 0.14f32 + 11.7f32)
+            let strata = std.f32.sin(y * 1.45f32 + mottle * 2.2f32) * 0.5f32 + 0.5f32
+
+            // Path / shoreline tint
+            let d_trail = absf(x - tx)
+            let trail_w = if tf.biome == BIOME_CANYON { 1.0f32 - tf_sstep(1.6f32, 4.4f32, d_trail) }
+                else if tf.biome == BIOME_COASTAL { 1.0f32 - tf_sstep(0.15f32, 1.35f32, y) }
+                else { 0.0f32 }
+            let rock_w = tf_sstep(0.14f32, 0.36f32, slope)
+            let snow_w = tf_sstep(tf.snow_line - 2.5f32, tf.snow_line + 3.5f32, y) * (1.0f32 - tf_sstep(0.35f32, 0.65f32, slope))
+
+            let gcol = tf.grass_col.lerp(tf.accent_col, clampf((mottle - 0.35f32) * 1.3f32, 0.0f32, 0.55f32))
+            let rcol = tf.rock_col.scale(0.76f32 + 0.34f32 * strata + (mottle - 0.5f32) * 0.18f32)
+            let flat_col = gcol.lerp(tf.path_col, trail_w * 0.78f32)
+            let col = flat_col.lerp(rcol, rock_w).lerp(tf.accent_col, snow_w)
+            let mat_kind = if rock_w > 0.45f32 { 1.0f32 } else { 0.0f32 }
+            mb.push_v(vec3(x, y, z), norm, col.x, col.y, col.z, 1.0f32, 0u32, mat_kind, 0.0f32)
+        }
+    }
+
+    let stride = n + 1u32
+    for iz in 0u32..n {
+        for ix in 0u32..n {
+            let a = base + iz * stride + ix
+            let b = a + 1u32
+            let c = a + stride
+            let d = c + 1u32
+            mb.tri(a, c, b)
+            mb.tri(b, c, d)
+        }
+    }
+}

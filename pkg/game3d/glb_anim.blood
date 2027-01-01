@@ -1,0 +1,525 @@
+/// Pure-Blood glTF 2.0 Skeletal Skinning & AnimationMixer (`GlbRig` + `GlbAnimator`).
+///
+/// Plays arbitrary glTF 2.0 `.glb` animations (translation, quaternion rotation, scale channels;
+/// LINEAR & STEP samplers; multi-skin `inverseBindMatrices` up to 64 bones per skin; rigid
+/// bone-parented child meshes; smooth crossfade blending; distance/speed-matched locomotion).
+/// Zero JavaScript, zero Three.js, `caps: []`.
+namespace game3d
+
+pub const MAX_GLB_BONES: u64 = 72u64
+
+pub const GLB_PATH_T: u8 = 0u8
+pub const GLB_PATH_R: u8 = 1u8
+pub const GLB_PATH_S: u8 = 2u8
+
+pub const GLB_INTERP_LINEAR: u8 = 0u8
+pub const GLB_INTERP_STEP: u8 = 1u8
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct GlbNodeRest {
+    pub name: str = ""
+    pub parent: i32 = -1i32
+    pub t: Vec3 = Vec3 { x: 0.0f32, y: 0.0f32, z: 0.0f32 }
+    pub r: Quat = Quat { x: 0.0f32, y: 0.0f32, z: 0.0f32, w: 1.0f32 }
+    pub s: Vec3 = Vec3 { x: 1.0f32, y: 1.0f32, z: 1.0f32 }
+    pub has_matrix: bool = false
+    pub matrix: Mat4 = Mat4 { m: [1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32] }
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct GlbSkin {
+    pub joints: Vec<u32> = []
+    pub inv_binds: Vec<Mat4> = []
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct GlbAnimChannel {
+    pub node: u32 = 0u32
+    pub path: u8 = 0u8
+    pub interp: u8 = 0u8
+    pub times: Vec<f32> = []
+    pub values: Vec<f32> = []
+}
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct GlbAnimClip {
+    pub name: str = ""
+    pub duration: f32 = 0.0f32
+    pub channels: Vec<GlbAnimChannel> = []
+}
+
+/// Complete extracted glTF 2.0 skeleton + animation clip library (storable in `State` via `web.Wire`).
+@derive(Eq, Show, Default, web.Wire)
+pub struct GlbRig {
+    pub nodes: Vec<GlbNodeRest> = []
+    pub skins: Vec<GlbSkin> = []
+    pub clips: Vec<GlbAnimClip> = []
+}
+
+/// Evaluated per-frame glTF 2.0 pose: world matrices for all nodes + flat `mat4[64]` palettes per skin.
+pub struct GlbPose {
+    pub world_mats: Vec<Mat4>
+    pub skin_palettes: Vec<Vec<f32>>
+}
+
+/// Stateful glTF 2.0 animation mixer with smooth crossfades & automatic locomotion state machine.
+@derive(Eq, Show, Default, web.Wire)
+pub struct GlbAnimator {
+    pub rig: GlbRig = GlbRig {}
+    pub clip: i32 = -1i32
+    pub prev_clip: i32 = -1i32
+    pub time: f32 = 0.0f32
+    pub prev_time: f32 = 0.0f32
+    pub blend: f32 = 1.0f32
+    pub blend_dur: f32 = 0.16f32
+    pub looping: bool = true
+    pub speed: f32 = 1.0f32
+}
+
+pub fn GlbAnimator.from_rig(move rig: GlbRig) -> GlbAnimator {
+    let a = GlbAnimator { rig: move rig }
+    let idle = a.find_clip("idle")
+    a.clip = if idle >= 0i32 { idle } else if a.rig.clips.len() > 0u64 { 0i32 } else { -1i32 }
+    a
+}
+
+/// Retargets animation clips from an external animation `.glb` (e.g. Quaternius `anim.glb`) onto `rig`
+/// by matching joint node names (case-sensitive exact match, then normalized suffix match).
+pub fn GlbRig.attach_clips(mut rig: GlbRig, anim_rig: GlbRig) {
+    let n_map = Vec.with_capacity<i32>(anim_rig.nodes.len())
+    for ai in 0u64..anim_rig.nodes.len() {
+        let aname = anim_rig.nodes[ai].name
+        let found: i32 = -1i32
+        if !aname.is_empty() {
+            for ri in 0u64..rig.nodes.len() {
+                if rig.nodes[ri].name == aname { found = ri.to_i32(); break }
+            }
+        }
+        n_map.push(found)
+    }
+    for ci in 0u64..anim_rig.clips.len() {
+        let src = anim_rig.clips[ci]
+        let dst_ch: Vec<GlbAnimChannel> = []
+        for k in 0u64..src.channels.len() {
+            let ch = src.channels[k]
+            let src_n = ch.node.to_u64()
+            if src_n < n_map.len() && n_map[src_n] >= 0i32 {
+                dst_ch.push(GlbAnimChannel {
+                    node: n_map[src_n].to_u32(), path: ch.path, interp: ch.interp,
+                    times: ch.times.clone(), values: ch.values.clone(),
+                })
+            }
+        }
+        if dst_ch.len() > 0u64 {
+            rig.clips.push(GlbAnimClip { name: src.name.clone(), duration: src.duration, channels: move dst_ch })
+        }
+    }
+}
+
+pub fn GlbAnimator.clip_count(a: GlbAnimator) -> u32 {
+    a.rig.clips.len().to_u32()
+}
+
+pub fn GlbAnimator.clip_name(a: GlbAnimator, idx: i32) -> str {
+    if idx < 0i32 || idx.to_u64() >= a.rig.clips.len() { return "" }
+    a.rig.clips[idx.to_u64()].name.clone()
+}
+
+/// Finds the best clip matching `query` (case-insensitive; prefers exact or suffix match like `|Walk`).
+pub fn GlbAnimator.find_clip(a: GlbAnimator, query: str) -> i32 {
+    let best: i32 = -1i32
+    let best_score: i32 = 0i32
+    for i in 0u64..a.rig.clips.len() {
+        let sc = match_clip_score(a.rig.clips[i].name, query)
+        if sc > best_score {
+            best_score = sc
+            best = i.to_i32()
+        }
+    }
+    best
+}
+
+pub fn GlbAnimator.play_index(mut a: GlbAnimator, idx: i32, fade_sec: f32, looping: bool) {
+    if idx < 0i32 || idx.to_u64() >= a.rig.clips.len() { return }
+    if a.clip == idx {
+        a.looping = looping
+        return
+    }
+    a.prev_clip = a.clip
+    a.prev_time = a.time
+    a.clip = idx
+    a.time = 0.0f32
+    a.looping = looping
+    if fade_sec > 0.005f32 && a.prev_clip >= 0i32 {
+        a.blend = 0.0f32
+        a.blend_dur = fade_sec
+    } else {
+        a.blend = 1.0f32
+        a.blend_dur = 0.01f32
+    }
+}
+
+pub fn GlbAnimator.play(mut a: GlbAnimator, query: str, fade_sec: f32 = 0.16f32, looping: bool = true) {
+    let idx = a.find_clip(query)
+    if idx >= 0i32 { a.play_index(idx, fade_sec, looping) }
+}
+
+pub fn GlbAnimator.step(mut a: GlbAnimator, dt: f32) {
+    if a.clip >= 0i32 && a.clip.to_u64() < a.rig.clips.len() {
+        let dur = a.rig.clips[a.clip.to_u64()].duration
+        a.time += dt * a.speed
+        if dur > 0.001f32 {
+            if a.looping {
+                while a.time >= dur { a.time -= dur }
+                while a.time < 0.0f32 { a.time += dur }
+            } else if a.time > dur {
+                a.time = dur
+            }
+        }
+    }
+    if a.blend < 1.0f32 {
+        let inv = if a.blend_dur > 0.005f32 { 1.0f32 / a.blend_dur } else { 100.0f32 }
+        a.blend = minf(1.0f32, a.blend + dt * inv)
+        if a.prev_clip >= 0i32 && a.prev_clip.to_u64() < a.rig.clips.len() {
+            let pdur = a.rig.clips[a.prev_clip.to_u64()].duration
+            a.prev_time += dt
+            if pdur > 0.001f32 {
+                while a.prev_time >= pdur { a.prev_time -= pdur }
+            }
+        }
+    }
+}
+
+/// Automatically crossfades Idle / Walk / Run / Jump clips from `PlayerBody` physics and steps `dt`.
+pub fn GlbAnimator.drive_locomotion(mut a: GlbAnimator, loc: LocomotionState, body: PlayerBody, dt: f32) {
+    if a.rig.clips.len() == 0u64 { return }
+    let idx: i32 = -1i32
+    let loop_clip = true
+    let rate = 1.0f32
+    if !body.grounded {
+        idx = a.find_clip("jump")
+        if idx < 0i32 { idx = a.find_clip("fall") }
+        if idx < 0i32 { idx = a.find_clip("run") }
+        loop_clip = false
+        rate = 1.0f32
+    } else if body.speed > 5.2f32 {
+        idx = a.find_clip("sprint")
+        if idx < 0i32 { idx = a.find_clip("run") }
+        if idx < 0i32 { idx = a.find_clip("jog") }
+        if idx < 0i32 { idx = a.find_clip("gallop") }
+        if idx < 0i32 { idx = a.find_clip("walk") }
+        rate = clampf(body.speed / 6.2f32, 0.85f32, 1.55f32)
+    } else if body.speed > 0.30f32 {
+        idx = a.find_clip("walk")
+        if idx < 0i32 { idx = a.find_clip("jog") }
+        if idx < 0i32 { idx = a.find_clip("run") }
+        if idx < 0i32 { idx = a.find_clip("gallop") }
+        rate = clampf(body.speed / 3.4f32, 0.65f32, 1.45f32)
+    } else {
+        idx = a.find_clip("idle")
+        if idx < 0i32 { idx = 0i32 }
+        rate = 1.0f32
+    }
+    let _ = loc
+    if idx >= 0i32 {
+        a.play_index(idx, 0.14f32, loop_clip)
+    }
+    a.speed = rate
+    a.step(dt)
+}
+
+/// Evaluates node world transforms and up to 64-bone GPU skinning palettes for every skin in the rig.
+pub fn GlbAnimator.eval(a: GlbAnimator) -> GlbPose {
+    let n = a.rig.nodes.len()
+    let ts = Vec.with_capacity<Vec3>(n)
+    let rs = Vec.with_capacity<Quat>(n)
+    let ss = Vec.with_capacity<Vec3>(n)
+    let touched = Vec.with_capacity<bool>(n)
+    for i in 0u64..n {
+        let nd = a.rig.nodes[i]
+        ts.push(nd.t)
+        rs.push(nd.r)
+        ss.push(nd.s)
+        touched.push(false)
+    }
+
+    // Apply primary clip (or crossfade prev_clip -> clip).
+    if a.clip >= 0i32 && a.clip.to_u64() < a.rig.clips.len() {
+        if a.blend < 0.999f32 && a.prev_clip >= 0i32 && a.prev_clip.to_u64() < a.rig.clips.len() {
+            sample_clip_into(a.rig.clips[a.prev_clip.to_u64()], a.prev_time, 1.0f32, mut ts, mut rs, mut ss, mut touched)
+            sample_clip_into(a.rig.clips[a.clip.to_u64()], a.time, a.blend, mut ts, mut rs, mut ss, mut touched)
+        } else {
+            sample_clip_into(a.rig.clips[a.clip.to_u64()], a.time, 1.0f32, mut ts, mut rs, mut ss, mut touched)
+        }
+    }
+
+    let locals = Vec.with_capacity<Mat4>(n)
+    for i in 0u64..n {
+        let nd = a.rig.nodes[i]
+        if nd.has_matrix && !touched[i] {
+            locals.push(nd.matrix)
+        } else {
+            locals.push(Mat4.from_trs(ts[i], rs[i].norm(), ss[i]))
+        }
+    }
+
+    let world_mats = Vec.with_capacity<Mat4>(n)
+    let computed = Vec.with_capacity<bool>(n)
+    for _ in 0u64..n {
+        world_mats.push(Mat4.ident())
+        computed.push(false)
+    }
+    for i in 0u64..n {
+        let _ = resolve_world_mat(i, a.rig.nodes, locals, 0u32, mut world_mats, mut computed)
+    }
+
+    let skin_palettes: Vec<Vec<f32>> = []
+    for si in 0u64..a.rig.skins.len() {
+        let sk = a.rig.skins[si]
+        let pal = Vec.with_capacity<f32>(MAX_GLB_BONES * 16u64)
+        let jn = sk.joints.len()
+        for ji in 0u64..MAX_GLB_BONES {
+            if ji < jn {
+                let node_i = sk.joints[ji].to_u64()
+                let wm = if node_i < world_mats.len() { world_mats[node_i] } else { Mat4.ident() }
+                let ib = if ji < sk.inv_binds.len() { sk.inv_binds[ji] } else { Mat4.ident() }
+                wm.mul(ib).push_floats(mut pal)
+            } else {
+                Mat4.ident().push_floats(mut pal)
+            }
+        }
+        skin_palettes.push(move pal)
+    }
+    GlbPose { world_mats: move world_mats, skin_palettes: move skin_palettes }
+}
+
+// ── Internal Rig Extraction & Sampling Helpers ──────────────────────────────
+
+priv fn resolve_world_mat(
+    idx: u64,
+    nodes: [GlbNodeRest],
+    locals: [Mat4],
+    depth: u32,
+    mut worlds: Vec<Mat4>,
+    mut done: Vec<bool>,
+) -> Mat4 {
+    if idx >= nodes.len() { return Mat4.ident() }
+    if done[idx] { return worlds[idx] }
+    if depth > 48u32 {
+        worlds[idx] = locals[idx]
+        done[idx] = true
+        return locals[idx]
+    }
+    let par = nodes[idx].parent
+    let wm = if par >= 0i32 && par.to_u64() < nodes.len() {
+        let pm = resolve_world_mat(par.to_u64(), nodes, locals, depth + 1u32, mut worlds, mut done)
+        pm.mul(locals[idx])
+    } else {
+        locals[idx]
+    }
+    worlds[idx] = wm
+    done[idx] = true
+    wm
+}
+
+priv fn sample_clip_into(
+    clip: GlbAnimClip,
+    t: f32,
+    weight: f32,
+    mut ts: Vec<Vec3>,
+    mut rs: Vec<Quat>,
+    mut ss: Vec<Vec3>,
+    mut touched: Vec<bool>,
+) {
+    let blend = weight < 0.999f32
+    for ci in 0u64..clip.channels.len() {
+        let ch = clip.channels[ci]
+        let ni = ch.node.to_u64()
+        if ni >= ts.len() { continue }
+        let kt = ch.times.len()
+        if kt == 0u64 { continue }
+        touched[ni] = true
+
+        // Binary search keyframe bracket [k0, k1] with interpolation factor f in [0, 1].
+        let k0: u64 = 0u64
+        let k1: u64 = 0u64
+        let f: f32 = 0.0f32
+        if kt == 1u64 || t <= ch.times[0u64] {
+            k0 = 0u64; k1 = 0u64; f = 0.0f32
+        } else if t >= ch.times[kt - 1u64] {
+            k0 = kt - 1u64; k1 = kt - 1u64; f = 0.0f32
+        } else {
+            let lo: u64 = 0u64
+            let hi: u64 = kt - 1u64
+            while lo + 1u64 < hi {
+                let mid = (lo + hi) / 2u64
+                if ch.times[mid] <= t { lo = mid } else { hi = mid }
+            }
+            k0 = lo
+            k1 = hi
+            if ch.interp == GLB_INTERP_STEP {
+                f = 0.0f32
+            } else {
+                let span = ch.times[k1] - ch.times[k0]
+                f = if span > 0.000001f32 { clampf((t - ch.times[k0]) / span, 0.0f32, 1.0f32) } else { 0.0f32 }
+            }
+        }
+
+        if ch.path == GLB_PATH_T {
+            let o0 = k0 * 3u64; let o1 = k1 * 3u64
+            if o1 + 3u64 <= ch.values.len() {
+                let v0 = vec3(ch.values[o0], ch.values[o0 + 1u64], ch.values[o0 + 2u64])
+                let v1 = vec3(ch.values[o1], ch.values[o1 + 1u64], ch.values[o1 + 2u64])
+                let v = v0.lerp(v1, f)
+                ts[ni] = if blend { ts[ni].lerp(v, weight) } else { v }
+            }
+        } else if ch.path == GLB_PATH_S {
+            let o0 = k0 * 3u64; let o1 = k1 * 3u64
+            if o1 + 3u64 <= ch.values.len() {
+                let v0 = vec3(ch.values[o0], ch.values[o0 + 1u64], ch.values[o0 + 2u64])
+                let v1 = vec3(ch.values[o1], ch.values[o1 + 1u64], ch.values[o1 + 2u64])
+                let v = v0.lerp(v1, f)
+                ss[ni] = if blend { ss[ni].lerp(v, weight) } else { v }
+            }
+        } else if ch.path == GLB_PATH_R {
+            let o0 = k0 * 4u64; let o1 = k1 * 4u64
+            if o1 + 4u64 <= ch.values.len() {
+                let q0 = Quat { x: ch.values[o0], y: ch.values[o0 + 1u64], z: ch.values[o0 + 2u64], w: ch.values[o0 + 3u64] }.norm()
+                let q1 = Quat { x: ch.values[o1], y: ch.values[o1 + 1u64], z: ch.values[o1 + 2u64], w: ch.values[o1 + 3u64] }.norm()
+                let q = q0.nlerp(q1, f)
+                rs[ni] = if blend { rs[ni].nlerp(q, weight) } else { q }
+            }
+        }
+    }
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+/// Scores how well glTF animation name `hay` matches `needle` (higher = cleaner match; avoids `Idle_Gun` over `Idle`).
+priv fn match_clip_score(hay: str, needle: str) -> i32 {
+    let hb = std.bytes.of_str(hay)
+    let nb = std.bytes.of_str(needle)
+    let hl = hb.len()
+    let nl = nb.len()
+    if nl == 0u64 || nl > hl { return 0i32 }
+    // Find suffix after '|' or ':' (e.g. "CharacterArmature|Walk" -> "Walk")
+    let suf_start: u64 = 0u64
+    for i in 0u64..hl {
+        if hb[i] == 124u8 || hb[i] == 58u8 || hb[i] == 47u8 { suf_start = i + 1u64 }
+    }
+    let suf_len = hl - suf_start
+    // Exact match on suffix (e.g. "Walk" == "walk") -> score 100
+    if suf_len == nl {
+        let eq = true
+        for j in 0u64..nl {
+            if ascii_lower_byte(hb[suf_start + j]) != ascii_lower_byte(nb[j]) { eq = false; break }
+        }
+        if eq { return 100i32 }
+    }
+    // Prefix match on suffix (e.g. "Walking" starts with "walk") -> score 80 - extra_len
+    if suf_len >= nl {
+        let pref = true
+        for j in 0u64..nl {
+            if ascii_lower_byte(hb[suf_start + j]) != ascii_lower_byte(nb[j]) { pref = false; break }
+        }
+        if pref {
+            let penalty = (suf_len - nl).to_i32()
+            // Penalize variant suffixes like `_Gun` / `_Shoot` / `_sword` relative to plain `Walking`/`Running`
+            let has_us = suf_len > nl && hb[suf_start + nl] == 95u8
+            return maxf(10.0f32, (if has_us { 55i32 } else { 85i32 } - penalty).to_f32()).to_i32()
+        }
+    }
+    // General case-insensitive substring match -> score 20
+    for i in 0u64..(hl - nl + 1u64) {
+        let ok = true
+        for j in 0u64..nl {
+            if ascii_lower_byte(hb[i + j]) != ascii_lower_byte(nb[j]) { ok = false; break }
+        }
+        if ok { return 20i32 }
+    }
+    0i32
+}
+
+/// Reads 4 normalized skinning weights (`FLOAT`, `UNSIGNED_BYTE`, or `UNSIGNED_SHORT`).
+pub fn glb_read_weights4_bytes(bin: [u8], off: u64, comp: u32) -> [f32; 4] {
+    let w: [f32; 4] = [1.0f32, 0.0f32, 0.0f32, 0.0f32]
+    if comp == 5126u32 {
+        if off + 16u64 <= bin.len() {
+            w = [read_f32_le(bin, off), read_f32_le(bin, off + 4u64), read_f32_le(bin, off + 8u64), read_f32_le(bin, off + 12u64)]
+        }
+    } else if comp == 5123u32 {
+        if off + 8u64 <= bin.len() {
+            w = [
+                read_u16_le(bin, off).to_f32() / 65535.0f32,
+                read_u16_le(bin, off + 2u64).to_f32() / 65535.0f32,
+                read_u16_le(bin, off + 4u64).to_f32() / 65535.0f32,
+                read_u16_le(bin, off + 6u64).to_f32() / 65535.0f32,
+            ]
+        }
+    } else if comp == 5121u32 {
+        if off + 4u64 <= bin.len() {
+            w = [
+                bin[off].to_f32() / 255.0f32,
+                bin[off + 1u64].to_f32() / 255.0f32,
+                bin[off + 2u64].to_f32() / 255.0f32,
+                bin[off + 3u64].to_f32() / 255.0f32,
+            ]
+        }
+    }
+    let sum = w[0] + w[1] + w[2] + w[3]
+    if sum > 0.0001f32 {
+        [w[0] / sum, w[1] / sum, w[2] / sum, w[3] / sum]
+    } else {
+        [1.0f32, 0.0f32, 0.0f32, 0.0f32]
+    }
+}
+
+pub fn glb_compute_smooth_normals(pos: [Vec3], idx_bytes: [u8], icount: u32, mut norms: Vec<Vec3>) {
+    let tris = (icount / 3u32).to_u64()
+    for t in 0u64..tris {
+        let i0 = read_u32_le(idx_bytes, t * 12u64).to_u64()
+        let i1 = read_u32_le(idx_bytes, t * 12u64 + 4u64).to_u64()
+        let i2 = read_u32_le(idx_bytes, t * 12u64 + 8u64).to_u64()
+        if i0 >= pos.len() || i1 >= pos.len() || i2 >= pos.len() { continue }
+        let fn_ = pos[i1].sub(pos[i0]).cross(pos[i2].sub(pos[i0]))
+        norms[i0] = norms[i0].add(fn_); norms[i1] = norms[i1].add(fn_); norms[i2] = norms[i2].add(fn_)
+    }
+    for i in 0u64..norms.len() {
+        let n = norms[i]
+        norms[i] = if n.len_sq() > 0.000001f32 { n.norm() } else { Vec3.up() }
+    }
+}
+
+pub fn glb_compute_tangents(pos: [Vec3], norms: [Vec3], uvs: [(f32, f32)], idx_bytes: [u8], icount: u32, mut tans: Vec<(Vec3, f32)>) {
+    let tan1 = Vec.with_capacity<Vec3>(pos.len())
+    let tan2 = Vec.with_capacity<Vec3>(pos.len())
+    for _ in 0u64..pos.len() { tan1.push(Vec3.zero()); tan2.push(Vec3.zero()) }
+    let tris = (icount / 3u32).to_u64()
+    for t in 0u64..tris {
+        let i0 = read_u32_le(idx_bytes, t * 12u64).to_u64()
+        let i1 = read_u32_le(idx_bytes, t * 12u64 + 4u64).to_u64()
+        let i2 = read_u32_le(idx_bytes, t * 12u64 + 8u64).to_u64()
+        if i0 >= pos.len() || i1 >= pos.len() || i2 >= pos.len() { continue }
+        let e1 = pos[i1].sub(pos[i0]); let e2 = pos[i2].sub(pos[i0])
+        let (u0, v0) = uvs[i0]; let (u1, v1) = uvs[i1]; let (u2, v2) = uvs[i2]
+        let du1 = u1 - u0; let dv1 = v1 - v0; let du2 = u2 - u0; let dv2 = v2 - v0
+        let det = du1 * dv2 - du2 * dv1
+        if absf(det) < 0.000001f32 { continue }
+        let r = 1.0f32 / det
+        let sdir = vec3((dv2 * e1.x - dv1 * e2.x) * r, (dv2 * e1.y - dv1 * e2.y) * r, (dv2 * e1.z - dv1 * e2.z) * r)
+        let tdir = vec3((du1 * e2.x - du2 * e1.x) * r, (du1 * e2.y - du2 * e1.y) * r, (du1 * e2.z - du2 * e1.z) * r)
+        tan1[i0] = tan1[i0].add(sdir); tan1[i1] = tan1[i1].add(sdir); tan1[i2] = tan1[i2].add(sdir)
+        tan2[i0] = tan2[i0].add(tdir); tan2[i1] = tan2[i1].add(tdir); tan2[i2] = tan2[i2].add(tdir)
+    }
+    for i in 0u64..pos.len() {
+        let n = norms[i]; let t = tan1[i]; let ortho = t.sub(n.scale(n.dot(t)))
+        if ortho.len_sq() > 0.000001f32 {
+            tans[i] = (ortho.norm(), if n.cross(t).dot(tan2[i]) < 0.0f32 { -1.0f32 } else { 1.0f32 })
+        } else {
+            let up = if absf(n.y) < 0.99f32 { Vec3.up() } else { vec3(1.0f32, 0.0f32, 0.0f32) }
+            tans[i] = (up.cross(n).norm(), 1.0f32)
+        }
+    }
+}

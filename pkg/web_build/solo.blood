@@ -57,7 +57,7 @@ pub fn inline_css(css: str, dir: str) -> str needs { std.sys.Fs } fails { std.sy
 
 /// What kind of file `name` is, by its ending.
 pub fn mime_of(name: str) -> str {
-    if name.ends_with(".woff2") { "font/woff2" } else if name.ends_with(".svg") { "image/svg+xml" } else if name.ends_with(".png") { "image/png" } else if name.ends_with(".jpg") || name.ends_with(".jpeg") { "image/jpeg" } else if name.ends_with(".webp") { "image/webp" } else if name.ends_with(".avif") { "image/avif" } else if name.ends_with(".gif") { "image/gif" } else { "application/octet-stream" }
+    if name.ends_with(".woff2") { "font/woff2" } else if name.ends_with(".svg") { "image/svg+xml" } else if name.ends_with(".png") { "image/png" } else if name.ends_with(".jpg") || name.ends_with(".jpeg") { "image/jpeg" } else if name.ends_with(".webp") { "image/webp" } else if name.ends_with(".avif") { "image/avif" } else if name.ends_with(".gif") { "image/gif" } else if name.ends_with(".glb") { "model/gltf-binary" } else if name.ends_with(".gltf") { "model/gltf+json" } else if name.ends_with(".ktx2") { "image/ktx2" } else { "application/octet-stream" }
 }
 
 priv fn push_base64(mut out: std.bytes.Bytes, bytes: [u8]) {
