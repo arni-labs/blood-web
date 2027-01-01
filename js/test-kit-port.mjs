@@ -177,8 +177,8 @@ const ask = async (path, body, type = "") => {
   on.get("k-done")({ type: "k-done", target: of({ thing: "slot", record: "s1", move: "book" }), detail: { ok: true, text: "Booked." } });
   on.get("k-done")({ type: "k-done", target: of({ thing: "slot", record: "s1", move: "book" }), detail: {} });
   on.get("k-answer")({ type: "k-answer", target: of({ move: "book" }), detail: { tone: "notnow", text: "Not now.", hint: "" } });
-  const it = { done: true, thing: "slot", id: "s1", name: "book", at: "" };
-  assert.deepEqual(told, [{ ...it, ok: true, text: "Booked." }, { ...it, ok: false, text: "" }, { done: false, thing: "", id: "", name: "book", at: "", ok: false, text: "Not now." }]);
+  const it = { done: true, thing: "slot", id: "s1", name: "book", at: "", hint: "" };
+  assert.deepEqual(told, [{ ...it, ok: true, text: "Booked." }, { ...it, ok: false, text: "" }, { done: false, thing: "", id: "", name: "book", at: "", hint: "", ok: false, text: "Not now." }]);
   told.length = 0;
   let kept = 0;
   on.get("k-answer")({ type: "k-answer", preventDefault: () => kept++, target: { ...of({ move: "book" }), closest: () => ({ dataset: { refused: "form" } }) }, detail: { tone: "notnow", text: "Not now.", hint: "" } });

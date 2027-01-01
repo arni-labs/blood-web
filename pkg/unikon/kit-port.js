@@ -203,7 +203,7 @@
           const { type, target, detail: d } = e;
           const at = (name) => target.getAttribute?.(name) ?? "", own = d?.tone === "notnow" && target.closest?.("[data-refused]");
           if (own) e.preventDefault();
-          stream.dispatchEvent(new MessageEvent("said", { data: JSON.stringify({ done: type === "k-done", thing: at("thing"), id: at("record"), name: at("move"), at: own ? own.dataset.refused : "", ok: d?.ok ?? d?.tone === "ok", text: d?.text ?? "" }) }));
+          stream.dispatchEvent(new MessageEvent("said", { data: JSON.stringify({ done: type === "k-done", thing: at("thing"), id: at("record"), name: at("move"), at: own ? own.dataset.refused : "", ok: d?.ok ?? d?.tone === "ok", text: d?.text ?? "", hint: d?.hint ?? "" }) }));
         };
         for (const type of ["k-answer", "k-done"]) document.addEventListener(type, tell);
         stream.close = () => { for (const type of ["k-answer", "k-done"]) document.removeEventListener(type, tell); };

@@ -203,6 +203,8 @@ pub struct Said {
     pub ok: bool = false
     /// What UniKon says to the person about it. It stands beside the element already, except when `at` is set.
     pub text: str = ""
+    /// One quiet line under it, or `""`.
+    pub hint: str = ""
     /// Of a refusal inside an element with `data-refused="<name>"`, that name: UniKon says nothing there, so draw `text`.
     pub at: str = ""
 }
