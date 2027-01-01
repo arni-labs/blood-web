@@ -615,7 +615,9 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
             if (val.length >= 13 && strLen > 1024 && !(name === "value" && FORM_VAL_RE.test(el.tagName || ""))) {
               val = td.decode(te.encode(val));
             }
-            el[name] = val;
+            // The first words of a textarea come as its markup would bring them, so that it is entered at its start.
+            if (name === "value" && el.tagName === "TEXTAREA" && el.value === "") el.defaultValue = val;
+            if (el[name] !== val) el[name] = val;
           }
           break;
         }
