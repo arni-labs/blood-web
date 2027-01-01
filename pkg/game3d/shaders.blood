@@ -72,17 +72,19 @@ void main() {
   float overcast = u_atmo.z;
   float flash = u_atmo.w;
   vec3 col = physical_sky(rd, L, haze, dust, overcast, flash);
-  if (rd.y > 0.025) {
-    vec2 cuv = rd.xz / (rd.y + 0.20) * 0.85 + vec2(u_time * 0.015, u_time * 0.007);
-    float n = fbm(cuv), n2 = fbm(cuv * 2.2 - vec2(u_time * 0.011, -u_time * 0.006));
-    float dens = smoothstep(mix(0.54, 0.26, overcast), mix(0.80, 0.68, overcast), n * 0.72 + n2 * 0.28);
-    float fade = smoothstep(0.025, 0.20, rd.y) * smoothstep(0.98, 0.58, rd.y);
+  if (rd.y > 0.02) {
+    vec2 cuv = rd.xz / (rd.y + 0.16) * 0.72 + vec2(u_time * 0.012, u_time * 0.005);
+    float n = fbm(cuv * vec2(1.45, 0.72)), n2 = fbm(cuv * 2.6 - vec2(u_time * 0.009, -u_time * 0.005));
+    float wisp = fbm(cuv * vec2(2.8, 0.65) + vec2(4.1, -2.3));
+    float dens = smoothstep(mix(0.46, 0.24, overcast), mix(0.76, 0.64, overcast), n * 0.64 + n2 * 0.24 + wisp * 0.12);
+    float fade = smoothstep(0.02, 0.16, rd.y) * smoothstep(0.96, 0.48, rd.y);
     float sdot = max(dot(rd, L), 0.0);
-    vec3 sun_warm = mix(vec3(1.15, 0.98, 0.84), vec3(1.55, 0.86, 0.44), smoothstep(0.52, 0.14, L.y));
-    vec3 c_day = mix(vec3(0.70, 0.80, 0.94), sun_warm * 1.15, pow(sdot, 2.2) * 0.65 + 0.25);
+    vec3 sun_warm = mix(vec3(1.18, 1.00, 0.84), vec3(1.65, 0.84, 0.42), smoothstep(0.52, 0.12, L.y));
+    vec3 c_sh = mix(vec3(0.42, 0.54, 0.74), vec3(0.28, 0.26, 0.38), smoothstep(0.45, 0.12, L.y));
+    vec3 c_day = mix(c_sh, sun_warm * 1.18, pow(sdot, 1.8) * 0.55 + smoothstep(0.35, 0.75, n2) * 0.45);
     vec3 c_storm = mix(vec3(0.09, 0.12, 0.17), vec3(0.26, 0.32, 0.40), n2);
     vec3 c_col = mix(c_day, c_storm, overcast * 0.88) + vec3(0.75, 0.88, 1.25) * flash * n2 * 1.1;
-    col = mix(col, c_col, dens * fade * mix(0.68, 0.92, overcast));
+    col = mix(col, c_col, dens * fade * mix(0.78, 0.94, overcast));
   }
   if (rd.y < 0.0) {
     vec3 deep_b = mix(vec3(0.04, 0.16, 0.30), vec3(0.04, 0.07, 0.11), overcast);
@@ -216,40 +218,17 @@ float sample_shadow(vec4 lpos, vec3 N, vec3 L) {
     vis += (proj.z - bias <= texture(u_shadow, proj.xy + o).r) ? 1.0 : 0.0;
     vis += (proj.z - bias <= texture(u_shadow, proj.xy - o * 0.65).r) ? 1.0 : 0.0;
   }
-  return mix(0.24, 1.0, vis / 16.0);
+  return vis / 16.0;
 }
 
-float D_GGX(float ndh, float rough) {
-  float a = rough * rough;
-  float a2 = a * a;
-  float d = (ndh * ndh) * (a2 - 1.0) + 1.0;
-  return a2 / (3.14159 * d * d + 0.0001);
-}
-float G_Schlick(float ndx, float rough) {
-  float k = (rough + 1.0);
-  k = (k * k) * 0.125;
-  return ndx / (ndx * (1.0 - k) + k + 0.0001);
-}
-
+float D_GGX(float ndh, float rough) { float a = rough * rough; float a2 = a * a; float d = (ndh * ndh) * (a2 - 1.0) + 1.0; return a2 / (3.14159 * d * d + 0.0001); }
+float G_Schlick(float ndx, float rough) { float k = (rough + 1.0); k = (k * k) * 0.125; return ndx / (ndx * (1.0 - k) + k + 0.0001); }
 void main() {
-  vec3 N = normalize(v_wnorm);
-  vec3 L = normalize(u_sun_dir);
-  vec3 V = normalize(u_cam_pos - v_wpos);
-
-  float wetness = u_env.x;
-  float overcast = u_env.y;
-  float lava_glow = u_env.z;
-  float flash = u_env.w;
-
-  float n1 = fbm(v_wpos.xz * 0.45) - 0.5;
-  float n2 = vnoise(v_wpos.xz * 2.8 + v_wpos.y * 1.6) - 0.5;
-  float n3 = vnoise(v_wpos.xz * 11.5 - v_wpos.y * 5.2) - 0.5;
+  vec3 N = normalize(v_wnorm), L = normalize(u_sun_dir), V = normalize(u_cam_pos - v_wpos);
+  float wetness = u_env.x, overcast = u_env.y, lava_glow = u_env.z, flash = u_env.w;
+  float n1 = fbm(v_wpos.xz * 0.45) - 0.5, n2 = vnoise(v_wpos.xz * 2.8 + v_wpos.y * 1.6) - 0.5, n3 = vnoise(v_wpos.xz * 11.5 - v_wpos.y * 5.2) - 0.5;
   vec3 base_srgb = v_col.rgb * u_tint;
-
-  float rough = 0.72;
-  float metal = 0.02;
-  vec3 bump = vec3(0.0);
-  vec3 magma_emit = vec3(0.0);
+  float rough = 0.72, metal = 0.02; vec3 bump = vec3(0.0), magma_emit = vec3(0.0);
 
   if (v_mat < 0.5) {
     float cliff = smoothstep(0.18, 0.58, 1.0 - clamp(N.y, 0.0, 1.0));
@@ -257,11 +236,16 @@ void main() {
     float tri_xy = fbm(v_wpos.xy * vec2(0.85, 2.4)) - 0.5, tri_zy = fbm(v_wpos.zy * vec2(0.85, 2.4)) - 0.5;
     float tri_xz = fbm(v_wpos.xz * 2.15) - 0.5;
     float tri = tri_xy * tw.z + tri_zy * tw.x + tri_xz * tw.y;
-    float strata = sin(v_wpos.y * 6.8 + tri * 5.2) * 0.11 * cliff;
+    float strata = sin(v_wpos.y * 6.8 + tri * 5.2) * 0.12 * cliff;
     float ripple = sin(v_wpos.x * 5.5 + v_wpos.z * 3.8 + n1 * 4.0) * 0.04 * smoothstep(1.35, 0.15, v_wpos.y);
-    base_srgb *= (1.0 + n1 * 0.15 + tri * 0.18 + n3 * 0.07 + strata + ripple);
-    bump = vec3((tri + n2) * 0.22 + n3 * 0.12 + ripple * 1.4, strata * 0.35, (n1 - tri) * 0.20 - n3 * 0.12) * (0.68 + cliff * 1.45);
-    rough = mix(0.86, 0.54, cliff);
+    float patch_m = fbm(v_wpos.xz * 0.18 + vec2(3.1, -2.4));
+    float dirt_m = smoothstep(0.58, 0.78, fbm(v_wpos.xz * 0.42 - vec2(1.7, 4.2))) * (1.0 - cliff) * smoothstep(0.6, 1.8, v_wpos.y);
+    vec3 warm_moss = mix(vec3(0.22, 0.36, 0.16), vec3(0.46, 0.48, 0.20), smoothstep(0.32, 0.68, patch_m));
+    float is_grass = smoothstep(0.06, 0.22, base_srgb.g - max(base_srgb.r, base_srgb.b)) * (1.0 - cliff);
+    base_srgb = mix(base_srgb, mix(warm_moss, vec3(0.42, 0.36, 0.26), dirt_m * 0.65), is_grass * 0.58);
+    base_srgb *= (1.0 + n1 * 0.18 + tri * 0.22 + n3 * 0.10 + strata + ripple);
+    bump = vec3((tri + n2) * 0.28 + n3 * 0.15 + ripple * 1.4, strata * 0.38, (n1 - tri) * 0.24 - n3 * 0.14) * (0.78 + cliff * 1.45);
+    rough = mix(0.88 - dirt_m * 0.12, 0.54, cliff);
     float shore_wet = smoothstep(1.05, 0.02, v_wpos.y);
     float w_tot = clamp(max(shore_wet * 0.88, wetness * 0.82), 0.0, 1.0);
     base_srgb *= mix(1.0, 0.58, w_tot); rough = mix(rough, 0.14, w_tot);
