@@ -133,6 +133,18 @@ pub struct Mat4 {
     pub m: [f32; 16]
 }
 
+impl web.Wire for Mat4 {
+    fn schema() -> u64 { web.wire_hash(web.FNV_OFFSET, "game3d.Mat4") }
+    fn put(x: Mat4, mut out: web.WireOut) {
+        for i in 0u64..16u64 { out.f32(x.m[i]) }
+    }
+    fn take(mut src: web.WireIn) -> Mat4 fails { web.WireError } {
+        let m: [f32; 16] = [0.0f32; 16]
+        for i in 0u64..16u64 { m[i] = src.f32()? }
+        Mat4 { m }
+    }
+}
+
 pub fn Mat4.ident() -> Mat4 {
     Mat4 {
         m: [

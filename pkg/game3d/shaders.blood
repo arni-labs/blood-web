@@ -2,7 +2,6 @@
 /// 100% WebGL2 compatible on Chrome, Safari, iOS & Firefox.
 /// Style-agnostic default (`STYLE_FILMIC` photorealistic PBR + HDR bloom + volumetric clouds + Beer-Lambert ocean).
 namespace game3d
-
 /// Pass 2: Physical Rayleigh + Mie Atmospheric Sky Dome (outputs LINEAR HDR).
 pub const SKY_FRAG: str = r##"#version 300 es
 precision highp float;
@@ -14,7 +13,6 @@ uniform float u_time;
 uniform float u_glow;
 uniform vec4 u_atmo; // x: haze, y: dust, z: overcast, w: flash
 out vec4 o_col;
-
 float h21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
   p += dot(p, p + 45.32);
@@ -36,54 +34,44 @@ float fbm(vec2 p) {
   }
   return v;
 }
-
 vec3 physical_sky(vec3 rd, vec3 L, float haze, float dust, float overcast, float flash) {
   const vec3 BETA = vec3(0.0487, 0.1134, 0.2780);
   float sun_el = max(L.y, 0.04);
   float sun_mass = 1.0 / (sun_el + 0.14 * pow(sun_el * 57.3 + 3.8, -1.25));
   vec3 sun_trans = exp(-BETA * sun_mass * (0.68 + dust * 0.12));
-
   float y = max(rd.y, 0.002);
   float view_mass = 1.0 / (y + 0.16);
   float mu = dot(rd, L);
   float ray_phase = 0.75 * (1.0 + mu * mu);
   vec3 ray = (1.0 - exp(-BETA * view_mass * haze)) * ray_phase;
-
   float g = 0.76;
   float mie_phase = (1.0 - g * g) / (4.0 * 3.14159 * pow(max(1.0 + g * g - 2.0 * g * mu, 0.02), 1.5));
   vec3 mie = vec3(1.0, 0.90, 0.76) * mie_phase * (0.14 + dust * 0.11) * (1.0 - exp(-0.22 * view_mass));
-
   vec3 sky = (ray * vec3(0.54, 0.80, 1.18) + mie) * (sun_trans * 2.25 + vec3(0.12, 0.24, 0.44));
   vec3 zenith_boost = vec3(0.03, 0.22, 0.72) * smoothstep(0.10, 0.82, y) * (1.0 - overcast * 0.85);
   sky += zenith_boost * 0.65;
   vec3 warm_h = mix(vec3(0.46, 0.76, 0.94), vec3(1.25, 0.56, 0.22), smoothstep(0.48, 0.08, sun_el));
   sky = mix(sky, warm_h * (0.56 + 0.44 * max(mu, 0.0)), exp(-y * 5.8) * (0.52 - overcast * 0.28));
-
-  // Dramatic volcanic dusk & storm slate-indigo mood when sun is low or storm overcast is high.
   float dusk = smoothstep(0.22, 0.07, sun_el);
   vec3 dusk_sky = mix(vec3(0.42, 0.14, 0.08), vec3(0.03, 0.04, 0.09), smoothstep(0.0, 0.45, y));
   sky = mix(sky, dusk_sky, dusk * 0.62);
   vec3 storm_sky = mix(vec3(0.05, 0.08, 0.13), vec3(0.12, 0.16, 0.23), exp(-y * 3.4));
   sky = mix(sky, storm_sky, overcast * 0.88);
   sky += vec3(0.58, 0.74, 1.12) * flash * (0.55 + 0.85 * smoothstep(0.0, 0.6, y));
-
   float disc = smoothstep(0.9986, 0.9996, mu) * (1.0 - overcast * 0.92);
   sky += sun_trans * vec3(15.0, 13.5, 10.5) * disc;
   return max(sky, vec3(0.0));
 }
-
 void main() {
   vec2 ndc = v_uv * 2.0 - 1.0;
   vec4 far_w = u_inv_vp * vec4(ndc, 1.0, 1.0);
   vec3 rd = normalize(far_w.xyz / far_w.w - u_cam_pos);
   vec3 L = normalize(u_sun_dir);
-
   float haze = u_atmo.x;
   float dust = u_atmo.y;
   float overcast = u_atmo.z;
   float flash = u_atmo.w;
   vec3 col = physical_sky(rd, L, haze, dust, overcast, flash);
-
   if (rd.y > 0.025) {
     vec2 cuv = rd.xz / (rd.y + 0.20) * 0.85 + vec2(u_time * 0.015, u_time * 0.007);
     float n = fbm(cuv), n2 = fbm(cuv * 2.2 - vec2(u_time * 0.011, -u_time * 0.006));
@@ -194,6 +182,9 @@ uniform float u_glow;
 uniform float u_time;
 uniform vec4 u_pulse;
 uniform vec4 u_env; // x: wetness, y: overcast, z: lava_glow, w: flash
+uniform int u_pt_count;
+uniform vec4 u_pt_pos[8];
+uniform vec4 u_pt_col[8];
 uniform sampler2D u_shadow;
 out vec4 o_col;
 
@@ -213,19 +204,19 @@ float fbm(vec2 p) {
 }
 
 float sample_shadow(vec4 lpos, vec3 N, vec3 L) {
-  vec3 proj = lpos.xyz / lpos.w;
-  proj = proj * 0.5 + 0.5;
+  vec3 proj = lpos.xyz / lpos.w * 0.5 + 0.5;
   if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 1.0;
-  float bias = max(0.0022 * (1.0 - dot(N, L)), 0.0007);
-  vec2 texel = vec2(1.0 / 1024.0);
-  float vis = 0.0;
-  for (int x = -1; x <= 1; x++) {
-    for (int y = -1; y <= 1; y++) {
-      float d = texture(u_shadow, proj.xy + vec2(float(x), float(y)) * texel).r;
-      vis += (proj.z - bias <= d) ? 1.0 : 0.24;
-    }
+  float bias = max(0.0022 * (1.0 - max(dot(N, L), 0.0)), 0.00065);
+  float ang = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.283185;
+  float cs = cos(ang), sn = sin(ang); mat2 rot = mat2(cs, -sn, sn, cs);
+  const vec2 p[8] = vec2[8](vec2(-0.94,-0.39),vec2(0.94,-0.76),vec2(-0.09,-0.92),vec2(0.34,0.29),vec2(-0.91,0.45),vec2(-0.38,0.27),vec2(0.79,0.19),vec2(0.19,0.78));
+  float vis = 0.0, r = 1.75 / 2048.0;
+  for (int i = 0; i < 8; i++) {
+    vec2 o = (rot * p[i]) * r;
+    vis += (proj.z - bias <= texture(u_shadow, proj.xy + o).r) ? 1.0 : 0.0;
+    vis += (proj.z - bias <= texture(u_shadow, proj.xy - o * 0.65).r) ? 1.0 : 0.0;
   }
-  return vis / 9.0;
+  return mix(0.24, 1.0, vis / 16.0);
 }
 
 float D_GGX(float ndh, float rough) {
@@ -261,15 +252,19 @@ void main() {
   vec3 magma_emit = vec3(0.0);
 
   if (v_mat < 0.5) {
-    float cliff = 1.0 - clamp(N.y, 0.0, 1.0);
-    float strata = sin(v_wpos.y * 5.2 + n1 * 4.5) * 0.08 * cliff;
-    base_srgb *= (1.0 + n1 * 0.14 + n2 * 0.09 + n3 * 0.04 + strata);
-    bump = vec3(n2 * 0.18 + n3 * 0.10, 0.0, n1 * 0.16 - n3 * 0.10) * (0.55 + cliff * 1.25);
-    rough = mix(0.84, 0.58, cliff);
-    float shore_wet = smoothstep(0.95, 0.02, v_wpos.y);
-    float w_tot = clamp(max(shore_wet * 0.85, wetness * 0.82), 0.0, 1.0);
-    base_srgb *= mix(1.0, 0.62, w_tot);
-    rough = mix(rough, 0.16, w_tot);
+    float cliff = smoothstep(0.18, 0.58, 1.0 - clamp(N.y, 0.0, 1.0));
+    vec3 tw = pow(abs(N), vec3(4.0)); tw /= (tw.x + tw.y + tw.z + 0.0001);
+    float tri_xy = fbm(v_wpos.xy * vec2(0.85, 2.4)) - 0.5, tri_zy = fbm(v_wpos.zy * vec2(0.85, 2.4)) - 0.5;
+    float tri_xz = fbm(v_wpos.xz * 2.15) - 0.5;
+    float tri = tri_xy * tw.z + tri_zy * tw.x + tri_xz * tw.y;
+    float strata = sin(v_wpos.y * 6.8 + tri * 5.2) * 0.11 * cliff;
+    float ripple = sin(v_wpos.x * 5.5 + v_wpos.z * 3.8 + n1 * 4.0) * 0.04 * smoothstep(1.35, 0.15, v_wpos.y);
+    base_srgb *= (1.0 + n1 * 0.15 + tri * 0.18 + n3 * 0.07 + strata + ripple);
+    bump = vec3((tri + n2) * 0.22 + n3 * 0.12 + ripple * 1.4, strata * 0.35, (n1 - tri) * 0.20 - n3 * 0.12) * (0.68 + cliff * 1.45);
+    rough = mix(0.86, 0.54, cliff);
+    float shore_wet = smoothstep(1.05, 0.02, v_wpos.y);
+    float w_tot = clamp(max(shore_wet * 0.88, wetness * 0.82), 0.0, 1.0);
+    base_srgb *= mix(1.0, 0.58, w_tot); rough = mix(rough, 0.14, w_tot);
   } else if (v_mat > 5.5) {
     float rock_n = fbm(v_wpos.xz * 1.15 + v_wpos.y * 0.65);
     float strata = sin(v_wpos.y * 6.5 + rock_n * 6.0) * 0.10;
@@ -337,21 +332,27 @@ void main() {
   vec3 hemi = mix(gnd_col, sky_top, N.y * 0.5 + 0.5);
   float lagoon_bounce = smoothstep(4.0, 0.2, v_wpos.y) * (1.0 - overcast * 0.7);
   hemi += vec3(0.04, 0.22, 0.24) * lagoon_bounce * (0.5 - N.y * 0.5);
+  hemi += sun_col * vec3(0.24, 0.19, 0.14) * max(dot(N, -L), 0.0) * 0.35;
   hemi += vec3(0.55, 0.72, 1.15) * flash * (0.6 + 0.4 * N.y);
-
   vec3 R = reflect(-V, N);
-  vec3 env_ref = mix(gnd_col, sky_top * 1.45, smoothstep(-0.1, 0.6, R.y));
+  vec3 env_ref = mix(gnd_col, sky_top * 1.55, smoothstep(-0.1, 0.6, R.y));
   vec3 F_env = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 5.0);
-  vec3 ibl_spec = env_ref * F_env * (1.0 - rough * 0.72) * 0.75 * ao;
-
-  vec3 sss = vec3(0.0);
-  if (v_mat > 0.5 && v_mat < 1.5) {
-    float back = pow(max(dot(V, -L), 0.0), 3.0);
-    sss = vec3(0.45, 0.82, 0.16) * back * (0.55 * (1.0 - overcast * 0.75));
+  vec3 ibl_spec = env_ref * F_env * (1.0 - rough * 0.68) * 0.82 * ao;
+  vec3 pt_lit = vec3(0.0);
+  for (int i = 0; i < 8; i++) {
+    if (i >= u_pt_count) break;
+    vec3 to_l = u_pt_pos[i].xyz - v_wpos; float d = length(to_l); float rad = u_pt_pos[i].w;
+    if (d < rad) {
+      vec3 lp = to_l / max(d, 0.001); float ndlp = max(dot(N, lp), 0.0);
+      float w = clamp(1.0 - pow(d / rad, 4.0), 0.0, 1.0); float att = (w * w) / (d * d + 0.35);
+      vec3 hp = normalize(lp + V); float dp = D_GGX(max(dot(N, hp), 0.0), rough);
+      pt_lit += (kD * albedo / 3.14159 + vec3(dp * 0.18) * F0) * u_pt_col[i].rgb * ndlp * att;
+    }
   }
-
+  vec3 sss = vec3(0.0);
+  if (v_mat > 0.5 && v_mat < 1.5) { sss = vec3(0.45, 0.82, 0.16) * pow(max(dot(V, -L), 0.0), 3.0) * (0.55 * (1.0 - overcast * 0.75)); }
   vec3 emissive_hdr = albedo * (u_emissive * 3.6) + magma_emit;
-  vec3 lit = direct + albedo * hemi * (0.78 * ao) + ibl_spec + sss + emissive_hdr;
+  vec3 lit = direct + pt_lit + albedo * hemi * (0.76 * ao) + ibl_spec + sss + emissive_hdr;
 
   if (u_pulse.w > 0.01 && v_skinned < 0.5) {
     float pd = length(v_wpos.xz - u_pulse.xy);
@@ -468,13 +469,13 @@ void main() {
 
   vec2 refr_xz = v_wpos.xz + N.xz * min(water_d * 0.45, 0.8);
   float sand_var = vnoise(refr_xz * 0.9);
-  vec3 seabed = mix(vec3(0.46, 0.38, 0.24), vec3(0.62, 0.52, 0.35), sand_var);
-  float caust = caustic_web(refr_xz, u_time) * exp(-water_d * 0.45) * (1.0 - overcast * 0.8);
-  vec3 bed_lit = seabed * (sun_col * 0.52 + vec3(0.18, 0.34, 0.46) * (1.0 - overcast * 0.55)) + vec3(1.15, 1.05, 0.82) * caust * 1.15;
+  vec3 seabed = mix(vec3(0.48, 0.42, 0.26), vec3(0.72, 0.62, 0.42), sand_var);
+  float caust = (caustic_web(refr_xz, u_time) + caustic_web(refr_xz * 1.75 + 3.1, -u_time * 0.82) * 0.55) * exp(-water_d * 0.40) * (1.0 - overcast * 0.8);
+  vec3 bed_lit = seabed * (sun_col * 0.56 + vec3(0.18, 0.38, 0.50) * (1.0 - overcast * 0.55)) + vec3(1.25, 1.15, 0.86) * caust * 1.35;
 
-  vec3 deep_body = mix(vec3(0.012, 0.11, 0.26), vec3(0.012, 0.026, 0.048), overcast);
+  vec3 deep_body = mix(vec3(0.010, 0.10, 0.28), vec3(0.012, 0.026, 0.048), overcast);
   float sss_crest = v_crest * pow(max(dot(V, -L), 0.0) * 0.65 + 0.35, 2.0) * (1.0 - overcast * 0.65);
-  vec3 shallow_tint = mix(vec3(0.02, 0.44, 0.50), vec3(0.03, 0.14, 0.18), overcast) * exp(-water_d * 0.28);
+  vec3 shallow_tint = mix(vec3(0.02, 0.54, 0.58), vec3(0.03, 0.14, 0.18), overcast) * exp(-water_d * 0.24);
   vec3 water_vol = mix(deep_body, bed_lit + shallow_tint, absorb) + vec3(0.02, 0.42, 0.46) * sss_crest * 0.70;
 
   float fres = 0.02 + 0.98 * pow(1.0 - ndv, 4.5);
@@ -710,6 +711,7 @@ uniform sampler2D u_scene;
 uniform sampler2D u_depth;
 uniform sampler2D u_clouds;
 uniform sampler2D u_bloom;
+uniform mat4 u_vp;
 uniform mat4 u_inv_vp;
 uniform vec3 u_cam_pos;
 uniform vec3 u_sun_dir;
@@ -717,64 +719,63 @@ uniform float u_time;
 uniform vec4 u_post;  // x: fog_thick, y: overcast, z: bloom_str, w: rain
 uniform vec4 u_grade; // x: style (0=Filmic,1=Vibrant,2=Noir,3=Ink), y: flash, z: texel_x, w: texel_y
 out vec4 o_col;
-
-vec3 aces(vec3 x) {
-  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+vec3 agx_tone(vec3 x) {
+  const mat3 m1 = mat3(0.842479,0.042328,0.042376, 0.078434,0.878469,0.078434, 0.079224,0.079166,0.879143);
+  const mat3 m2 = mat3(1.196879,-0.052897,-0.052972, -0.098021,1.151903,-0.098043, -0.099030,-0.098961,1.151074);
+  vec3 v = clamp((log2(max(m1 * max(x, vec3(1e-5)), vec3(1e-5))) + 12.47393) / 16.5, 0.0, 1.0);
+  vec3 v2 = v * v, v4 = v2 * v2;
+  v = 15.5*v4*v2 - 40.14*v4*v + 31.96*v4 - 6.868*v2*v + 0.4298*v2 + 0.1191*v - 0.00232;
+  return clamp(pow(max(m2 * v, vec3(0.0)), vec3(2.2)), 0.0, 1.0);
 }
-float h21(vec2 p) {
-  p = fract(p * vec2(127.1, 311.7));
-  p += dot(p, p + 34.5);
-  return fract(p.x * p.y);
-}
-
+float h21(vec2 p) { p = fract(p * vec2(127.1, 311.7)); p += dot(p, p + 34.5); return fract(p.x * p.y); }
+vec3 world_at(vec2 uv, float d) { vec4 p = u_inv_vp * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0); return p.xyz / p.w; }
 void main() {
   vec3 col = texture(u_scene, v_uv).rgb;
   float raw_d = texture(u_depth, v_uv).r;
   vec4 cl = texture(u_clouds, v_uv);
   vec3 bloom = texture(u_bloom, v_uv).rgb;
-
-  float fog_thick = u_post.x;
-  float overcast = u_post.y;
-  float bloom_str = u_post.z;
-  float rain = u_post.w;
-  float style = u_grade.x;
-  float flash = u_grade.y;
-
+  float fog_thick = u_post.x, overcast = u_post.y, bloom_str = u_post.z, rain = u_post.w;
+  float style = u_grade.x, flash = u_grade.y;
+  vec3 L = normalize(u_sun_dir);
   if (raw_d < 0.9999) {
-    vec2 ndc = v_uv * 2.0 - 1.0;
-    vec4 wp = u_inv_vp * vec4(ndc, raw_d * 2.0 - 1.0, 1.0);
-    vec3 wpos = wp.xyz / wp.w;
-    vec3 to_p = wpos - u_cam_pos;
-    float dist = length(to_p);
-    vec3 rd = to_p / max(dist, 0.001);
-
-    float fog = 1.0 - exp(-pow(max(dist - 42.0, 0.0) * fog_thick, 1.35));
-    float sun_el = max(u_sun_dir.y, 0.06);
-    float sdot = max(dot(rd, normalize(u_sun_dir)), 0.0);
-    vec3 mist_day = mix(vec3(0.36, 0.64, 0.88), vec3(0.95, 0.50, 0.24), smoothstep(0.42, 0.10, sun_el));
-    mist_day += vec3(0.45, 0.28, 0.14) * pow(sdot, 4.0) * (1.0 - overcast * 0.8);
-    vec3 mist_storm = vec3(0.08, 0.11, 0.17) + vec3(0.45, 0.58, 0.85) * flash * 0.6;
-    vec3 mist_col = mix(mist_day, mist_storm, overcast * 0.88);
-    col = mix(col, mist_col, clamp(fog, 0.0, 0.52));
+    vec3 wpos = world_at(v_uv, raw_d), to_p = wpos - u_cam_pos;
+    float dist = length(to_p); vec3 rd = to_p / max(dist, 0.001);
+    // Grounded 8-tap rotated Screen-Space Ambient Occlusion (SSAO) from scene depth buffer.
+    float ang = h21(gl_FragCoord.xy) * 6.283185; float cs = cos(ang), sn = sin(ang); mat2 rot = mat2(cs,-sn,sn,cs);
+    vec2 rad = vec2(u_grade.z, u_grade.w) * clamp(140.0 / max(dist, 2.5), 4.0, 18.0);
+    const vec2 dk[8] = vec2[8](vec2(1.0,0.0),vec2(-1.0,0.0),vec2(0.0,1.0),vec2(0.0,-1.0),vec2(0.65,0.65),vec2(-0.65,0.65),vec2(0.65,-0.65),vec2(-0.65,-0.65));
+    float occ = 0.0;
+    for (int i = 0; i < 8; i++) {
+      vec2 suv = clamp(v_uv + (rot * dk[i]) * rad, vec2(0.002), vec2(0.998));
+      float sd = texture(u_depth, suv).r;
+      if (sd < 0.9999) { float dz = dist - length(world_at(suv, sd) - u_cam_pos); occ += smoothstep(0.08, 0.72, dz) * (1.0 - smoothstep(1.3, 3.2, dz)); }
+    }
+    col *= mix(1.0, 1.0 - clamp(occ / 8.0, 0.0, 0.62) * 0.62, smoothstep(55.0, 8.0, dist));
+    float fog = 1.0 - exp(-pow(max(dist - 44.0, 0.0) * fog_thick, 1.35));
+    float sdot = max(dot(rd, L), 0.0);
+    vec3 mist_day = mix(vec3(0.36, 0.64, 0.88), vec3(0.95, 0.50, 0.24), smoothstep(0.42, 0.10, max(L.y, 0.06))) + vec3(0.45, 0.28, 0.14) * pow(sdot, 4.0) * (1.0 - overcast * 0.8);
+    vec3 mist_col = mix(mist_day, vec3(0.08, 0.11, 0.17) + vec3(0.45, 0.58, 0.85) * flash * 0.6, overcast * 0.88);
+    col = mix(col, mist_col, clamp(fog, 0.0, 0.48));
   }
-
-  col = col * (1.0 - cl.a) + cl.rgb;
-  col += bloom * bloom_str;
-
-  // Crisp razor-thin 1-2px diagonal storm rain needles (zero blocky bars!).
+  // Subtle depth-occluded volumetric sun shafts toward projected sun screen position.
+  vec4 sun_c = u_vp * vec4(u_cam_pos + L * 120.0, 1.0);
+  if (sun_c.w > 0.0 && overcast < 0.75) {
+    vec2 suv = sun_c.xy / sun_c.w * 0.5 + 0.5;
+    vec2 step_uv = (suv - v_uv) * 0.12; float shafts = 0.0, w = 1.0;
+    for (int i = 1; i <= 5; i++) { vec2 puv = v_uv + step_uv * float(i); if (puv.x > 0.0 && puv.x < 1.0 && puv.y > 0.0 && puv.y < 1.0 && texture(u_depth, puv).r > 0.998) shafts += w; w *= 0.72; }
+    col += vec3(1.15, 0.86, 0.48) * (shafts * 0.032) * (1.0 - overcast) * exp(-length(suv - v_uv) * 2.2);
+  }
+  col = col * (1.0 - cl.a) + cl.rgb + bloom * bloom_str;
   if (rain > 0.05) {
-    vec2 ruv1 = vec2(v_uv.x * 230.0 + v_uv.y * 36.0, v_uv.y * 9.0 - u_time * 12.0);
-    vec2 f1 = fract(ruv1);
-    float needle1 = smoothstep(0.42, 0.50, f1.x) * smoothstep(0.58, 0.50, f1.x) * smoothstep(0.0, 0.25, f1.y) * smoothstep(1.0, 0.35, f1.y);
-    float m1 = step(0.84, h21(floor(ruv1)));
-    vec2 ruv2 = vec2(v_uv.x * 380.0 + v_uv.y * 56.0, v_uv.y * 14.0 - u_time * 16.5);
-    vec2 f2 = fract(ruv2);
-    float needle2 = smoothstep(0.40, 0.50, f2.x) * smoothstep(0.60, 0.50, f2.x) * smoothstep(0.0, 0.30, f2.y) * smoothstep(1.0, 0.40, f2.y);
-    float m2 = step(0.88, h21(floor(ruv2)));
-    col += vec3(0.58, 0.72, 0.88) * (needle1 * m1 * 0.26 + needle2 * m2 * 0.16) * rain * (1.0 + flash * 1.6);
+    vec2 ruv1 = vec2(v_uv.x * 230.0 + v_uv.y * 36.0, v_uv.y * 9.0 - u_time * 12.0), f1 = fract(ruv1);
+    float n1 = smoothstep(0.42,0.50,f1.x)*smoothstep(0.58,0.50,f1.x)*smoothstep(0.0,0.25,f1.y)*smoothstep(1.0,0.35,f1.y)*step(0.84,h21(floor(ruv1)));
+    vec2 ruv2 = vec2(v_uv.x * 380.0 + v_uv.y * 56.0, v_uv.y * 14.0 - u_time * 16.5), f2 = fract(ruv2);
+    float n2 = smoothstep(0.40,0.50,f2.x)*smoothstep(0.60,0.50,f2.x)*smoothstep(0.0,0.30,f2.y)*smoothstep(1.0,0.40,f2.y)*step(0.88,h21(floor(ruv2)));
+    col += vec3(0.58, 0.72, 0.88) * (n1 * 0.26 + n2 * 0.16) * rain * (1.0 + flash * 1.6);
   }
-
-  vec3 srgb = pow(aces(col * 1.05), vec3(1.0 / 2.2));
+  vec3 agx_lin = agx_tone(col * 1.22);
+  float agx_lum = dot(agx_lin, vec3(0.2126, 0.7152, 0.0722));
+  vec3 srgb = pow(clamp(mix(vec3(agx_lum), agx_lin, 1.22), 0.0, 1.0), vec3(1.0 / 2.2));
 
   if (style > 0.5 && style < 1.5) {
     float lum = dot(srgb, vec3(0.299, 0.587, 0.114));

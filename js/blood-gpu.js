@@ -53,6 +53,7 @@ const OP_UNIFORM_3FV = 48;
 const OP_DELETE_VAO = 49;
 const OP_CREATE_SCENE_FBO_MS = 50;
 const OP_RESOLVE_FBO = 51;
+const OP_CREATE_TEXTURE_ENCODED = 52;
 
 const ATTRIB_TYPES = [0x1406, 0x1401, 0x1400, 0x1403, 0x1402]; // FLOAT, UNSIGNED_BYTE, BYTE, UNSIGNED_SHORT, SHORT
 
@@ -640,11 +641,15 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       const e = currentEntry(st);
       if (e) gl.uniformMatrix4fv(uniformLoc(e, name), false, vals);
     } else if (op === OP_CREATE_DEPTH_FBO) {
-      const fboId = u(), texId = u(), w = u(), h = u();
+      const fboId = u(), texId = u(), w = Math.max(1, u()), h = Math.max(1, u());
+      const existing = st.fbos.get(fboId);
+      if (existing && existing.depthOnly && existing.texId === texId && existing.w === w && existing.h === h) {
+        count++;
+        continue;
+      }
       const oldTex = st.textures.get(texId);
       if (oldTex) gl.deleteTexture(oldTex.tex);
-      const oldFbo = st.fbos.get(fboId);
-      if (oldFbo) gl.deleteFramebuffer(oldFbo.fbo);
+      if (existing) deleteFboEntry(gl, existing);
       const tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
@@ -663,7 +668,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
         console.error("blood-gpu: depth framebuffer " + fboId + " incomplete");
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, prev);
-      st.fbos.set(fboId, { fbo, texId });
+      st.fbos.set(fboId, { fbo, texId, w, h, depthOnly: true });
     } else if (op === OP_POLYGON_OFFSET) {
       const factor = f(), units = f();
       if (factor === 0 && units === 0) { gl.disable(gl.POLYGON_OFFSET_FILL); }
@@ -784,6 +789,58 @@ export function applyGpu(canvas, bytes, onContextEvent) {
           gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT]);
         }
         gl.bindFramebuffer(gl.FRAMEBUFFER, prev);
+      }
+    } else if (op === OP_CREATE_TEXTURE_ENCODED) {
+      const id = u();
+      const mime = strRef() || "image/png";
+      const raw = blobRef();
+      const flags = bytes[p++];
+      const srgb = (flags & 1) !== 0;
+      const linear = (flags & 2) !== 0;
+      const repeat = (flags & 4) !== 0;
+      const mips = (flags & 8) !== 0;
+      const old = st.textures.get(id);
+      if (old) gl.deleteTexture(old.tex);
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      const fallback = new Uint8Array([255, 255, 255, 255]);
+      gl.texImage2D(gl.TEXTURE_2D, 0, srgb ? gl.SRGB8_ALPHA8 : gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, fallback);
+      const filt = linear ? gl.LINEAR : gl.NEAREST;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filt);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filt);
+      const wrap = repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+      const gen = (st.texGen = (st.texGen || 0) + 1);
+      st.textures.set(id, { tex, w: 1, h: 1, gen });
+      if (raw.byteLength > 0 && typeof createImageBitmap === "function") {
+        const blob = new Blob([raw.slice()], { type: mime });
+        const decode = () => createImageBitmap(blob, { colorSpaceConversion: "none" }).catch(() => createImageBitmap(blob));
+        decode().then((bmp) => {
+          const cur = st.textures.get(id);
+          if (!cur || cur.gen !== gen || !st.gl || st.gl.isContextLost()) { bmp.close?.(); return; }
+          const g2 = st.gl;
+          g2.bindTexture(g2.TEXTURE_2D, cur.tex);
+          g2.pixelStorei(g2.UNPACK_ALIGNMENT, 4);
+          g2.texImage2D(g2.TEXTURE_2D, 0, srgb ? g2.SRGB8_ALPHA8 : g2.RGBA, g2.RGBA, g2.UNSIGNED_BYTE, bmp);
+          g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_WRAP_S, wrap);
+          g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_WRAP_T, wrap);
+          g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_MAG_FILTER, filt);
+          if (mips) {
+            g2.generateMipmap(g2.TEXTURE_2D);
+            g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_MIN_FILTER, linear ? g2.LINEAR_MIPMAP_LINEAR : g2.NEAREST_MIPMAP_NEAREST);
+            const aniso = g2.getExtension("EXT_texture_filter_anisotropic");
+            if (aniso) g2.texParameterf(g2.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, g2.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+          } else {
+            g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_MIN_FILTER, filt);
+          }
+          cur.w = bmp.width;
+          cur.h = bmp.height;
+          bmp.close?.();
+        }).catch((err) => {
+          console.error("blood-gpu: encoded texture " + id + " decode failed:", err);
+        });
       }
     } else {
       throw new Error("blood-gpu: unknown BWGL op " + op);

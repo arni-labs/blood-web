@@ -1,0 +1,406 @@
+/// Composable Shadow-Map Render Target & Standard Metallic-Roughness PBR Shader Kit (`pkg/game3d v0.6.0`).
+///
+/// Thin, optional building blocks that any Pure-Blood 3D game can use directly for `.glb` assets,
+/// directional/cascaded real-time PCF shadows, normal-mapped Cook-Torrance GGX PBR, hemisphere IBL,
+/// and atmospheric fog — OR override completely with custom GLSL ES 3.00 shaders.
+namespace game3d
+
+// ── Directional Shadow-Map Render Target Primitive ──────────────────────────
+
+/// Composable directional `DEPTH_COMPONENT24` shadow-map framebuffer with texel-snapped ortho projection
+/// (eliminates shadow-edge swimming as the camera moves).
+@derive(Copy, Eq, Show, web.Wire)
+pub struct ShadowMap {
+    pub fbo_id: u32
+    pub depth_tex: u32
+    pub size: u32 = 2048u32
+    pub span: f32 = 28.0f32
+    pub light_vp: Mat4 = Mat4 { m: [1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32] }
+}
+
+pub fn ShadowMap.new(fbo_id: u32, depth_tex: u32, size: u32, span: f32) -> ShadowMap {
+    ShadowMap { fbo_id, depth_tex, size: max_u32(128u32, size), span: maxf(2.0f32, span), light_vp: Mat4.ident() }
+}
+
+/// Ensures the depth FBO exists (no-op once allocated), computes a texel-snapped orthographic
+/// `light_vp` centered on `focus` looking along `-sun_dir`, binds the FBO, clears depth, and enables
+/// polygon offset for clean shadow-acne-free depth rendering.
+pub fn ShadowMap.begin(mut sm: ShadowMap, mut g: web.GpuBuf, focus: Vec3, sun_dir: Vec3) -> Mat4 {
+    let sd = sun_dir.norm()
+    let up = if absf(sd.y) > 0.98f32 { vec3(0.0f32, 0.0f32, 1.0f32) } else { Vec3.up() }
+    let dist = sm.span * 1.85f32
+    let view = Mat4.look_at(focus.add(sd.scale(dist)), focus, up)
+    // Texel-snap focus in light view space so shadow edges never crawl during camera motion.
+    let texel = (sm.span * 2.0f32) / sm.size.to_f32()
+    let fx = view.m[0] * focus.x + view.m[4] * focus.y + view.m[8] * focus.z + view.m[12]
+    let fy = view.m[1] * focus.x + view.m[5] * focus.y + view.m[9] * focus.z + view.m[13]
+    let sx = std.f32.floor(fx / texel) * texel - fx
+    let sy = std.f32.floor(fy / texel) * texel - fy
+    let snapped = Mat4.ortho(
+        0.0f32 - sm.span + sx, sm.span + sx,
+        0.0f32 - sm.span + sy, sm.span + sy,
+        1.0f32, dist * 2.6f32,
+    ).mul(view)
+    sm.light_vp = snapped
+    g.create_depth_fbo(sm.fbo_id, sm.depth_tex, sm.size, sm.size)
+    g.bind_fbo(sm.fbo_id)
+    g.viewport(0u32, 0u32, sm.size, sm.size)
+    g.set_blend(web.GPU_BLEND_NONE)
+    g.set_depth(true, true, true)
+    g.set_cull(web.GPU_CULL_BACK)
+    g.polygon_offset(2.2f32, 4.0f32)
+    snapped
+}
+
+/// Ends shadow-map rendering, disables polygon offset, and restores default framebuffer `0`.
+pub fn ShadowMap.end(sm: ShadowMap, mut g: web.GpuBuf) {
+    let _ = sm.fbo_id
+    g.polygon_offset(0.0f32, 0.0f32)
+    g.bind_fbo(0u32)
+}
+
+// ── Lighting Parameters & Dynamic Point Lights for Standard PBR Pass ────────
+
+/// Dynamic practical light (lantern, worklight, glowing shrine, window, torch) with smooth physical falloff.
+@derive(Copy, Eq, Show, web.Wire)
+pub struct PointLight {
+    pub pos: Vec3
+    pub color: Vec3
+    pub radius: f32 = 10.0f32
+}
+
+@derive(Eq, Show, web.Wire)
+pub struct PbrLight {
+    pub sun_dir: Vec3 = Vec3 { x: 0.45f32, y: 0.78f32, z: 0.43f32 }
+    pub sun_color: Vec3 = Vec3 { x: 2.25f32, y: 2.02f32, z: 1.72f32 }
+    pub sky_color: Vec3 = Vec3 { x: 0.30f32, y: 0.56f32, z: 0.92f32 }
+    pub ground_color: Vec3 = Vec3 { x: 0.28f32, y: 0.24f32, z: 0.18f32 }
+    pub fog_color: Vec3 = Vec3 { x: 0.56f32, y: 0.76f32, z: 0.92f32 }
+    pub fog_density: f32 = 0.0045f32
+    pub shadow_tex: u32 = 0u32
+    pub shadow_size: f32 = 2048.0f32
+    pub points: Vec<PointLight> = []
+}
+
+pub fn PbrLight.from_atmosphere(atmo: Atmosphere, shadow_tex: u32, shadow_size: f32) -> PbrLight {
+    let sd = atmo.sun_dir()
+    let el = clampf(sd.y, 0.06f32, 1.0f32)
+    let day = std.f32.smoothstep(0.14f32, 0.58f32, el)
+    let sun_mul = 1.0f32 - atmo.overcast * 0.76f32
+    let sun_c = vec3(lerpf(2.45f32, 2.15f32, day) * sun_mul, lerpf(1.25f32, 1.98f32, day) * sun_mul, lerpf(0.58f32, 1.72f32, day) * sun_mul)
+    let sky_c = vec3(lerpf(0.24f32, 0.14f32, atmo.overcast), lerpf(0.52f32, 0.19f32, atmo.overcast), lerpf(0.88f32, 0.26f32, atmo.overcast))
+    let gnd_c = vec3(lerpf(0.28f32, 0.10f32, atmo.overcast), lerpf(0.24f32, 0.12f32, atmo.overcast), lerpf(0.18f32, 0.15f32, atmo.overcast))
+    let fog_c = vec3(lerpf(0.54f32, 0.16f32, atmo.overcast), lerpf(0.74f32, 0.20f32, atmo.overcast), lerpf(0.90f32, 0.26f32, atmo.overcast))
+    PbrLight { sun_dir: sd, sun_color: sun_c, sky_color: sky_c, ground_color: gnd_c, fog_color: fog_c, fog_density: 0.0038f32 + atmo.haze * 0.0018f32, shadow_tex, shadow_size, points: [] }
+}
+
+// ── Reusable Composable GLSL ES 3.00 Snippets ───────────────────────────────
+
+/// Reusable 16-tap rotated Poisson-disk PCF directional shadow sampler (concatenate into any custom fragment shader).
+pub const GLSL_SHADOW_PCF: str = """
+const vec2 POISSON_16[16] = vec2[16](
+    vec2(-0.94201624, -0.39906216), vec2( 0.94558609, -0.76890725),
+    vec2(-0.09418410, -0.92938870), vec2( 0.34495938,  0.29387760),
+    vec2(-0.91588581,  0.45771432), vec2(-0.81544232, -0.87912464),
+    vec2(-0.38277543,  0.27676845), vec2( 0.97484398,  0.75648379),
+    vec2( 0.44323325, -0.97511554), vec2( 0.53742981, -0.47373420),
+    vec2(-0.26496911, -0.41893023), vec2( 0.79197514,  0.19090188),
+    vec2(-0.24188840,  0.99706507), vec2(-0.81409955,  0.91437590),
+    vec2( 0.19984126,  0.78641367), vec2( 0.14383161, -0.14100790)
+);
+float sample_shadow_pcf(sampler2D shadow_map, vec4 lpos, vec3 N, vec3 L, float texel_size) {
+    vec3 proj = lpos.xyz / max(lpos.w, 0.0001) * 0.5 + 0.5;
+    if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 1.0;
+    float ndl = max(dot(N, L), 0.0);
+    float bias = max(0.0024 * (1.0 - ndl), 0.00065);
+    float ang = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) * 6.283185;
+    float cs = cos(ang), sn = sin(ang);
+    mat2 rot = mat2(cs, -sn, sn, cs);
+    float radius = texel_size * 1.85;
+    float vis = 0.0;
+    for (int i = 0; i < 16; i++) {
+        vec2 off = (rot * POISSON_16[i]) * radius;
+        float d = texture(shadow_map, proj.xy + off).r;
+        vis += (proj.z - bias <= d) ? 1.0 : 0.0;
+    }
+    return mix(0.22, 1.0, vis / 16.0);
+}
+"""
+
+/// Reusable Cook-Torrance GGX PBR + TBN normal perturbation + hemisphere/IBL + aerial fog GLSL snippet.
+pub const GLSL_PBR_BRDF: str = """
+vec3 perturb_normal_tbn(vec3 N, vec4 T_in, vec3 map_n, float scale) {
+    vec3 n_ts = map_n * 2.0 - 1.0;
+    n_ts.xy *= scale;
+    vec3 T = normalize(T_in.xyz - N * dot(N, T_in.xyz));
+    vec3 B = cross(N, T) * T_in.w;
+    return normalize(mat3(T, B, N) * n_ts);
+}
+float pbr_d_ggx(float ndh, float rough) {
+    float a = max(rough * rough, 0.002);
+    float a2 = a * a;
+    float d = ndh * ndh * (a2 - 1.0) + 1.0;
+    return a2 / (3.14159265 * d * d + 0.0001);
+}
+float pbr_g_smith(float ndl, float ndv, float rough) {
+    float k = (rough + 1.0);
+    k = (k * k) * 0.125;
+    float gl = ndl / (ndl * (1.0 - k) + k + 0.0001);
+    float gv = ndv / (ndv * (1.0 - k) + k + 0.0001);
+    return gl * gv;
+}
+vec3 eval_pbr_lighting(
+    vec3 albedo, float metallic, float rough, float ao, vec3 emissive,
+    vec3 N, vec3 V, vec3 L, float shadow,
+    vec3 sun_col, vec3 sky_col, vec3 gnd_col
+) {
+    vec3 H = normalize(L + V);
+    float ndl = max(dot(N, L), 0.0);
+    float ndv = max(dot(N, V), 0.001);
+    float ndh = max(dot(N, H), 0.0);
+    float vdh = max(dot(V, H), 0.0);
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+    vec3 F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
+    float D = pbr_d_ggx(ndh, rough);
+    float G = pbr_g_smith(ndl, ndv, rough);
+    vec3 spec = (D * G * F) / (4.0 * ndl * ndv + 0.001);
+    vec3 kD = (vec3(1.0) - F) * (1.0 - metallic);
+    vec3 direct = (kD * albedo / 3.14159265 + spec) * sun_col * ndl * shadow * 2.15;
+    vec3 hemi = mix(gnd_col, sky_col, N.y * 0.5 + 0.5) + sun_col * vec3(0.24, 0.19, 0.14) * max(dot(N, -L), 0.0) * 0.35;
+    vec3 R = reflect(-V, N);
+    vec3 env_ref = mix(gnd_col, sky_col * 1.55, smoothstep(-0.15, 0.65, R.y));
+    vec3 F_env = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 5.0);
+    vec3 ibl_spec = env_ref * F_env * (1.0 - rough * 0.68) * 0.90 * ao;
+    return direct + albedo * hemi * (0.82 * ao) + ibl_spec + emissive;
+}
+vec3 eval_pbr_point_light(
+    vec3 albedo, float metallic, float rough, vec3 N, vec3 V, vec3 wpos,
+    vec3 lpos, vec3 lcol, float radius
+) {
+    vec3 to_l = lpos - wpos; float d = length(to_l);
+    if (d >= radius) return vec3(0.0);
+    vec3 L = to_l / max(d, 0.001); vec3 H = normalize(L + V);
+    float ndl = max(dot(N, L), 0.0), ndv = max(dot(N, V), 0.001), ndh = max(dot(N, H), 0.0), vdh = max(dot(V, H), 0.0);
+    float w = clamp(1.0 - pow(d / radius, 4.0), 0.0, 1.0); float att = (w * w) / (d * d + 0.25);
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+    vec3 F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
+    vec3 spec = (pbr_d_ggx(ndh, rough) * pbr_g_smith(ndl, ndv, rough) * F) / (4.0 * ndl * ndv + 0.001);
+    return ((vec3(1.0) - F) * (1.0 - metallic) * albedo / 3.14159265 + spec) * lcol * ndl * att;
+}
+vec3 apply_atmo_fog(vec3 col, vec3 wpos, vec3 cam_pos, vec3 L, vec3 fog_col, float density) {
+    float dist = length(wpos - cam_pos);
+    float f = 1.0 - exp(-dist * density);
+    vec3 rd = (wpos - cam_pos) / max(dist, 0.001);
+    float sun_in = pow(max(dot(rd, L), 0.0), 6.0);
+    vec3 fc = mix(fog_col, vec3(1.25, 0.92, 0.64), sun_in * 0.35);
+    return mix(col, fc, clamp(f, 0.0, 0.88));
+}
+"""
+
+/// Reusable standalone half-res depth-buffer SSAO fragment shader for custom multi-pass RenderTarget engines.
+pub const SSAO_FRAG: str = """
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_depth;
+uniform mat4 u_inv_vp;
+uniform vec3 u_cam_pos;
+uniform vec2 u_texel;
+out vec4 o_col;
+float h21(vec2 p) { p = fract(p * vec2(127.1, 311.7)); p += dot(p, p + 34.5); return fract(p.x * p.y); }
+vec3 world_at(vec2 uv, float d) { vec4 p = u_inv_vp * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0); return p.xyz / p.w; }
+void main() {
+    float raw_d = texture(u_depth, v_uv).r;
+    if (raw_d >= 0.9999) { o_col = vec4(1.0); return; }
+    float dist = length(world_at(v_uv, raw_d) - u_cam_pos);
+    float ang = h21(gl_FragCoord.xy) * 6.283185; float cs = cos(ang), sn = sin(ang); mat2 rot = mat2(cs,-sn,sn,cs);
+    vec2 rad = u_texel * clamp(140.0 / max(dist, 2.5), 4.0, 18.0);
+    const vec2 dk[8] = vec2[8](vec2(1.0,0.0),vec2(-1.0,0.0),vec2(0.0,1.0),vec2(0.0,-1.0),vec2(0.65,0.65),vec2(-0.65,0.65),vec2(0.65,-0.65),vec2(-0.65,-0.65));
+    float occ = 0.0;
+    for (int i = 0; i < 8; i++) {
+        vec2 suv = clamp(v_uv + (rot * dk[i]) * rad, vec2(0.002), vec2(0.998));
+        float sd = texture(u_depth, suv).r;
+        if (sd < 0.9999) { float dz = dist - length(world_at(suv, sd) - u_cam_pos); occ += smoothstep(0.08, 0.72, dz) * (1.0 - smoothstep(1.3, 3.2, dz)); }
+    }
+    float ao = 1.0 - clamp(occ / 8.0, 0.0, 0.65) * 0.68;
+    o_col = vec4(ao, ao, ao, 1.0);
+}
+"""
+
+// ── Complete Ready-to-Use `.glb` PBR & Shadow-Caster Programs ───────────────
+
+pub const PBR_GLB_VERT: str = """
+#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec3 a_norm;
+layout(location=2) in vec2 a_uv;
+layout(location=3) in vec4 a_tangent;
+uniform mat4 u_vp;
+uniform mat4 u_model;
+uniform mat4 u_light_vp;
+out vec3 v_wpos;
+out vec3 v_wnorm;
+out vec2 v_uv;
+out vec4 v_wtan;
+out vec4 v_lpos;
+void main() {
+    vec4 wp = u_model * vec4(a_pos, 1.0);
+    mat3 nm = mat3(u_model);
+    v_wpos = wp.xyz;
+    v_wnorm = normalize(nm * a_norm);
+    v_uv = a_uv;
+    v_wtan = vec4(normalize(nm * a_tangent.xyz), a_tangent.w);
+    v_lpos = u_light_vp * wp;
+    gl_Position = u_vp * wp;
+}
+"""
+
+pub const PBR_GLB_SHADOW_VERT: str = """
+#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+uniform mat4 u_light_vp;
+uniform mat4 u_model;
+void main() {
+    gl_Position = u_light_vp * u_model * vec4(a_pos, 1.0);
+}
+"""
+
+pub const PBR_GLB_SHADOW_FRAG: str = """
+#version 300 es
+precision highp float;
+void main() {}
+"""
+
+/// Builds the complete `PBR_GLB_FRAG` source by composing `GLSL_SHADOW_PCF` + `GLSL_PBR_BRDF`.
+pub fn pbr_glb_frag_src() -> str {
+    let head = """
+#version 300 es
+precision highp float;
+in vec3 v_wpos;
+in vec3 v_wnorm;
+in vec2 v_uv;
+in vec4 v_wtan;
+in vec4 v_lpos;
+uniform vec3 u_cam_pos;
+uniform vec3 u_sun_dir;
+uniform vec3 u_sun_col;
+uniform vec3 u_sky_col;
+uniform vec3 u_gnd_col;
+uniform vec3 u_fog_col;
+uniform float u_fog_density;
+uniform float u_shadow_texel;
+uniform vec4 u_base_factor;
+uniform vec4 u_mr_norm_alpha; // x: metallic, y: roughness, z: normal_scale, w: alpha_cutoff
+uniform vec3 u_emissive_factor;
+uniform int u_pt_count;
+uniform vec4 u_pt_pos[8];
+uniform vec4 u_pt_col[8];
+uniform sampler2D u_base_tex;
+uniform sampler2D u_normal_tex;
+uniform sampler2D u_mr_tex;
+uniform sampler2D u_emissive_tex;
+uniform sampler2D u_shadow;
+out vec4 o_col;
+"""
+    let body = """
+void main() {
+    vec4 base_s = texture(u_base_tex, v_uv) * u_base_factor;
+    if (u_mr_norm_alpha.w > 0.001 && base_s.a < u_mr_norm_alpha.w) discard;
+    vec3 mr_s = texture(u_mr_tex, v_uv).rgb;
+    float rough = clamp(mr_s.g * u_mr_norm_alpha.y, 0.06, 1.0);
+    float metal = clamp(mr_s.b * u_mr_norm_alpha.x, 0.0, 1.0);
+    vec3 N_geo = normalize(v_wnorm);
+    if (!gl_FrontFacing) N_geo = -N_geo;
+    vec3 N = perturb_normal_tbn(N_geo, v_wtan, texture(u_normal_tex, v_uv).rgb, u_mr_norm_alpha.z);
+    vec3 L = normalize(u_sun_dir);
+    vec3 V = normalize(u_cam_pos - v_wpos);
+    float sh = u_shadow_texel > 0.0 ? sample_shadow_pcf(u_shadow, v_lpos, N_geo, L, u_shadow_texel) : 1.0;
+    vec3 em_tex = texture(u_emissive_tex, v_uv).rgb;
+    vec3 emissive = (length(em_tex) > 0.001 ? em_tex : vec3(1.0)) * u_emissive_factor;
+    vec3 lit = eval_pbr_lighting(base_s.rgb, metal, rough, 1.0, emissive, N, V, L, sh, u_sun_col, u_sky_col, u_gnd_col);
+    for (int i = 0; i < 8; i++) {
+        if (i >= u_pt_count) break;
+        lit += eval_pbr_point_light(base_s.rgb, metal, rough, N, V, v_wpos, u_pt_pos[i].xyz, u_pt_col[i].rgb, u_pt_pos[i].w);
+    }
+    if (u_fog_density > 0.0) lit = apply_atmo_fog(lit, v_wpos, u_cam_pos, L, u_fog_col, u_fog_density);
+    o_col = vec4(max(lit, vec3(0.0)), base_s.a);
+}
+"""
+    "${head}\n${GLSL_SHADOW_PCF}\n${GLSL_PBR_BRDF}\n${body}"
+}
+
+/// Compiles the standard PBR `.glb` shader (`prog_pbr`) and its shadow-caster shader (`prog_shadow`).
+pub fn init_pbr_glb_programs(mut g: web.GpuBuf, prog_pbr: u32, prog_shadow: u32) {
+    g.create_program(prog_pbr, PBR_GLB_VERT, pbr_glb_frag_src())
+    g.create_program(prog_shadow, PBR_GLB_SHADOW_VERT, PBR_GLB_SHADOW_FRAG)
+}
+
+/// Draws an uploaded `GlbGpuAsset` into the currently bound shadow-map FBO (`ShadowMap.begin` or `FBO_SHADOW`).
+pub fn draw_glb_scene_shadow(mut g: web.GpuBuf, prog_shadow: u32, asset: GlbGpuAsset, root_model: Mat4, light_vp: Mat4) {
+    if !asset.loaded || asset.parts.len() == 0u64 { return }
+    g.use_program(prog_shadow)
+    g.uniform_mat4("u_light_vp", light_vp.m)
+    for i in 0u64..asset.parts.len() {
+        let p = asset.parts[i]
+        let m = root_model.mul(p.world_mat)
+        g.uniform_mat4("u_model", m.m)
+        g.set_cull(if p.mat.double_sided { web.GPU_CULL_NONE } else { web.GPU_CULL_BACK })
+        g.bind_vao(p.vao_id)
+        g.draw_elements(web.GPU_TRIANGLES, p.ibo_id, p.index_count, true, 0u32)
+    }
+    g.bind_vao(0u32)
+    g.set_cull(web.GPU_CULL_BACK)
+}
+
+/// Draws an uploaded `GlbGpuAsset` with full metallic-roughness PBR, normal maps, and 16-tap PCF shadows.
+pub fn draw_glb_scene_pbr(
+    mut g: web.GpuBuf, prog_pbr: u32, asset: GlbGpuAsset, root_model: Mat4, fm: FrameMats, light: PbrLight
+) {
+    if !asset.loaded || asset.parts.len() == 0u64 { return }
+    g.use_program(prog_pbr)
+    g.uniform_mat4("u_vp", fm.vp.m)
+    g.uniform_mat4("u_light_vp", fm.light_vp.m)
+    g.uniform_3f("u_cam_pos", fm.cam_eye.x, fm.cam_eye.y, fm.cam_eye.z)
+    g.uniform_3f("u_sun_dir", light.sun_dir.x, light.sun_dir.y, light.sun_dir.z)
+    g.uniform_3f("u_sun_col", light.sun_color.x, light.sun_color.y, light.sun_color.z)
+    g.uniform_3f("u_sky_col", light.sky_color.x, light.sky_color.y, light.sky_color.z)
+    g.uniform_3f("u_gnd_col", light.ground_color.x, light.ground_color.y, light.ground_color.z)
+    g.uniform_3f("u_fog_col", light.fog_color.x, light.fog_color.y, light.fog_color.z)
+    g.uniform_1f("u_fog_density", light.fog_density)
+    let texel = if light.shadow_tex > 0u32 && light.shadow_size > 1.0f32 { 1.0f32 / light.shadow_size } else { 0.0f32 }
+    g.uniform_1f("u_shadow_texel", texel)
+    if light.shadow_tex > 0u32 { g.bind_texture(4u32, light.shadow_tex, "u_shadow") }
+    let ptn = if light.points.len() > 8u64 { 8u64 } else { light.points.len() }
+    g.uniform_1i("u_pt_count", ptn.to_i32())
+    if ptn > 0u64 {
+        let ppos = Vec.with_capacity<f32>(ptn * 4u64)
+        let pcol = Vec.with_capacity<f32>(ptn * 4u64)
+        for pi in 0u64..ptn {
+            let pl = light.points[pi]
+            ppos.push(pl.pos.x); ppos.push(pl.pos.y); ppos.push(pl.pos.z); ppos.push(pl.radius)
+            pcol.push(pl.color.x); pcol.push(pl.color.y); pcol.push(pl.color.z); pcol.push(1.0f32)
+        }
+        g.uniform_4fv("u_pt_pos[0]", ppos)
+        g.uniform_4fv("u_pt_col[0]", pcol)
+    }
+
+    for i in 0u64..asset.parts.len() {
+        let p = asset.parts[i]
+        let m = root_model.mul(p.world_mat)
+        g.uniform_mat4("u_model", m.m)
+        g.uniform_4f("u_base_factor", p.mat.base_color.x, p.mat.base_color.y, p.mat.base_color.z, p.mat.base_alpha)
+        g.uniform_4f("u_mr_norm_alpha", p.mat.metallic, p.mat.roughness, p.mat.normal_scale, p.mat.alpha_cutoff)
+        g.uniform_3f("u_emissive_factor", p.mat.emissive.x, p.mat.emissive.y, p.mat.emissive.z)
+        g.bind_texture(0u32, p.base_tex_id, "u_base_tex")
+        g.bind_texture(1u32, p.normal_tex_id, "u_normal_tex")
+        g.bind_texture(2u32, p.mr_tex_id, "u_mr_tex")
+        g.bind_texture(3u32, p.emissive_tex_id, "u_emissive_tex")
+        g.set_cull(if p.mat.double_sided { web.GPU_CULL_NONE } else { web.GPU_CULL_BACK })
+        g.bind_vao(p.vao_id)
+        g.draw_elements(web.GPU_TRIANGLES, p.ibo_id, p.index_count, true, 0u32)
+    }
+    g.bind_vao(0u32)
+    g.set_cull(web.GPU_CULL_BACK)
+}
