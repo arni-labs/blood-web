@@ -32,6 +32,8 @@ pub struct FrameInfo {
     pub width: f32 = 1280.0f32
     pub height: f32 = 720.0f32
     pub dpr: f32 = 1.0f32
+    /// Seconds by the browser's own clock. `dt` never passes 0.064, so a timer in real time reads this.
+    pub now: f64 = 0.0
 }
 
 pub struct Part<S, M, P = Empty> {
@@ -289,6 +291,7 @@ priv fn run_frame<S: Wire + Storable, M: Storable, P>(
     let width = r.f32() ?? 1280.0f32
     let height = r.f32() ?? 720.0f32
     let dpr = r.f32() ?? 1.0f32
+    let now = r.f64() ?? 0.0
     let .Some(ff) = part.frame_fn else {
         let epoch = entry.rec.epoch
         let st = std.mem.replace(mut entry.store, Store.new())
@@ -298,7 +301,7 @@ priv fn run_frame<S: Wire + Storable, M: Storable, P>(
     }
     let .Some(state) = std.hot.try_box_take<S>(entry.state_box) else { return [] }
     let cmds = Cmds.new<M>(std.mem.replace(mut entry.asked, []))
-    let keep = ff(mut state, FrameInfo { dt, width, height, dpr }, mut cmds)
+    let keep = ff(mut state, FrameInfo { dt, width, height, dpr, now }, mut cmds)
     for hc in move cmds.host { entry.pending_cmds.push(move hc) }
     entry.asked = move cmds.asked
     let all_skip = cmds.skip && settle(mut state, part.on, move cmds.queued, mut entry.store, mut entry.pending_cmds, mut entry.asked)

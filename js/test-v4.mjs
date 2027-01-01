@@ -632,14 +632,15 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
 }
 
 // 10. blood-motion: frames that start again after a rest begin with one ordinary frame, also when the page ended them in a frame.
+// A frame after a long wait is a short step, and its clock tells the real time.
 {
   const origRaf = globalThis.requestAnimationFrame;
   let next, more = true;
-  const steps = [];
+  const steps = [], clock = [];
   globalThis.requestAnimationFrame = (fn) => { next = fn; return 1; };
   const motion = createMotion({
     nodeByKey: () => null,
-    sendFrame: (b) => { steps.push(Math.round(new DataView(b.buffer).getFloat32(0, true) * 1000)); motion.setNeedFrame(more); return true; },
+    sendFrame: (b) => { const at = new DataView(b.buffer); steps.push(Math.round(at.getFloat32(0, true) * 1000)); clock.push(at.getFloat64(16, true)); motion.setNeedFrame(more); return true; },
   });
   motion.setNeedFrame(true);
   next(1000);
@@ -648,7 +649,9 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
   more = true;
   motion.setNeedFrame(true);
   next(9000);
-  assert.deepEqual(steps, [16, 10, 16]);
+  next(70000);
+  assert.deepEqual(steps, [16, 10, 16, 64]);
+  assert.deepEqual(clock, [1, 1.01, 9, 70]);
   globalThis.requestAnimationFrame = origRaf;
 }
 
