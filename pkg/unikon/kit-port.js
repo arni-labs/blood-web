@@ -211,7 +211,7 @@
         });
       };
       const offs = changed.map((name) => kit.on(name, (what) => tell((name === "change" ? what : name === "waiting" ? what?.thing : "") || "")));
-      // It never says "open": that would have the page read all its lists a second time, and nothing was missed.
+      kit.ready().then(() => stream.dispatchEvent(new Event("open")));
       stream.close = () => offs.forEach((off) => off());
       return stream;
     },

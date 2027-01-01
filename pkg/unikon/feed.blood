@@ -146,6 +146,9 @@ priv fn Read.page(mut r: Read, q: Query, h: Host, wanted: u64, move got: Result<
 
 /// Reads again if what was heard may have changed this list.
 pub fn Feed.hear<T, M>(mut f: Feed<T>, h: Host, mut c: web.Cmds<M>, heard: Heard) {
+    // Inside UniKon nothing is missed before the stream stands: a list that was asked for is not read a second time.
+    let asked = f.stage != .Waiting || (f.read.going && c.waits_for(query_key(f.query)))
+    if heard is .Listening && h is .Kit && asked { return }
     if touches(heard, f.query.thing) { f.read(h, mut c) }
 }
 

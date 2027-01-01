@@ -92,6 +92,21 @@ test "inside UniKon a list comes from the kit, in its order and with the moves t
     assert p.state.may == [true]
 }
 
+test "inside UniKon the stream's opening reads only a list that nobody asked for yet" {
+    let p = web.Probe.open(slots(.Kit))?
+    let key = p.state.slots.key()
+    let _ = p.take_sent()
+    p.event("unikon:live", .Open)
+    p.answer(key, 200, "{\"rows\":[]}")
+    p.event("unikon:live", .Open)
+    assert p.take_sent().is_empty()
+    p.event("unikon:live", moved("slot"))
+    assert p.take_sent().len() == 1
+    p.state.slots = Feed.of(Query { thing: "Trip" })
+    p.event("unikon:live", .Open)
+    assert p.take_sent().len() == 1
+}
+
 test "a machine gives pages of every record, and the feed filters and sorts them" {
     let p = web.Probe.open(slots(metal()))?
     let key = p.state.slots.key()
