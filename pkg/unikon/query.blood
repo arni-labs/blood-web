@@ -57,10 +57,14 @@ priv fn query_key(q: Query) -> str {
     "unikon:${snake(q.thing)}:$h"
 }
 
+fn Query.kit_path(q: Query, wanted: u64) -> str {
+    "${snake(q.thing)}?q=${web.percent_encode(q.for_kit())}${if q.id == "" { "" } else { "&id=${web.percent_encode(q.id)}" }}${if wanted > q.limit && q.id == "" { "&room=$wanted" } else { "" }}${if q.can { "&can=1" } else { "" }}"
+}
+
 /// The address that answers this query with `wanted` rows. `after` is where the page before ended.
 priv fn query_url(q: Query, h: Host, wanted: u64, after: str) -> str {
     match h {
-        .Kit => "$PORT/list/${snake(q.thing)}?q=${web.percent_encode(q.for_kit())}${if q.id == "" { "" } else { "&id=${web.percent_encode(q.id)}" }}${if wanted > q.limit && q.id == "" { "&room=$wanted" } else { "" }}${if q.can { "&can=1" } else { "" }}",
+        .Kit => "$PORT/list/${q.kit_path(wanted)}",
         // A machine filters by nothing yet, so `Feed.take` does.
         .Metal { .. } => "${base(h)}/${web.percent_encode(q.thing)}?top=200&after=${web.percent_encode(after)}",
         .Node { .. } => {

@@ -48,16 +48,24 @@
   });
   // The kit asks UniKon for the moves of a record once `can` is asked about it, and tells of a change when they come. It
   // leaves out a record whose element is out of sight, and looks again only when it is asked again: here, when the page drew.
-  const unasked = new Map();
+  // Growing a list changes its room, not its identity. Equal feeds share the same pending rows until the last closes.
+  const active = new Map();
+  const listKey = (thing, params) => JSON.stringify([thing, params.get("q"), params.get("id")]);
   const askFor = (r) => kit.can(r, "");
   const rowsOf = (thing, all, params) => {
-    if (params.get("can")) for (const r of all) {
-      const key = `${thing}/${r.id}`;
-      if (r.asked) unasked.delete(key); else { unasked.set(key, r); askFor(r); }
+    if (params.get("can")) {
+      const pending = all.filter((r) => !r.asked);
+      const list = active.get(listKey(thing, params));
+      if (list) list.pending = pending;
+      pending.forEach(askFor);
     }
     return all.map(row(thing));
   };
-  new MutationObserver(() => unasked.forEach(askFor)).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "open"] });
+  new MutationObserver(() => {
+    const retry = new Set();
+    for (const list of active.values()) for (const r of list.pending) if (!r.asked) retry.add(r);
+    retry.forEach(askFor);
+  }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "open"] });
   const asked = (params) => JSON.parse(params.get("q") || "{}");
 
   // What the app calls its things, and all that is theirs: [["slot", "Slot"], ["slot/place/open", "Open"]].
@@ -160,13 +168,28 @@
     events(path) {
       const stream = new EventTarget();
       if (path.startsWith("/shown/")) {
-        // A list without a limit: the kit reads its next page when the person comes to the end of the screen it was last
-        // read on, so it is read again wherever the page goes while it is shown.
         const { pathname, searchParams } = new URL(path, "port:/"), query = asked(searchParams);
-        const read = () => kit.records(pathname.slice(7), query);
-        kit.ready().then(read);
-        shown.add(read);
-        stream.close = () => shown.delete(read);
+        const thing = pathname.slice(7), id = searchParams.get("id");
+        const key = listKey(thing, searchParams);
+        const list = searchParams.get("can") ? active.get(key) ?? { users: 0, pending: [] } : null;
+        if (list) {
+          list.users++;
+          active.set(key, list);
+        }
+        // Only an endless feed needs the kit to watch for the end of the screen.
+        const read = () => kit.records(thing, query);
+        if (!id && !query.limit) shown.add(read);
+        kit.ready().then(() => {
+          if (list && active.get(key) === list) {
+            const rows = id ? [kit.record(thing, id)].filter(Boolean) : read();
+            list.pending = rows.filter((r) => !r.asked);
+          } else if (shown.has(read)) read();
+        });
+        stream.close = () => {
+          shown.delete(read);
+          if (list && --list.users === 0) active.delete(key);
+          stream.close = () => {};
+        };
         return stream;
       }
       if (path.startsWith("/sent/")) {
