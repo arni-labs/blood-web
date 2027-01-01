@@ -296,6 +296,13 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
     assert.equal(stop, true);
     assert.deepEqual(events, [{ ev: 1, hid: 20 }]);
 
+    // With a key held, a press on a link is the browser's: nothing on the page takes it.
+    btn.href = "/a";
+    prev = false;
+    root.listeners.get("click")({ target: btn, metaKey: true, preventDefault() { prev = true; } });
+    assert.equal(prev, false);
+    assert.equal(events.length, 1);
+
     // Delegated compositionend flushes input handler.
     inp.value = "日本";
     root.listeners.get("compositionstart")({ target: inp });
@@ -578,8 +585,10 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
   assert.equal(press("/\\evil.test/a"), false);
   told("/back?y=1");
   net.navigate("/new", true);
-  assert.deepEqual(went, [["/trips/5?x=1", false], ["/new", true]]);
-  assert.deepEqual(routes, ["/trips/5", "/back", "/new"]);
+  assert.equal(press("/a"), true);
+  assert.equal(press("/a?q=2"), true);
+  assert.deepEqual(went, [["/trips/5?x=1", false], ["/new", true], ["/a?q=2", false]]);
+  assert.deepEqual(routes, ["/trips/5?x=1", "/back?y=1", "/new", "/a?q=2"]);
   await net.runFetch(0, "rows", "GET", "/_m/rows.bin", "", new Uint8Array(0), [], 1);
   await net.runFetch(0, "rows", "GET", "/api/rows", "", new Uint8Array(0), [], 1);
   assert.deepEqual(asked, ["https://host.test/files/rows.bin", "/api/rows"]);

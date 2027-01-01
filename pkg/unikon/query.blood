@@ -40,7 +40,7 @@ pub struct Query {
     /// The field that the list is sorted by. `""`: the record that moved last comes first. `CREATED`: the oldest first.
     pub by: str = ""
     pub desc: bool = false
-    /// At most this many, 1 to 1,000.
+    /// At most this many, 1 to 1,000. `Feed.grow` reads on from there.
     pub limit: u64 = 200
 }
 
@@ -53,14 +53,14 @@ priv fn query_key(q: Query) -> str {
     "unikon:${snake(q.thing)}:$h"
 }
 
-/// The address that answers this query. `after` is where the page before ended.
-priv fn query_url(q: Query, h: Host, after: str) -> str {
+/// The address that answers this query with `wanted` rows. `after` is where the page before ended.
+priv fn query_url(q: Query, h: Host, wanted: u64, after: str) -> str {
     match h {
-        .Kit => "$PORT/list/${snake(q.thing)}?q=${web.percent_encode(q.for_kit())}${if q.id == "" { "" } else { "&id=${web.percent_encode(q.id)}" }}",
+        .Kit => "$PORT/list/${snake(q.thing)}?q=${web.percent_encode(q.for_kit())}${if q.id == "" { "" } else { "&id=${web.percent_encode(q.id)}" }}${if wanted > q.limit { "&room=$wanted" } else { "" }}",
         // A machine filters by nothing yet, so `Feed.take` does.
         .Metal { .. } => "${base(h)}/${web.percent_encode(q.thing)}?top=200&after=${web.percent_encode(after)}",
         .Node { .. } => {
-            let url = "${base(h)}/${web.percent_encode(q.thing)}?$$top=${q.limit}"
+            let url = "${base(h)}/${web.percent_encode(q.thing)}?$$top=$wanted"
             let filter = q.for_node()
             if filter != "" { url.push("&$$filter=${web.percent_encode(filter)}") }
             url.push("&$$orderby=${web.percent_encode(if q.by == "" { "updated desc" } else if q.desc { "${q.by} desc" } else { q.by.clone() })}")

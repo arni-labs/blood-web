@@ -14,10 +14,10 @@ function portOf(url) {
 
 // The page's own address, or the host's where the page is a frame inside it: `globalThis.__bwRouter`, of the same shape.
 const own = {
-  path: () => location.pathname,
+  path: () => location.pathname + location.search,
   go(url, replace) { if (replace) history.replaceState(null, "", url); else history.pushState(null, "", url); },
   on(moved) {
-    const heard = () => moved(location.pathname);
+    const heard = () => moved(location.pathname + location.search);
     window.addEventListener("popstate", heard);
     return () => window.removeEventListener("popstate", heard);
   },
@@ -26,6 +26,7 @@ const router = () => globalThis.__bwRouter ?? own;
 // A frame's document has no address to read another one against.
 const HERE = "https://here.invalid";
 const read = (url) => new URL(url, HERE);
+const whole = (url) => url.pathname + url.search;
 
 // `bw:uuid` in a URL or header value becomes one fresh UUID per request (WASM has no randomness of its own).
 const UUID_RE = /bw:uuid/g;
@@ -104,16 +105,16 @@ export function createNet(host, emitTrace) {
     if (url.origin !== HERE) return;
     if (url.searchParams.get("nojs") === "1") return;
     e.preventDefault();
-    if (url.pathname !== read(router().path()).pathname) {
-      router().go(url.pathname + url.search, false);
-      host.sendRoute(url.pathname);
+    if (whole(url) !== whole(read(router().path()))) {
+      router().go(whole(url), false);
+      host.sendRoute(whole(url));
     }
   }
 
   function setRouteSub(on) {
     if (on === !!routeOff) return;
     if (on) {
-      routeOff = router().on((path) => host.sendRoute(read(path).pathname));
+      routeOff = router().on((path) => host.sendRoute(whole(read(path))));
       // Before whatever else on the page takes a press on a link, as UniKon's kit does.
       clicks = host.root.parentNode ?? document;
       clicks.addEventListener("click", onDocClick);
@@ -251,7 +252,7 @@ export function createNet(host, emitTrace) {
 
   function navigate(url, replace) {
     router().go(url, replace);
-    host.sendRoute(read(url).pathname);
+    host.sendRoute(whole(read(url)));
   }
 
   function stopAll() {

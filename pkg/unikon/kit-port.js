@@ -83,8 +83,17 @@
         return json({ rows: one ? [row(one)] : [] });
       }
       kit.records(thing, query);
-      await until(() => !kit.coming(thing, query));
-      return json({ rows: kit.records(thing, query).map(row) });
+      const room = +params.get("room");
+      await until(() => {
+        if (kit.coming(thing, query)) return false;
+        // The kit reads on a page at a time: at once from what it holds, or from the host, which answers later.
+        for (let had = -1, n; (n = kit.records(thing, query).length) < room && kit.more(thing, query); had = n) {
+          if (n === had) return false;
+          kit.next(thing, query);
+        }
+        return true;
+      });
+      return json({ rows: kit.records(thing, query).map(row), more: kit.more(thing, query) });
     },
     async count([thing], params) {
       const { places, where, find } = asked(params);
@@ -152,12 +161,23 @@
   globalThis.__bwAddress = (text) => text.replace(/\/_m\/[0-9a-f]{64}\.\w+/g, (at) => kept.get(at) ?? at);
 
   // The app's screens have their address at the host (`v.on_route`, `c.navigate`).
+  // A frame may not step back in the browser's history, so the way the person came is kept here.
+  const been = [];
+  const shows = (path, more) => { if (!more) been.pop(); else if (!been.length) been.push(kit.path || "/"); been.push(path); };
+  let tell = () => {};
   globalThis.__bwRouter = {
     path: () => kit.path || "/",
-    go: (path, replace) => kit.route(path, replace ? "replace" : "push"),
+    go(path, replace) { shows(path, !replace); kit.route(path, replace ? "replace" : "push"); },
+    back() {
+      if (been.length < 2) return;
+      been.pop();
+      kit.route(been.at(-1), "replace");
+      tell(been.at(-1));
+    },
     on(moved) {
+      tell = moved;
       kit.ready().then(() => { if (kit.path && kit.path !== "/") moved(kit.path); });
-      return kit.on("go", moved);
+      return kit.on("go", (path) => { shows(path); moved(path); });
     },
   };
 

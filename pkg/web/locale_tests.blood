@@ -38,3 +38,14 @@ test "a date takes its order and names from the language" {
     ] }
     assert polish.date(Clock {}.civil(1_803_859_200_000), weekday: .Long) == "poniedziałek, 01 marca"
 }
+
+test "a time is said as the language says it, alone and beside a date" {
+    let l = Locale {}
+    let k = Clock {}
+    assert "${l.time(k, 1_798_520_707_000)} ${l.time(k, 1_798_520_707_000, seconds: true, pad: true)}" == "5:05 AM 05:05:07 AM"
+    assert l.stamp(k, 1_798_520_707_000) == "12/29/2026, 5:05:07 AM" && l.numeric_date(k.civil(1_798_520_707_000)) == "12/29/2026"
+    assert l.date_time(k, 1_798_520_707_000) == "December 29 at 5:05 AM" && l.date_time(k, 1_798_520_707_000, month: .Short) == "Dec 29, 5:05 AM"
+    let hours = ["${if h < 10 { "0" } else { "" }}$h" for h in 0..24]
+    let german = Locale { times: Times { stamp: "{d}.{n}.{y}, {h}:{i}:{s}", hours: [h.clone() for h in hours], padded: [h.clone() for h in hours], periods: ["" for _h in 0..24] } }
+    assert german.stamp(k, 1_798_520_707_000) == "29.12.2026, 05:05:07"
+}

@@ -168,14 +168,33 @@ test "making a record: the browser names it on a machine, and the host elsewhere
     for h in c.host { assert h.method == "POST" && h.headers == [("Idempotency-Key", "bw:uuid")] }
 }
 
+priv fn slots_reply(ids: Vec<str>, rest: str) -> Result<web.Reply, web.FetchErr> {
+    let rows = ["{\"id\":\"$id\",\"status\":\"Open\",\"fields\":{\"starts\":1}}" for id in ids]
+    .Ok(web.Reply { status: 200, body: std.bytes.of_str("{\"rows\":[${std.text.join(rows, ",")}]$rest}").clone() })
+}
+
 test "a list that is full is read again with room for more" {
     let c = web.Cmds.new<Msg>()
     let f: Feed<Slot> = Feed.of(Query { thing: "Slot", limit: 1 })
     f.read(metal(), mut c)
-    f.take(metal(), mut c, .Ok(web.Reply { status: 200, body: std.bytes.of_str("{\"rows\":[{\"id\":\"a\",\"status\":\"Open\",\"row\":{\"starts\":1}}],\"next\":null}").clone() }))
+    f.take(metal(), mut c, slots_reply(["a", "b"], ",\"next\":null"))
     assert f.rows.len() == 1 && f.more()
     f.grow(metal(), mut c, 5)
-    assert f.query.limit == 6 && !f.more() && c.host.len() == 2
+    f.take(metal(), mut c, slots_reply(["a", "b"], ",\"next\":null"))
+    assert f.rows.len() == 2 && !f.more() && c.host.len() == 2
+}
+
+test "UniKon says itself if there is more, and a list grows past one page of it" {
+    let c = web.Cmds.new<Msg>()
+    let f: Feed<Slot> = Feed.of(Query { thing: "Slot", limit: 1 })
+    let key = f.key()
+    f.read(.Kit, mut c)
+    f.take(.Kit, mut c, slots_reply(["a"], ",\"more\":true"))
+    assert f.more()
+    f.grow(.Kit, mut c, 1)
+    assert c.host[1].url.ends_with("&room=2") && f.key() == key && f.query.limit == 1
+    f.take(.Kit, mut c, slots_reply(["a", "b"], ",\"more\":false"))
+    assert f.rows.len() == 2 && !f.more()
 }
 
 test "names and values keep their meaning in an address, a filter and a status" {
@@ -183,7 +202,7 @@ test "names and values keep their meaning in an address, a filter and a status" 
     assert pascal("in_progress") == "InProgress"
     assert web.percent_encode("a/b?c&d='é'") == "a%2Fb%3Fc%26d%3D%27%C3%A9%27"
     let q = Query { thing: "Slot", tests: [Test { field: "label", op: .Eq, value: .Text("it's") }] }
-    assert query_url(q, .Node { app: "a" }, "").contains(web.percent_encode("label eq 'it''s'"))
+    assert query_url(q, .Node { app: "a" }, 200, "").contains(web.percent_encode("label eq 'it''s'"))
 }
 
 test "the key form is plain HTML that nothing listens to, and can only be written" {
@@ -198,9 +217,9 @@ test "the key form is plain HTML that nothing listens to, and can only be writte
 test "a query says words, a time, fields and any of several values, each as its host reads it" {
     let q = Query { thing: "Slot", tests: [Test { field: "city", op: .Eq, value: .OneOf(["Rome", "Bari"]) }], find: "sea view", within: "2d", only: ["label"], by: CREATED, limit: 5 }
     assert q.for_kit() == "{\"limit\":5,\"find\":\"sea view\",\"within\":\"2d\",\"fields\":[\"label\"],\"order\":\"created\",\"where\":{\"city\":[\"Rome\",\"Bari\"]}}"
-    assert query_url(q, .Node { app: "a" }, "").contains(web.percent_encode("(city eq 'Rome' or city eq 'Bari')"))
+    assert query_url(q, .Node { app: "a" }, 5, "").contains(web.percent_encode("(city eq 'Rome' or city eq 'Bari')"))
     let one = Query { thing: "Slot", id: "s 1" }
-    assert query_url(one, .Kit, "").ends_with("&id=s%201") && query_key(one) != query_key(Query { thing: "Slot" })
+    assert query_url(one, .Kit, 200, "").ends_with("&id=s%201") && query_key(one) != query_key(Query { thing: "Slot" })
     let page = read_page("{\"rows\":[{\"id\":\"s 1\",\"status\":\"Open\",\"row\":{}},{\"id\":\"s2\",\"status\":\"Open\",\"row\":{}}],\"next\":null}", one)?
     assert page.rows.len() == 1
 }
@@ -264,4 +283,10 @@ test "a page may say a refusal in its own words where the host gave none" {
     let bare = answer_of(.Ok(web.Reply { status: 200, body: std.bytes.of_str("{\"ok\":false}") }))
     assert bare.why_or("Could not save.") == "Could not save."
     assert Answer { ok: false, why: "Only Ana may." }.why_or("Could not save.") == "Only Ana may."
+}
+
+// The expected text is what Node's JSON.stringify(JSON.parse(x), null, 2) gives.
+test "JSON is laid out as a browser does it" {
+    assert pretty_json("{\"b\":1.0,\"2\":[],\"1\":{\"a\":[1e21,0.000001,1e-7,-2.50]},\"b\":null}") == "{\n  \"1\": {\n    \"a\": [\n      1e+21,\n      0.000001,\n      1e-7,\n      -2.5\n    ]\n  },\n  \"2\": [],\n  \"b\": null\n}"
+    assert pretty_json("not {json") == "not {json"
 }

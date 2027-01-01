@@ -62,7 +62,7 @@ fn typed<T: std.Json>(move r: Raw) -> Row<T> fails { std.json.Bad } {
     Row { id: move r.id, place: move r.place, moved: r.moved, can: move r.can, fields, more: move r.more }
 }
 
-priv struct Page { rows: Vec<Raw>, next: str }
+priv struct Page { rows: Vec<Raw>, next: str, more: bool }
 
 /// What a row is sorted by: a number, or a text.
 @derive(Eq, Show, web.Wire)
@@ -81,7 +81,7 @@ fn read_page(body: str, q: Query) -> Page fails { std.json.Bad } {
         let (row, wanted) = read_row(r, q)?
         if wanted { rows.push(move row) }
     }
-    Page { rows: move rows, next: root.opt_str("next")? ?? "" }
+    Page { rows: move rows, next: root.opt_str("next")? ?? "", more: root.bool_or("more", false)? }
 }
 
 priv fn read_row(r: std.json.Cursor, q: Query) -> (Raw, bool) fails { std.json.Bad } {

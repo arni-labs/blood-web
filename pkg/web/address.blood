@@ -1,0 +1,57 @@
+/// An address in the app: `/cues?area=design&q=two+words`.
+namespace web
+
+@derive(Eq, Show, Wire)
+pub struct Address {
+    pub path: str = "/"
+    pub params: Vec<Param> = []
+}
+
+@derive(Eq, Show, Wire)
+pub struct Param { pub name: str, pub value: str }
+
+/// Reads what `Address.href` writes, and what a browser or a person wrote.
+pub fn Address.parse(url: str) -> Address {
+    let (path, search) = cut(cut(url, "#").0, "?")
+    let params: Vec<Param> = []
+    for one in search.split("&") {
+        if one == "" { continue }
+        let (name, value) = cut(one, "=")
+        params.push(Param { name: percent_decode(name, true), value: percent_decode(value, true) })
+    }
+    Address { path, params: move params }
+}
+
+/// What stands before the first `at`, and after it.
+priv fn cut(s: str, at: str) -> (str, str) {
+    let first: Option<u64> = try { s.find(at)? }
+    if first is .Some(i) { (s[..i].clone(), s[i + at.len()..].clone()) } else { (s.clone(), "") }
+}
+
+/// The value of `name`, or `""`.
+pub fn Address.get(a: Address, name: str) -> str {
+    for p in a.params { if p.name == name { return p.value.clone() } }
+    ""
+}
+
+/// The same address where `name` is `value`, in the place it had. `""` leaves it out.
+pub fn Address.with(a: Address, name: str, value: str) -> Address {
+    let params: Vec<Param> = []
+    let set = value == ""
+    for p in a.params {
+        if p.name != name { params.push(p.clone()); continue }
+        if !set { params.push(Param { name: name.clone(), value: value.clone() }) }
+        set = true
+    }
+    if !set { params.push(Param { name: name.clone(), value: value.clone() }) }
+    Address { path: a.path.clone(), params: move params }
+}
+
+/// For a link, or for `Cmds.navigate`.
+pub fn Address.href(a: Address) -> str {
+    if a.params.is_empty() { return a.path.clone() }
+    let all = ["${form_encode(p.name)}=${form_encode(p.value)}" for p in a.params]
+    "${a.path}?${std.text.join(all, "&")}"
+}
+
+priv fn form_encode(s: str) -> str { percent_encode(s).replace("%20", "+") }

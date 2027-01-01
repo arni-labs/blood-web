@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 const HASH = "0123456789abcdef".repeat(4);
 const heard = new Map(), did = [];
 const emit = (name, ...args) => { for (const fn of heard.get(name) ?? []) fn(...args); };
-let come = false, tally = null;
+let come = false, tally = null, asks = 0;
+const notes = [];
 const rec = { id: "s1", place: "open", title: "Call", fields: { starts: 1, ends: null }, can: ["book"], moved_at: "2026-12-31T00:00:00Z", created_at: "2026-12-30T00:00:00Z", made_by: { id: "p", name: "Ana" }, moved_by: { id: "p", name: "Ana" }, moved_via: "page" };
 const kit = {
   app: { id: "a1", name: "Trips", summary: "" }, me: { id: "p", name: "Ana", role: "owner", holds: ["guide"] }, people: [{ id: "p", name: "Ana", role: "owner", here: true }], path: "/trips/5",
@@ -13,7 +14,8 @@ const kit = {
   ready: async () => {},
   things: { slot: { states: [{ name: "open" }], moves: [{ name: "book" }], fields: [] } }, look: { tokens: { here: "#ff0" } },
   label: (...a) => a.join(" "), reach: (el, at) => did.push(["reach", at]),
-  records: () => (come ? [rec] : []), record: (_, id) => (id === "s1" ? rec : null), coming: () => !come,
+  records: (thing) => (thing === "note" ? notes : come ? [rec] : []), more: (thing) => thing === "note" && notes.length < 5,
+  next: () => { asks += 1; }, record: (_, id) => (id === "s1" ? rec : null), coming: () => !come,
   count: () => tally, who: (p) => p.name, history: async () => ({ ok: true, moves: [{ at: "2026-12-31T00:00:00Z", move: "book", from: "", to: "open", by: [{ id: "p", name: "Ana" }] }], whole: true, gap: "" }),
   run: () => null, busy: (on) => did.push(["busy", on]), howItWorks: () => did.push(["how"]), route: (...a) => did.push(["route", ...a]),
   open: async (url) => { did.push(["open", url]); return { ok: true }; },
@@ -41,6 +43,27 @@ const ask = async (path, body, type = "") => {
   assert.equal(await count, 7);
   assert.equal((await ask("/list/slot?q=%7B%7D&id=s1")).rows.length, 1);
   assert.equal((await ask("/list/slot?q=%7B%7D&id=gone")).rows.length, 0);
+}
+// A list with room for more than a page is read on until it is full or at its end, once for each page.
+{
+  const note = (id) => ({ ...rec, id }), told = () => new Promise((r) => setTimeout(r));
+  notes.push(note("n1"), note("n2"));
+  const four = ask("/list/note?q=%7B%7D&room=4");
+  await told();
+  emit("people");
+  await told();
+  notes.push(note("n3"));
+  emit("change");
+  await told();
+  notes.push(note("n4"));
+  emit("change");
+  const got = await four;
+  assert.deepEqual([got.rows.length, got.more], [4, true]);
+  const all = ask("/list/note?q=%7B%7D&room=99");
+  await told();
+  notes.push(note("n5"));
+  emit("change");
+  assert.deepEqual([(await all).rows.length, (await all).more], [5, false]);
 }
 // Moves go on as JSON, an address as it is.
 {
@@ -79,5 +102,12 @@ const ask = async (path, body, type = "") => {
   assert.deepEqual(went, ["/trips/5", "/back"]);
   globalThis.__bwRouter.go("/new", true);
   assert.deepEqual(did.at(-1), ["route", "/new", "replace"]);
+  // Back is the screen before, and at the first one nothing.
+  globalThis.__bwRouter.back();
+  assert.deepEqual(did.at(-1), ["route", "/new", "replace"]);
+  globalThis.__bwRouter.go("/next?a=1", false);
+  globalThis.__bwRouter.back();
+  assert.deepEqual(did.at(-1), ["route", "/new", "replace"]);
+  assert.equal(went.at(-1), "/new");
 }
 console.log("ok: test-kit-port.mjs");

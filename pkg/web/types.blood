@@ -391,6 +391,7 @@ pub struct On<E> {
 
 @derive(Copy)
 pub struct Listen {
+    /// The browser doesn't do what it would. On a link, a press with a key held still opens its new tab.
     pub prevent: bool = false
     pub stop: bool = false
     /// Only what happens to the element itself, not to something in it: a press on the cloth around a sheet.

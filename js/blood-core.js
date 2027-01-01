@@ -338,10 +338,13 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
   }
 
   function fireOn(cur, evCode, name, e) {
+    // A press that asks the browser for a new tab, a window or a download stays the browser's, though the page takes the plain one.
+    const browsers = evCode === 1 && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) && cur.href;
     let stopped = false;
     if (cur.__bk === evCode) {
       const flags = cur.__bf;
       if (flags & 4 && e.target !== cur) return false;
+      if (flags & 1 && browsers) return true;
       if (flags & 1) e.preventDefault?.();
       if (flags & 2) { e.stopPropagation?.(); stopped = true; }
       dispatchDom(evCode, name, e, cur, cur.__bs);
@@ -352,6 +355,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
           if (bl[i] === evCode) {
             const flags = bl[i + 1];
             if (flags & 4 && e.target !== cur) continue;
+            if (flags & 1 && browsers) return true;
             if (flags & 1) e.preventDefault?.();
             if (flags & 2) { e.stopPropagation?.(); stopped = true; }
             dispatchDom(evCode, name, e, cur, bl[i + 2]);

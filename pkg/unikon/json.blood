@@ -1,0 +1,107 @@
+/// JSON as a browser lays it out.
+namespace unikon
+
+/// `JSON.stringify(JSON.parse(raw), null, 2)`, for a record's JSON that a person reads. What isn't JSON stays as it is.
+pub fn pretty_json(raw: str) -> str {
+    if !(try { std.json.format_pretty(raw)? } is .Ok(_)) { return raw.clone() }
+    let read: Result<str, std.json.Bad> = try { value(std.json.Cursor.new(std.bytes.of_str(raw)), "")? }
+    match move read { .Ok(x) => move x, .Err(_) => raw.clone() }
+}
+
+priv struct Entry { key: str, index: Option<i64>, text: str }
+
+priv fn value(c: std.json.Cursor, pad: str) -> str fails { std.json.Bad } {
+    let inner = "$pad  "
+    match c.kind()? {
+        .Null => "null",
+        .Bool => if c.as_bool()? { "true" } else { "false" },
+        .Number => number(c.as_f64()?),
+        .Str => std.json.encode(c.as_str()?),
+        .Array => {
+            let list = c
+            let items: Vec<str> = []
+            while list.next_elem()? is .Some(one) { items.push("$inner${value(one, inner)?}") }
+            if items.is_empty() { return "[]" }
+            "[\n${std.text.join(items, ",\n")}\n$pad]"
+        },
+        .Object => {
+            let fields = c
+            let entries: Vec<Entry> = []
+            while fields.next_field()? is .Some(f) {
+                let key = f.key_str()?
+                let text = value(f.value, inner)?
+                let seen = false
+                for i in 0..entries.len() { if entries[i].key == key { entries[i].text = text.clone(); seen = true } }
+                if !seen {
+                    let index = array_index(key)
+                    entries.push(Entry { key: move key, index, text: move text })
+                }
+            }
+            if entries.is_empty() { return "{}" }
+            let numbered: Vec<i64> = []
+            for e in entries { if e.index is .Some(n) { numbered.push(n) } }
+            numbered.sort_by() { a, b => a.cmp(b) }
+            let lines: Vec<str> = []
+            for n in numbered {
+                for e in entries { if e.index is .Some(m) && m == n { lines.push("$inner${std.json.encode(e.key)}: ${e.text}") } }
+            }
+            for e in entries { if e.index is .None { lines.push("$inner${std.json.encode(e.key)}: ${e.text}") } }
+            "{\n${std.text.join(lines, ",\n")}\n$pad}"
+        },
+    }
+}
+
+/// The number a key stands for where an object of the browser lists it before the others.
+priv fn array_index(key: str) -> Option<i64> {
+    let n: Option<i64> = try { key.parse_i64()? }
+    let .Some(x) = n else { return .None }
+    if x < 0 || x > 4_294_967_294 || "$x" != key { return .None }
+    .Some(x)
+}
+
+/// A number as the browser writes it.
+priv fn number(x: f64) -> str {
+    if x == 0.0 { return "0" }
+    let text = std.json.encode(x)
+    let digits = ""
+    let point: i64 = -1
+    let power: i64 = 0
+    let seen: i64 = 0
+    let in_power = false
+    let power_sign: i64 = 1
+    let negative = false
+    for ch in text.chars() {
+        if ch == 45 { if in_power { power_sign = -1 } else { negative = true } }
+        else if ch == 101 || ch == 69 { in_power = true }
+        else if ch == 46 { point = seen }
+        else if ch >= 48 && ch <= 57 {
+            let d = ch.to_i64() - 48
+            if in_power { power = power * 10 + d } else { digits.push("$d"); seen += 1 }
+        }
+    }
+    let n = (if point < 0 { seen } else { point }) + power * power_sign
+    let first: u64 = 0
+    while first + 1 < digits.len() && digits[first..first + 1] == "0" { first += 1; n -= 1 }
+    let last = digits.len()
+    while last > first + 1 && digits[last - 1..last] == "0" { last -= 1 }
+    let d = digits[first..last].clone()
+    let k = d.len().to_i64()
+    let body = if k <= n && n <= 21 {
+        "$d${zeros(n - k)}"
+    } else if 0 < n && n <= 21 {
+        "${d[0..n.to_u64()]}.${d[n.to_u64()..d.len()]}"
+    } else if -6 < n && n <= 0 {
+        "0.${zeros(0 - n)}$d"
+    } else {
+        let e = n - 1
+        let rest = if k > 1 { ".${d[1..d.len()]}" } else { "" }
+        "${d[0..1]}${rest}e${if e < 0 { "-" } else { "+" }}${if e < 0 { 0 - e } else { e }}"
+    }
+    if negative { "-$body" } else { move body }
+}
+
+priv fn zeros(n: i64) -> str {
+    let out = ""
+    for _ in 0..n { out.push("0") }
+    move out
+}

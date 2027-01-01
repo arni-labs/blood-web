@@ -73,6 +73,17 @@ pub fn on_screen<M>(mut v: web.View<M>, send: Screen -> M) {
     }
 }
 
+/// Says that the element with that id is within `px` of what the person sees, while `draw` mentions it: put it at the
+/// end of a long list and draw more rows then. It says so once for each id, so give the end another one as the list
+/// grows: `"end-$shown"`.
+pub fn on_near<M>(mut v: web.View<M>, id: str, px: i64, send: () -> M) {
+    let at = web.percent_encode(id)
+    web.net.events(mut v, "browser:near:$id", "port:browser/near/$at?px=$px", events: ["near"]) { move _ev => send() }
+}
+
+/// Goes back to the address before this one, as the browser's own button does.
+pub fn back<M>(mut c: web.Cmds<M>) { c.fetch("browser:back", "port:browser/back") }
+
 /// Shows the top of the page, as when another view of it is opened.
 pub fn to_top<M>(mut c: web.Cmds<M>) { c.fetch("browser:top", "port:browser/top") }
 

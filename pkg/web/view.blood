@@ -447,8 +447,7 @@ pub fn View.after<M>(mut v: View<M>, key: str, wait: std.time.Duration, move msg
 pub fn View.on_route<R: Route + Storable, M>(mut v: View<M>, _o: NavOptions = NavOptions {}, f: (move R) -> M) {
     if v.core.is_route() {
         if v.core.matches_route() {
-            let path = std.text.from_utf8_lossy(v.core.payload)
-            let parsed_opt = Route.parse<R>(path)
+            let parsed_opt = Route.parse<R>(Address.parse(std.text.from_utf8_lossy(v.core.payload)).path)
             match move parsed_opt {
                 .Some(parsed) => {
                     let msg = f(move parsed)
@@ -457,6 +456,16 @@ pub fn View.on_route<R: Route + Storable, M>(mut v: View<M>, _o: NavOptions = Na
                 .None => (),
             }
         }
+        return
+    }
+    v.core.feat_mask = v.core.feat_mask | FEAT_NET
+    v.core.wants_route = true
+}
+
+/// As `on_route`, with what stands after the `?`, for a page that keeps a filter or a search in its address.
+pub fn View.on_address<M>(mut v: View<M>, send: (move Address) -> M) {
+    if v.core.is_route() {
+        if v.core.matches_route() { v.routed.push(send(Address.parse(std.text.from_utf8_lossy(v.core.payload)))) }
         return
     }
     v.core.feat_mask = v.core.feat_mask | FEAT_NET

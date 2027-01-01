@@ -60,6 +60,21 @@
     const text = (some) => some.map((p) => p.value).join("");
     return [text(parts.slice(0, parts.findIndex(number))), text(parts.slice(parts.findLastIndex(number) + 1))];
   }
+  // How a time of day is written, and how it stands beside a date.
+  function times(lang, plain) {
+    const show = (o, h = 9) => new Intl.DateTimeFormat(lang, { calendar: "gregory", timeZone: "UTC", ...o }).formatToParts(Date.UTC(YEAR, 1, 3, h, 5, 7));
+    const time = { hour: "numeric", minute: "2-digit" }, full = { ...time, second: "2-digit" }, date = { year: "numeric", month: "numeric", day: "numeric" };
+    const one = (n, name) => (v) => (plain.format(n) === v ? `{${name}}` : `{${name}${name}}`);
+    const put = { year: () => "{y}", month: one(2, "n"), day: one(3, "d"), hour: () => "{h}", minute: () => "{i}", second: () => "{s}", dayPeriod: () => "{p}" };
+    const text = (parts) => parts.map((p) => put[p.type]?.(p.value) ?? p.value).join("");
+    const words = (o) => show(o).map((p) => p.value).join("");
+    const beside = (month, weekday) => {
+      const date = { weekday, month, day: "numeric" }, both = words({ ...date, ...time }).replace(words(date), "{D}").replace(words(time), "{T}");
+      return both.includes("{D}") && both.includes("{T}") ? both : "{D}, {T}";
+    };
+    const day = [...Array(24).keys()], said = (type, hour) => day.map((h) => show({ ...time, hour }, h).find((p) => p.type === type)?.value ?? "");
+    return { day: text(show(date)), minutes: text(show(time)), seconds: text(show(full)), stamp: text(show({ ...date, ...full })), beside: ["numeric", "short", "long"].flatMap((m) => [beside(m), beside(m, "long")]), hours: said("hour", "numeric"), padded: said("hour", "2-digit"), periods: said("dayPeriod", "numeric") };
+  }
   function locale(asked, currency) {
     let lang = asked || navigator.language || "en-US";
     try { new Intl.Locale(lang); } catch { lang = navigator.language || "en-US"; }
@@ -87,7 +102,7 @@
     const western = ten.join("") === "0123456789" ? [] : ten;
     return {
       lang, country: new Intl.Locale(lang).maximize().region ?? "", numbers: digits(new Intl.NumberFormat(lang), western),
-      money: { digits: digits(money, western), places: money.resolvedOptions().maximumFractionDigits, before, after, minus_before, minus_after }, days, names,
+      money: { digits: digits(money, western), places: money.resolvedOptions().maximumFractionDigits, before, after, minus_before, minus_after }, days, names, times: times(lang, plain),
     };
   }
 
@@ -117,6 +132,7 @@
       if (what === "locale") return json(locale(q.get("lang"), q.get("currency")));
       if (what === "zones") return json([...new Set([...(Intl.supportedValuesOf?.("timeZone") ?? []), "UTC"])].sort());
       if (what === "origin") return text(location.origin);
+      if (what === "back") { globalThis.__bwRouter?.back ? __bwRouter.back() : history.back(); return text(""); }
       if (what === "top") { scrollTo({ top: 0, behavior: "instant" }); return text(""); }
       if (what === "show" || what === "hide" || what === "select") {
         const el = document.getElementById(name);
@@ -136,6 +152,16 @@
     },
     events(path) {
       const stream = new EventTarget();
+      const { pathname, searchParams: q } = new URL(path, "port:/");
+      if (pathname.startsWith("/near/")) {
+        const look = new IntersectionObserver((seen) => {
+          if (seen.some((x) => x.isIntersecting)) stream.dispatchEvent(new MessageEvent("near", { data: "" }));
+        }, { rootMargin: `${q.get("px")}px 0px` });
+        // The patch that brings the element may not be on the page yet.
+        const wait = requestAnimationFrame(() => { const el = document.getElementById(decodeURIComponent(pathname.slice(6))); if (el) look.observe(el); });
+        stream.close = () => { cancelAnimationFrame(wait); look.disconnect(); };
+        return stream;
+      }
       if (path !== "/screen") { stream.close = () => {}; return stream; }
       let last = "", asked = false;
       const tell = () => {
