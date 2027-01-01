@@ -130,8 +130,9 @@ pub fn on_forecast<M>(mut v: web.View<M>, key: str, send: (move Result<str, Answ
 
 // ── The work an agent does on a record ───────────────────────────────────────
 
+/// `Waiting`: it can only go on once a person has done something, such as signing in.
 @derive(Copy, Eq, Show, web.Wire)
-pub enum RunState { Running, Done, Failed }
+pub enum RunState { Running, Waiting, Done, Failed }
 
 /// The last run that this person asked for on a record.
 @derive(Eq, Show, web.Wire)
@@ -148,6 +149,8 @@ pub struct Run {
     pub heard: i64
     /// The numbers it reports, as JSON.
     pub numbers: str
+    /// What its end said: of a failed run, why it failed.
+    pub note: str
 }
 
 /// Asks what the record's run is doing. Its answer comes to `on_run(key)`. Ask again when `live` tells of anything.
@@ -165,9 +168,9 @@ pub fn on_run<M>(mut v: web.View<M>, key: str, send: (move Option<Run>) -> M) {
 priv fn read_run(body: str) -> Run fails { std.json.Bad } {
     let c = std.json.Cursor.new(std.bytes.of_str(body))
     Run {
-        state: match c.field("state")?.as_str()? { "done" => .Done, "failed" => .Failed, _ => .Running },
+        state: match c.field("state")?.as_str()? { "done" => .Done, "failed" => .Failed, "waiting" => .Waiting, _ => .Running },
         name: c.str_or("move", "")?, line: c.str_or("line", "")?, started: c.i64_or("started", 0)?, ended: c.i64_or("ended", 0)?, heard: c.i64_or("heard", 0)?,
-        numbers: std.text.from_utf8_lossy(c.field("numbers")?.raw()?),
+        numbers: std.text.from_utf8_lossy(c.field("numbers")?.raw()?), note: c.str_or("note", "")?,
     }
 }
 
@@ -211,6 +214,14 @@ pub fn on_app<M>(mut v: web.View<M>, send: (move About) -> M) {
         let body = if r is .Ok(reply) { reply.text() } else { "" }
         send(match try { read_app(body)? } { .Ok(x) => move x, .Err(_) => About {} })
     }
+}
+
+/// Asks for what the app is made of: each thing with its places, moves and fields, as JSON. A page that shows how the app
+/// works reads from it what it needs. Its answer comes to `on_things(key)`, and is `"[]"` on another host.
+pub fn Host.things<M>(h: Host, mut c: web.Cmds<M>, key: str) { if h is .Kit { c.fetch(key, "$PORT/things") } }
+
+pub fn on_things<M>(mut v: web.View<M>, key: str, send: (move str) -> M) {
+    v.on_fetch(key) { move r => send(if r is .Ok(reply) { reply.text() } else { "[]" }) }
 }
 
 priv const APP: str = "unikon:app"

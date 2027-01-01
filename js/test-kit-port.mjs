@@ -140,6 +140,7 @@ const ask = async (path, body, type = "") => {
   assert.equal(await ask("/why/slot/s1/book"), "");
   assert.equal((await ask("/history/slot/s1")).moves[0].at, Date.parse("2026-12-31T00:00:00Z"));
   assert.equal(await ask("/run/slot/s1"), null);
+  assert.deepEqual(await ask("/things"), [{ name: "slot", states: [{ name: "open" }], moves: [{ name: "book" }], fields: [] }]);
   assert.deepEqual(await ask("/simulate", '{"steps":2}', "application/json"), { runs: [{ steps: 2 }] });
   assert.deepEqual(await ask("/simulate", '{"steps":9}', "application/json"), { reason: "Too far.", would_pass: "Fewer steps." });
   const app = await ask("/app");

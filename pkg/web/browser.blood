@@ -89,6 +89,19 @@ pub fn on_box<M>(mut v: web.View<M>, id: str, send: Box -> M) {
     }
 }
 
+/// Where an element marked `data-at: "…"` stands, in CSS pixels from the top left corner of the element around it.
+@derive(Eq, Show, std.Json, web.Wire)
+pub struct Place { pub name: str, pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+/// Says where the elements marked `data-at` inside the element with that id stand, as soon as they are drawn and whenever
+/// one moves, while `draw` mentions it: for an arrow from one to another.
+pub fn on_places<M>(mut v: web.View<M>, id: str, send: (move Vec<Place>) -> M) {
+    web.net.events(mut v, "browser:places:$id", "port:browser/places/${web.percent_encode(id)}", events: ["places"]) { move ev =>
+        let words = if ev is .Event { data, .. } { data.clone() } else { "" }
+        send(match try { std.json.decode<Vec<Place>>(words)? } { .Ok(list) => move list, .Err(_) => [] })
+    }
+}
+
 /// What a pointer that was pressed on an element did. `.Cancel`: the browser took the press away, as when a finger begins
 /// to scroll the page. What a game or a drawing holds ends then too.
 @derive(Copy, Eq, Show, std.Json, web.Wire)

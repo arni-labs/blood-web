@@ -128,22 +128,30 @@
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
 
-  function box(el, stream) {
+  const box = measured("box", (el) => ({ width: el.clientWidth, height: el.clientHeight, full_width: el.scrollWidth, full_height: el.scrollHeight }));
+  const places = measured("places", (el) => {
+    const from = el.getBoundingClientRect();
+    return [...el.querySelectorAll("[data-at]")].map((one) => {
+      const r = one.getBoundingClientRect();
+      return { name: one.dataset.at, x: r.left - from.left, y: r.top - from.top, width: r.width, height: r.height };
+    });
+  });
+  function measured(name, measure) { return (el, stream) => {
     let last = "";
     const tell = () => {
-      const now = JSON.stringify({ width: el.clientWidth, height: el.clientHeight, full_width: el.scrollWidth, full_height: el.scrollHeight });
-      if (now !== last) stream.dispatchEvent(new MessageEvent("box", { data: (last = now) }));
+      const now = JSON.stringify(measure(el));
+      if (now !== last) stream.dispatchEvent(new MessageEvent(name, { data: (last = now) }));
     };
     // What is drawn from a size may change it again, which the browser calls an error in the same frame.
     let frame = 0;
     const size = new ResizeObserver(() => { frame ||= requestAnimationFrame(() => { frame = 0; tell(); }); }), inside = new MutationObserver(tell);
     size.observe(el);
-    inside.observe(el, { childList: true, characterData: true, subtree: true });
+    inside.observe(el, { childList: true, characterData: true, subtree: true, attributeFilter: ["data-at"] });
     // A typeface that comes late changes how wide the words are, and the element itself may stay as it is.
     document.fonts?.addEventListener("loadingdone", tell);
     tell();
     return () => { cancelAnimationFrame(frame); size.disconnect(); inside.disconnect(); document.fonts?.removeEventListener("loadingdone", tell); };
-  }
+  }; }
 
   // A press belongs to the element until it ends, wherever the pointer goes. What can be pressed inside it keeps its own.
   function track(el, stream) {
@@ -394,7 +402,7 @@
         return stream;
       }
       if (pathname === "/dictation") { stream.close = dictate(stream); return stream; }
-      const watch = { box, slide, track, look, media, sight, fresh }[pathname.split("/")[1]];
+      const watch = { box, places, slide, track, look, media, sight, fresh }[pathname.split("/")[1]];
       if (watch) {
         const id = decodeURIComponent(pathname.slice(pathname.indexOf("/", 1) + 1));
         // The element comes with a later patch, and another one may take its place.

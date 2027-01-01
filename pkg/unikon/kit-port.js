@@ -143,6 +143,7 @@
       return json(r && { ...r, started: at(r.started_at), ended: at(r.ended_at), heard: at(r.heard_at), numbers: r.numbers ?? null });
     },
     app: () => json({ name: kit.app.name, summary: kit.app.summary, people: kit.people, labels: labels(), tokens: Object.entries(kit.look.tokens).map(([k, v]) => [k, String(v)]) }),
+    things: () => json(Object.entries(kit.things).map(([name, t]) => ({ name, ...t }))),
     open: async (_, __, url) => answer(await kit.open(url)),
     busy([on]) { kit.busy(on === "true"); return json({ ok: true }); },
     how() { kit.howItWorks(); return json({ ok: true }); },

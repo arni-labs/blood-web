@@ -867,6 +867,23 @@ const tests = [
     });
     eq(r, { last: 300, high: "150px", seen: ["false", "true", "false"], gone: 1, loops: [] }, "size, sight, away");
   }],
+  ["where the marked elements stand in a board is told, and again when they move", "/blank", async (p) => {
+    const r = await p.run(async ({ h }) => {
+      await import("/blood-browser.js");
+      document.body.append(h.div(`<div id="board" style="position:absolute;left:50px;top:20px;width:200px"><p data-at="a" style="margin:0;height:10px"></p><p data-at="b" style="margin:0 0 0 5px;height:10px"></p><p>no</p></div>`));
+      const s = globalThis.__bwPorts.browser.events("/places/board"), got = [], wait = () => new Promise((ok) => setTimeout(ok, 80));
+      s.addEventListener("places", (e) => got.push(JSON.parse(e.data).map((x) => [x.name, x.x, x.y, x.width, x.height])));
+      await wait();
+      document.querySelector("[data-at=a]").style.height = "30px";
+      await wait();
+      document.querySelector("#board").append(h.div("<svg></svg>"));
+      await wait();
+      s.close();
+      return got;
+    });
+    eq(r.slice(0, 2), [[["a", 0, 0, 200, 10], ["b", 5, 10, 195, 10]], [["a", 0, 0, 200, 30], ["b", 5, 30, 195, 10]]], "places");
+    eq(r.length, 2, "told only when something moved");
+  }],
   ["a mouse press takes the mouse to turn the view, and a canvas that was emptied says so", "/blank", async (p) => {
     await p.run(async ({ h }) => {
       await import("/blood-browser.js");
