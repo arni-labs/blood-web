@@ -1,0 +1,96 @@
+/// The order that a browser puts words in.
+namespace web
+
+// Each group is one letter to someone who looks it up, in the order of its accents, and stands after the group before.
+const LETTERS: str = "aáàăắằẵẳâấầẫẩåäãąāảạặậ bḃ cćĉčċç dďḋđð eéèĕêếềễểěëẽėęēẻẹệ fḟ gğĝġģ hĥħ iíìĭîïĩįīỉị ı jĵ kķ lĺľļłŀ mṁ nńňñņ ŋ oóòŏôốồỗổöőõøōỏớờỡởợọộ pṗ q ĸ rŕřŗ sśŝšṡşșſ tťṫţț ŧ uúùŭûůüűũųūủứừữửựụ v wẃẁŵẅ x yýỳŷÿỹỷỵ zźžż þ"
+const MARKS: str = " _-–—,;:!?.…·'\"()[]{}§¶@*/\\&#%•`´^°©®←→+±÷×<=>|~✓$£¥€"
+
+@derive(Copy)
+priv struct Weight { letter: u32, accent: u32, big: bool }
+
+/// As `a.localeCompare(b)` says it: marks, digits, then letters, "é" beside "e", and a small letter before its capital
+/// only where nothing else differs. `rows.sort_by { a, b => web.order(a.fields.name, b.fields.name) }`
+pub fn order(a: str, b: str) -> Ordering {
+    let x = weights(a)
+    let y = weights(b)
+    let n = if x.len() < y.len() { x.len() } else { y.len() }
+    for i in 0..n {
+        let o = x[i].letter.cmp(y[i].letter)
+        if o != .Equal { return o }
+    }
+    let long = x.len().cmp(y.len())
+    if long != .Equal { return long }
+    for i in 0..n {
+        let o = x[i].accent.cmp(y[i].accent)
+        if o != .Equal { return o }
+    }
+    for i in 0..n {
+        if x[i].big != y[i].big { return if y[i].big { .Less } else { .Greater } }
+    }
+    .Equal
+}
+
+priv fn weights(s: str) -> Vec<Weight> {
+    let all: Vec<Weight> = []
+    for c: u32 in s.chars() {
+        let small: u32 = std.text.lower_char(std.text.Char(c))
+        let big = small != c
+        if small >= 0x300 && small < 0x370 {
+            let last = all.len()
+            if last > 0 { all[last - 1].accent = small }
+        } else if small == 0xe6 || small == 0x153 || small == 0xdf {
+            let (first, then): (u32, u32) = if small == 0xdf { ('s', 's') } else if small == 0xe6 { ('a', 'e') } else { ('o', 'e') }
+            all.push(Weight { letter: letter(first), accent: 99, big })
+            all.push(Weight { letter: letter(then), accent: 99, big })
+        } else if small >= 32 && small != 0x7f {
+            let (letter, accent): (u32, u32) = if small < 0x80 { (letter(small), 0) } else { far(small) }
+            all.push(Weight { letter, accent, big })
+        } else if small >= 9 && small < 14 {
+            all.push(Weight { letter: small, accent: 0, big })
+        }
+    }
+    all
+}
+
+// An ASCII character's place.
+priv fn letter(c: u32) -> u32 {
+    if c >= 'a' && c <= 'z' { return 2000 + (c - 'a') * 4 }
+    if c >= '0' && c <= '9' { return 1000 + c }
+    mark(c) ?? 999
+}
+
+priv fn mark(c: u32) -> Option<u32> {
+    let i: u32 = 20
+    for m: u32 in MARKS.chars() {
+        if m == c { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn far(c: u32) -> (u32, u32) {
+    // Both kinds of the curled quotes are the straight one.
+    if c == 0x2018 || c == 0x2019 { return (letter('\''), c) }
+    if c == 0x201c || c == 0x201d { return (letter('"'), c) }
+    let group: u32 = 0
+    let accent: u32 = 0
+    let fresh = true
+    for m: u32 in LETTERS.chars() {
+        if m == ' ' {
+            fresh = true
+        } else {
+            if fresh { group = if m < 0x80 { letter(m) } else { group + 1 } }
+            accent = if fresh { 0 } else { accent + 1 }
+            fresh = false
+            if m == c { return (group, accent) }
+        }
+    }
+    if mark(c) is .Some(at) { return (at, 0) }
+    let symbol = c < 0xc0 || (c >= 0x2000 && c < 0x2e80) || c >= 0x1f000 && c < 0x20000
+    if symbol { return (200 + c / 256, c) }
+    // Korean, then Japanese syllables in either script, then Chinese.
+    if c >= 0xac00 && c < 0xd7b0 { return (c - 0x8000, 0) }
+    if c >= 0x30a1 && c < 0x30f7 { return (0x10000 + c - 0x60, 1) }
+    if c >= 0x3040 && c < 0x3100 { return (0x10000 + c, 0) }
+    (if c >= 0x3400 { 0x20000 + c } else { 3000 + c }, 0)
+}

@@ -1,0 +1,30 @@
+/// The expected order is that of `localeCompare` in Chrome.
+namespace web
+
+test "words stand in the order of a browser" {
+    let all = ["", " z", "_a", "-a", "a", "A", "á", "Á", "a b", "a-b", "aa", "äb", "ab", "AB", "Ab c", "æ", "af", "Ångström", "b", "É", "łódź", "straße", "z", "żaba", "я", "あ", "中"]
+    let sorted = [" z", "_a", "-a", "a", "A", "á", "Á", "a b", "a-b", "aa", "ab", "AB", "äb", "Ab c", "æ", "af", "Ångström"]
+    for i in 1..sorted.len() { assert order(sorted[i - 1], sorted[i]) == .Less }
+    for i in 0..all.len() { assert order(all[i], all[i]) == .Equal }
+}
+
+priv fn rows(keys: [str]) -> Tree {
+    let v = View.from_core<Empty>(ViewCore.new_render(Store.new(), false))
+    v.ul { v => v.each(keys, { k => k.clone() }) { k, v => v.li { v => v.text(k) } } }
+    v.core.tree
+}
+
+test "a row keeps its element when the rows change places" {
+    let rec = Reconciler.new()
+    let first = OpBuf.new()
+    rec.commit(rows(["a", "b", "c"]), mut first)
+    let moved = OpBuf.new()
+    rec.commit(rows(["c", "a", "b"]), mut moved)
+    let p = moved.encode()
+    assert count_op(p, OP_SET_TEXT) == 0 && count_op(p, OP_CREATE_EL) == 0 && count_op(p, OP_REMOVE) == 0
+    assert count_op(p, OP_INSERT_BEFORE) + count_op(p, OP_APPEND) == 1
+}
+
+test "the kit's own `only` may be written, and no handler" {
+    assert is_safe_attr_name("only") && !is_safe_attr_name("onclick") && !is_safe_attr_name("ONLY") && !is_safe_attr_name("onl")
+}

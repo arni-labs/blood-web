@@ -113,6 +113,8 @@ pub struct Run {
     /// In milliseconds. `ended` is 0 while it works.
     pub started: i64
     pub ended: i64
+    /// When it last said anything.
+    pub heard: i64
     /// The numbers it reports, as JSON.
     pub numbers: str
 }
@@ -133,7 +135,7 @@ priv fn read_run(body: str) -> Run fails { std.json.Bad } {
     let c = std.json.Cursor.new(std.bytes.of_str(body))
     Run {
         state: match c.field("state")?.as_str()? { "done" => .Done, "failed" => .Failed, _ => .Running },
-        name: c.str_or("move", "")?, line: c.str_or("line", "")?, started: c.i64_or("started", 0)?, ended: c.i64_or("ended", 0)?,
+        name: c.str_or("move", "")?, line: c.str_or("line", "")?, started: c.i64_or("started", 0)?, ended: c.i64_or("ended", 0)?, heard: c.i64_or("heard", 0)?,
         numbers: std.text.from_utf8_lossy(c.field("numbers")?.raw()?),
     }
 }

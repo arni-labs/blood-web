@@ -19,6 +19,8 @@ const kit = {
   count: () => tally, who: (p) => p.name, history: async () => ({ ok: true, moves: [{ at: "2026-12-31T00:00:00Z", move: "book", from: "", to: "open", by: [{ id: "p", name: "Ana" }] }], whole: true, gap: "" }),
   run: () => null, busy: (on) => did.push(["busy", on]), howItWorks: () => did.push(["how"]), route: (...a) => did.push(["route", ...a]),
   open: async (url) => { did.push(["open", url]); return { ok: true }; },
+  move: async (...a) => { did.push(["one", ...a]); return { ok: false, reason: "That is not allowed right now." }; },
+  add: async (...a) => { did.push(["one add", ...a]); return { ok: true, record: { id: "new" } }; },
   moveMany: async (thing, name, rows) => { did.push(["move", thing, name, rows]); return { ok: true, results: rows.map(() => ({ ok: true, record: { id: "new" } })), notSent: [] }; },
   upload: async (file, { onProgress }) => { onProgress(file.size / 2, file.size); return { ok: true, file_id: `af-${file.name}` }; },
 };
@@ -77,9 +79,18 @@ const ask = async (path, body, type = "") => {
   assert.equal(app.name, "Trips");
   assert.deepEqual(app.labels, [["slot", "slot thing"], ["slot/things", "slot things"], ["slot/add", "slot add"], ["slot/place/open", "slot place open"], ["slot/move/book", "slot move book"]]);
   assert.deepEqual(app.tokens, [["here", "#ff0"]]);
-  pressed.get("contextmenu")({ target: { closest: () => ({ dataset: { reach: "slot", record: "s1" } }) } });
+  pressed.get("contextmenu")({ target: { closest: () => ({ dataset: { reach: "slot", record: "s1", near: "top" } }) } });
   pressed.get("pointerdown")({ target: { closest: () => null } });
-  assert.deepEqual(did.at(-1), ["reach", { thing: "slot", record: "s1" }]);
+  assert.deepEqual(did.at(-1), ["reach", { thing: "slot", record: "s1", near: "top" }]);
+}
+// A move alone goes as one, and those of one press as many.
+{
+  did.length = 0;
+  const book = () => ask("/move/slot/s1/book", "{}", "application/json");
+  assert.deepEqual(await book(), { ok: false, reason: "That is not allowed right now." });
+  assert.equal((await ask("/add/slot/add", '{"label":"x"}', "application/json")).id, "new");
+  await Promise.all([book(), book()]);
+  assert.deepEqual(did, [["one", "slot", "s1", "book", {}], ["one add", "slot", { label: "x" }], ["move", "slot", "book", [{ id: "s1", values: {} }, { id: "s1", values: {} }]]]);
 }
 // Files go one after another, and tell how much of them all has gone.
 {

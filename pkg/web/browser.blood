@@ -93,6 +93,13 @@ pub fn back<M>(mut c: web.Cmds<M>) { c.fetch("browser:back", "port:browser/back"
 /// Shows the top of the page, as when another view of it is opened.
 pub fn to_top<M>(mut c: web.Cmds<M>) { c.fetch("browser:top", "port:browser/top") }
 
+/// Brings the element with that id onto the screen, as soon as it is drawn. `block` is where it then stands: `"start"`,
+/// `"center"`, `"end"`, or `"nearest"`, which moves nothing if it is seen whole.
+/// For someone who asked for less motion `smooth` is not.
+pub fn scroll_to<M>(mut c: web.Cmds<M>, id: str, smooth: bool = false, block: str = "start") {
+    c.fetch("browser:into", "port:browser/into/${web.percent_encode(id)}?smooth=$smooth&block=$block")
+}
+
 /// Opens the `dialog` element with that id over the page. Escape closes it, and its part isn't told.
 pub fn show_dialog<M>(mut c: web.Cmds<M>, id: str) { c.fetch("browser:show", "port:browser/show/${web.percent_encode(id)}") }
 

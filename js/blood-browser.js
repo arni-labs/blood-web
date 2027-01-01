@@ -134,6 +134,14 @@
       if (what === "origin") return text(location.origin);
       if (what === "back") { globalThis.__bwRouter?.back ? __bwRouter.back() : history.back(); return text(""); }
       if (what === "top") { scrollTo({ top: 0, behavior: "instant" }); return text(""); }
+      if (what === "into") {
+        // The patch that brings the element may not be on the page yet.
+        let el;
+        for (let n = 0; n < 30 && !(el = document.getElementById(name)); n++) await new Promise(requestAnimationFrame);
+        const smooth = q.get("smooth") === "true" && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+        el?.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: q.get("block") });
+        return text("", el ? 200 : 404);
+      }
       if (what === "show" || what === "hide" || what === "select") {
         const el = document.getElementById(name);
         if (what === "select") el?.select?.();

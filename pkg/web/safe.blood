@@ -108,7 +108,7 @@ priv fn is_picture(url: str) -> bool {
 pub fn is_safe_attr_name(name: str) -> bool {
     let n = name.len()
     if n == 0u64 { return false }
-    if n >= 2u64 && to_lower_ascii(name.byte(0u64)) == 'o' && to_lower_ascii(name.byte(1u64)) == 'n' {
+    if n >= 2u64 && to_lower_ascii(name.byte(0u64)) == 'o' && to_lower_ascii(name.byte(1u64)) == 'n' && name != "only" {
         return false
     }
     if eq_ci(name, "srcdoc") { return false }

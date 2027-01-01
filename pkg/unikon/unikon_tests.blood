@@ -232,8 +232,8 @@ test "a row says who made it and how it moved last" {
 test "a history, a run and the app are read as the kit says them, and anything else is none" {
     let h = read_history("{\"ok\":true,\"moves\":[{\"at\":3,\"move\":\"book\",\"from\":\"open\",\"to\":\"booked\",\"via\":\"page\",\"by\":[{\"id\":\"p\",\"name\":\"you\"}]}],\"whole\":true,\"gap\":\"\"}")?
     assert h.moves == [Moved { at: 3, name: "book", from: "open", to: "booked", via: "page", by: [Who { id: "p", name: "you" }] }]
-    let r = read_run("{\"id\":\"r\",\"move\":\"draft\",\"state\":\"running\",\"line\":\"Reading\",\"started\":9,\"ended\":0,\"numbers\":{\"pages\":2}}")?
-    assert r == Run { state: .Running, name: "draft", line: "Reading", started: 9, ended: 0, numbers: "{\"pages\":2}" }
+    let r = read_run("{\"id\":\"r\",\"move\":\"draft\",\"state\":\"running\",\"line\":\"Reading\",\"started\":9,\"ended\":0,\"heard\":12,\"numbers\":{\"pages\":2}}")?
+    assert r == Run { state: .Running, name: "draft", line: "Reading", started: 9, ended: 0, heard: 12, numbers: "{\"pages\":2}" }
     let none: Option<Run> = try read_run("null")
     assert none is .None
     let app = read_app("{\"name\":\"Trips\",\"summary\":\"\",\"people\":[{\"id\":\"p\",\"name\":\"Ana\",\"role\":\"owner\",\"here\":true}],\"labels\":[[\"slot\",\"Open time\"],[\"slot/move/hold_slot\",\"Hold it\"]],\"tokens\":[[\"here\",\"#ff0\"]]}")?

@@ -22,6 +22,9 @@
       queueMicrotask(async () => {
         let asks = waiting.get(key);
         waiting.delete(key);
+        // A move on its own is asked for as such: the kit then says a refusal in the words it has for it.
+        const alone = asks.length > 1 ? null : row.id ? () => kit.move(thing, row.id, name, row.values) : name === "add" ? () => kit.add(thing, row.values) : null;
+        if (alone) return asks[0].ok(answer(await alone().catch((e) => ({ ok: false, reason: String(e?.message ?? e) }))));
         while (asks.length) {
           const all = await kit.moveMany(thing, name, asks.map((a) => a.row)).catch((e) => ({ ok: false, reason: String(e?.message ?? e), results: [], notSent: [] }));
           const late = new Set(all.notSent);
@@ -50,11 +53,11 @@
     ...[["place", t.states], ["move", t.moves], ["field", t.fields]].flatMap(([kind, all]) => (all ?? []).map(({ name }) => [`${thing}/${kind}/${name}`, kit.label(thing, kind, name)])),
   ]);
 
-  // An element with `data-reach="slot"` and `data-record` opens that record's moves on a long press, a right click or the
+  // An element with `data-reach="slot"` and `data-record` (and `data-near`, a short note on where it is) opens that record's moves on a long press, a right click or the
   // menu key, as the kit's own do. The window hears a press before the kit does.
   const reach = (e) => {
     const el = e.target.closest?.("[data-reach]");
-    if (el) kit.reach(el, { thing: el.dataset.reach, record: el.dataset.record });
+    if (el) kit.reach(el, { thing: el.dataset.reach, record: el.dataset.record, near: el.dataset.near });
   };
   for (const type of ["pointerdown", "contextmenu", "keydown"]) window.addEventListener(type, reach, true);
 
@@ -107,7 +110,7 @@
     },
     run([thing, id]) {
       const r = kit.run(thing, id);
-      return json(r && { ...r, started: at(r.started_at), ended: at(r.ended_at), numbers: r.numbers ?? null });
+      return json(r && { ...r, started: at(r.started_at), ended: at(r.ended_at), heard: at(r.heard_at), numbers: r.numbers ?? null });
     },
     app: () => json({ name: kit.app.name, summary: kit.app.summary, people: kit.people, labels: labels(), tokens: Object.entries(kit.look.tokens).map(([k, v]) => [k, String(v)]) }),
     open: async (_, __, url) => answer(await kit.open(url)),

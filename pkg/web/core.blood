@@ -28,6 +28,7 @@ pub enum RouteTarget {
 pub struct ScopeFrame {
     pub id: Id
     pub ordinal: u64
+    pub row: bool = false
 }
 
 /// Non-generic builder/router backing `View<M>`.
@@ -203,9 +204,10 @@ pub fn ViewCore.scope_id(c: ViewCore) -> Id {
     if n == 0u64 { Id.root() } else { c.scope_stack[n - 1u64].id }
 }
 
-pub fn ViewCore.push_scope(mut c: ViewCore, key: str) -> Id {
+/// `row`: the first element opened in it is the row itself and takes its key, unless it has one of its own.
+pub fn ViewCore.push_scope(mut c: ViewCore, key: str, row: bool = false) -> Id {
     let id = c.scope_id().child(key)
-    c.scope_stack.push(ScopeFrame { id, ordinal: 0u64 })
+    c.scope_stack.push(ScopeFrame { id, ordinal: 0u64, row })
     id
 }
 
@@ -213,6 +215,14 @@ pub fn ViewCore.pop_scope(mut c: ViewCore) {
     if c.scope_stack.len() > 1u64 {
         let _ = c.scope_stack.pop() ?? ScopeFrame { id: Id.root(), ordinal: 0u64 }
     }
+}
+
+/// The key of the row that now opens its first element, or 0.
+priv fn ViewCore.take_row(mut c: ViewCore) -> u64 {
+    let n = c.scope_stack.len()
+    if n == 0u64 || !c.scope_stack[n - 1u64].row { return 0u64 }
+    c.scope_stack[n - 1u64].row = false
+    c.scope_stack[n - 1u64].id.raw()
 }
 
 pub fn ViewCore.next_handler_id(mut c: ViewCore, ev_code: u8) -> u64 {
@@ -226,7 +236,8 @@ pub fn ViewCore.next_handler_id(mut c: ViewCore, ev_code: u8) -> u64 {
 @inline(never)
 pub fn ViewCore.open_el(mut c: ViewCore, tag: str, a: Attrs) -> bool {
     let has_key = !a.key.is_empty()
-    let key_id: u64 = if has_key { c.push_scope(a.key).raw() } else { 0u64 }
+    let row = c.take_row()
+    let key_id: u64 = if has_key { c.push_scope(a.key).raw() } else { row }
     if c.is_ssr() {
         c.ssr.open_el(tag, a)
         return has_key

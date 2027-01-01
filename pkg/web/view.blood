@@ -309,7 +309,7 @@ pub fn View.each<M, T>(mut v: View<M>, items: [T], key: T -> str, body: (T, mut 
     for i in 0..items.len() {
         if v.route_done() { return }
         let k = key(items[i])
-        let _ = v.core.push_scope(k)
+        let _ = v.core.push_scope(k, true)
         body(items[i], mut v)
         v.core.pop_scope()
     }
