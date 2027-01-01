@@ -1,7 +1,8 @@
 // The host port `browser` (`web.browser`): what a page asks of the browser itself. Load it before the runtime.
 {
-  const text = (body, status = 200) => new Response(body, { status });
-  const json = (body) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+  // Read in the same browser task, before the screen is laid out without it: a `Response` takes one more.
+  const text = (body, status = 200) => ({ status, arrayBuffer: async () => new TextEncoder().encode(body).buffer });
+  const json = (body) => text(JSON.stringify(body));
   const words = (body) => (body ? new TextDecoder().decode(body) : "");
 
   // A frame without an origin has no storage: there, what is kept lasts as long as the page.

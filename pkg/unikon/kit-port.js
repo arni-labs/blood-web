@@ -3,7 +3,8 @@
 {
   const kit = window.katagami;
   const changed = ["init", "change", "grew", "people", "me", "waiting", "look", "runs"];
-  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  // Read in the same browser task, before the screen is laid out without it: a `Response` takes one more.
+  const json = (body, status = 200) => ({ status, arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(body)).buffer });
   const answer = (a) => json({ ok: a.ok, id: a.record?.id, reason: a.reason, would_pass: a.wouldPass, file: a.file_id }, a.ok ? 200 : 422);
 
   // Resolves when `done()` is true. The kit says when anything it holds has changed.

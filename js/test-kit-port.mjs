@@ -41,7 +41,7 @@ await import(packed ? "../pkg/unikon/kit-port.min.js" : "../pkg/unikon/kit-port.
 const port = globalThis.__bwPorts.unikon;
 const ask = async (path, body, type = "") => {
   const r = await port.fetch(path, { headers: type ? { "Content-Type": type } : {}, body: typeof body === "string" ? new TextEncoder().encode(body) : body });
-  return r.json();
+  return JSON.parse(new TextDecoder().decode(await r.arrayBuffer()));
 };
 
 // A list and a count wait until the kit has them.
