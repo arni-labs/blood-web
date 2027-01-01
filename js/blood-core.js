@@ -94,7 +94,7 @@ class Writer {
 // The elements that are drawn only in SVG's namespace. A page's body uses these names for nothing else, so the name alone tells.
 const SVG_RE = /^(svg|g|path|circle|ellipse|line|poly(line|gon)|rect|text(Path)?|tspan|defs|use|symbol|marker|title|desc|image|stop|mask|pattern|clipPath|(linear|radial)Gradient|filter|fe[A-Z]\w*|animate(Motion|Transform)?|foreignObject)$/;
 const FORM_VAL_RE = /^(INPUT|TEXTAREA|SELECT|OPTION)$/i;
-const CAP_NAMES = ["", "canvas2d", "gpu", "audio"];
+const CAP_NAMES = ["", "canvas2d", "gpu", "audio", "wgpu"];
 
 class Reader {
   constructor(u8, strs = null, bins = null) {

@@ -59,7 +59,7 @@ await buildOne("pkg/unikon/kit-port.js", "pkg/unikon/kit-port.min.js");
 await buildOne("pkg/unikon/app-name.js", "pkg/unikon/app-name.min.js");
 
 if (all) {
-  for (const name of ["worker", "canvas2d", "gpu", "audio", "worklet"]) {
+  for (const name of ["worker", "canvas2d", "gpu", "webgpu", "audio", "worklet"]) {
     await buildOne(`js/blood-${name}.js`, `js/blood-${name}.min.js`);
   }
 }

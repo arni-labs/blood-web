@@ -1,0 +1,402 @@
+/// Pure-Blood Hardware WebGPU PBR + 72-Bone Storage-Buffer Skeletal Skinning +
+/// 2048px Hardware PCF Shadow Mapping + @compute GPU Particle Pipeline (`BWG2` v1).
+///
+/// Shares the exact `GlbScene`, `GlbPose`, `GlbAnimator`, `MeshData`, `TerrainField`,
+/// and `Mat4` types from `game3d`. Zero JS shaders, zero Three.js, `caps: []`.
+namespace game3d
+
+// Reserved GPU resource IDs for the shared WebGPU PBR stage (1..99).
+// User assets start safely at base_id >= 100.
+pub const WGPU_SH_SKY: u32 = 1u32
+pub const WGPU_SH_PBR: u32 = 2u32
+pub const WGPU_SH_TERRAIN: u32 = 3u32
+pub const WGPU_SH_PARTICLE_CS: u32 = 4u32
+pub const WGPU_SH_PARTICLE_RS: u32 = 5u32
+
+pub const WGPU_PIPE_SKY: u32 = 1u32
+pub const WGPU_PIPE_SHADOW: u32 = 2u32
+pub const WGPU_PIPE_PBR: u32 = 3u32
+pub const WGPU_PIPE_TERRAIN: u32 = 4u32
+pub const WGPU_PIPE_PARTICLE_CS: u32 = 5u32
+pub const WGPU_PIPE_PARTICLE_RS: u32 = 6u32
+
+pub const WGPU_SAMP_LINEAR: u32 = 1u32
+pub const WGPU_SAMP_SHADOW: u32 = 2u32
+
+pub const WGPU_TEX_SHADOW: u32 = 1u32
+pub const WGPU_TEX_WHITE: u32 = 2u32
+
+pub const WGPU_BUF_FRAME: u32 = 1u32
+pub const WGPU_BUF_BONES: u32 = 2u32
+pub const WGPU_BUF_DRAW: u32 = 3u32
+pub const WGPU_BUF_PARTICLES: u32 = 4u32
+pub const WGPU_BUF_SIM_PARAMS: u32 = 5u32
+
+pub const WGPU_BG_SKY: u32 = 1u32
+pub const WGPU_BG_FRAME: u32 = 2u32
+pub const WGPU_BG_SHADOW: u32 = 3u32
+pub const WGPU_BG_TERRAIN: u32 = 4u32
+pub const WGPU_BG_PARTICLE_CS: u32 = 5u32
+pub const WGPU_BG_PARTICLE_RS: u32 = 6u32
+
+pub const WGPU_SHADOW_RES: u32 = 2048u32
+pub const WGPU_MAX_BONES: u64 = 72u64
+pub const WGPU_MAX_DRAWS: u32 = 128u32
+pub const WGPU_DRAW_STRIDE: u32 = 256u32 // WebGPU minUniformBufferOffsetAlignment = 256 bytes
+
+/// Converts an OpenGL [-1, 1] Z projection matrix to WebGPU [0, 1] Z clip space.
+pub fn mat4_gl_to_wgpu(m: Mat4) -> Mat4 {
+    let d = m.m
+    // Column-major: row 2 elements are indices 2, 6, 10, 14; row 3 are 3, 7, 11, 15.
+    d[2] = 0.5f32 * d[2] + 0.5f32 * d[3]
+    d[6] = 0.5f32 * d[6] + 0.5f32 * d[7]
+    d[10] = 0.5f32 * d[10] + 0.5f32 * d[11]
+    d[14] = 0.5f32 * d[14] + 0.5f32 * d[15]
+    Mat4 { m: d }
+}
+
+pub struct WgpuGlbPart {
+    pub vbo_id: u32
+    pub ibo_id: u32
+    pub index_count: u32
+    pub is_u32: bool
+    pub ubo_id: u32
+    pub tex_id: u32
+    pub bg_id: u32
+    pub shadow_bg_id: u32
+    pub node_mat: Mat4
+    pub base_color: Vec3
+    pub metallic: f32
+    pub roughness: f32
+    pub emissive: Vec3
+    pub skinned: bool
+}
+
+pub struct WgpuGlbAsset {
+    pub parts: Vec<WgpuGlbPart>
+    pub next_id: u32
+}
+
+pub struct WgpuMesh64 {
+    pub vbo_id: u32
+    pub ibo_id: u32
+    pub index_count: u32
+    pub is_u32: bool
+    pub next_id: u32
+}
+
+priv fn init_particle_bytes(count: u32, ox: f32, oy: f32, oz: f32, rad: f32) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity<f32>(count.to_u64() * 12u64)
+    for i in 0..count {
+        let fi = i.to_f32()
+        let ang = fi * 2.399963f32
+        let r = ((fi * 0.6180339f32) - std.f32.floor(fi * 0.6180339f32)) * rad
+        let age = ((fi * 0.381966f32) - std.f32.floor(fi * 0.381966f32)) * 4.5f32
+        out.push(ox + std.f32.cos(ang) * r)
+        out.push(oy + 0.4f32 + age * 0.8f32)
+        out.push(oz + std.f32.sin(ang) * r)
+        out.push(age)
+        out.push(0.0f32)
+        out.push(0.35f32)
+        out.push(0.0f32)
+        out.push(0.045f32 + 0.035f32 * ((i % 3u32).to_f32() * 0.5f32))
+        // Warm golden firefly / ember glow
+        out.push(1.0f32)
+        out.push(0.76f32 + 0.14f32 * ((i % 2u32).to_f32()))
+        out.push(0.28f32)
+        out.push(0.68f32)
+    }
+    out
+}
+
+/// Initializes the shared WebGPU AAA PBR + 72-bone skinning + 2048px PCF shadow +
+/// `@compute` GPU particle stage. Call once when bootstrapping a WebGPU canvas.
+pub fn init_wgpu_pbr(mut w: web.WgpuBuf, width: u32, height: u32, sample_count: u8, particle_count: u32, origin: Vec3, radius: f32) {
+    let sc = if sample_count >= 4u8 { 4u8 } else { 1u8 }
+    w.resize(width, height, sc)
+
+    w.create_shader(WGPU_SH_SKY, WGPU_SKY_WGSL)
+    w.create_shader(WGPU_SH_PBR, WGPU_PBR_WGSL)
+    w.create_shader(WGPU_SH_TERRAIN, WGPU_TERRAIN_WGSL)
+    w.create_shader(WGPU_SH_PARTICLE_CS, WGPU_PARTICLE_CS_WGSL)
+    w.create_shader(WGPU_SH_PARTICLE_RS, WGPU_PARTICLE_RS_WGSL)
+
+    w.create_sampler(WGPU_SAMP_LINEAR, web.WGPU_SAMP_LINEAR | web.WGPU_SAMP_REPEAT | web.WGPU_SAMP_ANISO4)
+    w.create_sampler(WGPU_SAMP_SHADOW, web.WGPU_SAMP_LINEAR | web.WGPU_SAMP_COMPARE_LESS)
+
+    w.create_texture(WGPU_TEX_SHADOW, WGPU_SHADOW_RES, WGPU_SHADOW_RES, web.WGPU_FMT_DEPTH32F, web.WGPU_TEX_SAMPLED | web.WGPU_TEX_RENDER, 1u8, [])
+    w.create_texture(WGPU_TEX_WHITE, 1u32, 1u32, web.WGPU_FMT_RGBA8_SRGB, web.WGPU_TEX_SAMPLED | web.WGPU_TEX_COPY_DST, 1u8, [255u8, 255u8, 255u8, 255u8])
+
+    // Frame uniform buffer (288 bytes: 2 mat4 + 10 vec4), 72-bone storage buffer (4608 bytes), shared draw uniform (128 bytes)
+    w.create_buffer(WGPU_BUF_FRAME, 288u32, web.WGPU_BUF_UNIFORM | web.WGPU_BUF_COPY_DST, [])
+    let id_bones: Vec<f32> = Vec.with_capacity<f32>(WGPU_MAX_BONES * 16u64)
+    let idm = Mat4.ident()
+    for _i in 0..WGPU_MAX_BONES { for k in 0..16 { id_bones.push(idm.m[k]) } }
+    w.create_buffer_f32(WGPU_BUF_BONES, web.WGPU_BUF_STORAGE | web.WGPU_BUF_COPY_DST, id_bones[..])
+    w.create_buffer(WGPU_BUF_DRAW, 128u32, web.WGPU_BUF_UNIFORM | web.WGPU_BUF_COPY_DST, [])
+
+    let pcount = if particle_count > 0u32 { particle_count } else { 256u32 }
+    let pvals = init_particle_bytes(pcount, origin.x, origin.y, origin.z, radius)
+    w.create_buffer_f32(WGPU_BUF_PARTICLES, web.WGPU_BUF_STORAGE | web.WGPU_BUF_COPY_DST, pvals[..])
+    w.create_buffer(WGPU_BUF_SIM_PARAMS, 32u32, web.WGPU_BUF_UNIFORM | web.WGPU_BUF_COPY_DST, [])
+
+    // Pipelines
+    w.create_render_pipeline(WGPU_PIPE_SKY, WGPU_SH_SKY, "vs_main", "fs_main", web.WGPU_LAYOUT_NONE, web.WGPU_FMT_CANVAS, web.WGPU_DEPTH_READ_LESS, web.WGPU_CULL_NONE, web.WGPU_BLEND_OPAQUE, sc, web.WGPU_TOPO_TRIANGLES)
+    w.create_render_pipeline(WGPU_PIPE_SHADOW, WGPU_SH_PBR, "vs_shadow", "", web.WGPU_LAYOUT_PBR_SKINNED_80, web.WGPU_FMT_NONE, web.WGPU_DEPTH_SHADOW32, web.WGPU_CULL_BACK, web.WGPU_BLEND_OPAQUE, 1u8, web.WGPU_TOPO_TRIANGLES)
+    w.create_render_pipeline(WGPU_PIPE_PBR, WGPU_SH_PBR, "vs_main", "fs_main", web.WGPU_LAYOUT_PBR_SKINNED_80, web.WGPU_FMT_CANVAS, web.WGPU_DEPTH_WRITE_LESS, web.WGPU_CULL_BACK, web.WGPU_BLEND_OPAQUE, sc, web.WGPU_TOPO_TRIANGLES)
+    w.create_render_pipeline(WGPU_PIPE_TERRAIN, WGPU_SH_TERRAIN, "vs_main", "fs_main", web.WGPU_LAYOUT_MESH_64, web.WGPU_FMT_CANVAS, web.WGPU_DEPTH_WRITE_LESS, web.WGPU_CULL_BACK, web.WGPU_BLEND_OPAQUE, sc, web.WGPU_TOPO_TRIANGLES)
+    w.create_compute_pipeline(WGPU_PIPE_PARTICLE_CS, WGPU_SH_PARTICLE_CS, "cs_main")
+    w.create_render_pipeline(WGPU_PIPE_PARTICLE_RS, WGPU_SH_PARTICLE_RS, "vs_main", "fs_main", web.WGPU_LAYOUT_NONE, web.WGPU_FMT_CANVAS, web.WGPU_DEPTH_READ_LESS, web.WGPU_CULL_NONE, web.WGPU_BLEND_ADD, sc, web.WGPU_TOPO_TRIANGLES)
+
+    // Shared group-0 bind groups
+    w.create_bind_group(WGPU_BG_SKY, WGPU_PIPE_SKY, false, 0u8, [web.WgpuBind.buffer(0u8, WGPU_BUF_FRAME)])
+    w.create_bind_group(WGPU_BG_FRAME, WGPU_PIPE_PBR, false, 0u8, [
+        web.WgpuBind.buffer(0u8, WGPU_BUF_FRAME),
+        web.WgpuBind.buffer(1u8, WGPU_BUF_BONES),
+        web.WgpuBind.texture(2u8, WGPU_TEX_SHADOW),
+        web.WgpuBind.sampler(3u8, WGPU_SAMP_SHADOW),
+        web.WgpuBind.sampler(4u8, WGPU_SAMP_LINEAR),
+    ])
+    w.create_bind_group(WGPU_BG_SHADOW, WGPU_PIPE_SHADOW, false, 0u8, [
+        web.WgpuBind.buffer(0u8, WGPU_BUF_FRAME),
+        web.WgpuBind.buffer(1u8, WGPU_BUF_BONES),
+    ])
+    w.create_bind_group(WGPU_BG_TERRAIN, WGPU_PIPE_TERRAIN, false, 0u8, [
+        web.WgpuBind.buffer(0u8, WGPU_BUF_FRAME),
+        web.WgpuBind.texture(1u8, WGPU_TEX_SHADOW),
+        web.WgpuBind.sampler(2u8, WGPU_SAMP_SHADOW),
+    ])
+    w.create_bind_group(WGPU_BG_PARTICLE_CS, WGPU_PIPE_PARTICLE_CS, true, 0u8, [
+        web.WgpuBind.buffer(0u8, WGPU_BUF_SIM_PARAMS),
+        web.WgpuBind.buffer(1u8, WGPU_BUF_PARTICLES),
+    ])
+    w.create_bind_group(WGPU_BG_PARTICLE_RS, WGPU_PIPE_PARTICLE_RS, false, 0u8, [
+        web.WgpuBind.buffer(0u8, WGPU_BUF_FRAME),
+        web.WgpuBind.buffer(1u8, WGPU_BUF_PARTICLES),
+    ])
+}
+
+/// Uploads a `GlbScene` (zero-copy 80-byte skinned PBR vertices + embedded PNG/JPEG/WebP textures)
+/// directly to WebGPU buffers, textures, and per-part bind groups.
+pub fn upload_glb_wgpu(mut w: web.WgpuBuf, sc: GlbScene, base_id: u32) -> WgpuGlbAsset {
+    let cur = base_id
+    let img_ids: Vec<u32> = []
+    for i in 0..sc.images.len() {
+        let tid = cur
+        cur += 1u32
+        w.create_texture_encoded(tid, sc.images[i].mime.clone(), sc.images[i].bytes[..], sc.images[i].srgb)
+        img_ids.push(tid)
+    }
+    let parts: Vec<WgpuGlbPart> = []
+    for i in 0..sc.meshes.len() {
+        let pm = sc.meshes[i]
+        let vbo = cur; cur += 1u32
+        let ibo = cur; cur += 1u32
+        let ubo = cur; cur += 1u32
+        let bg = cur; cur += 1u32
+        let sbg = cur; cur += 1u32
+        w.create_buffer(vbo, pm.verts.len().to_u32(), web.WGPU_BUF_VERTEX | web.WGPU_BUF_COPY_DST, pm.verts[..])
+        w.create_buffer(ibo, pm.indices.len().to_u32(), web.WGPU_BUF_INDEX | web.WGPU_BUF_COPY_DST, pm.indices[..])
+        w.create_buffer(ubo, 128u32, web.WGPU_BUF_UNIFORM | web.WGPU_BUF_COPY_DST, [])
+        let mat = if pm.material >= 0i32 && pm.material.to_u64() < sc.materials.len() {
+            sc.materials[pm.material.to_u64()]
+        } else {
+            GlbMaterialData {}
+        }
+        let tex_id = if mat.base_color_tex >= 0i32 && mat.base_color_tex.to_u64() < img_ids.len() {
+            img_ids[mat.base_color_tex.to_u64()]
+        } else {
+            WGPU_TEX_WHITE
+        }
+        w.create_bind_group(bg, WGPU_PIPE_PBR, false, 1u8, [
+            web.WgpuBind.buffer(0u8, ubo),
+            web.WgpuBind.texture(1u8, tex_id),
+        ])
+        w.create_bind_group(sbg, WGPU_PIPE_SHADOW, false, 1u8, [
+            web.WgpuBind.buffer(0u8, ubo),
+        ])
+        parts.push(WgpuGlbPart {
+            vbo_id: vbo,
+            ibo_id: ibo,
+            index_count: pm.index_count,
+            is_u32: true,
+            ubo_id: ubo,
+            tex_id,
+            bg_id: bg,
+            shadow_bg_id: sbg,
+            node_mat: pm.world_mat,
+            base_color: mat.base_color,
+            metallic: mat.metallic,
+            roughness: mat.roughness,
+            emissive: mat.emissive,
+            skinned: pm.skin_idx >= 0i32,
+        })
+    }
+    WgpuGlbAsset { parts, next_id: cur }
+}
+
+/// Clones an uploaded `WgpuGlbAsset` with its own per-instance uniform buffer & bind groups
+/// while sharing all GPU vertex, index, and texture memory (zero geometry duplication).
+pub fn clone_glb_wgpu_instance(mut w: web.WgpuBuf, src: WgpuGlbAsset, base_id: u32) -> WgpuGlbAsset {
+    let cur = base_id
+    let parts: Vec<WgpuGlbPart> = []
+    for i in 0..src.parts.len() {
+        let p = src.parts[i]
+        let ubo = cur; cur += 1u32
+        let bg = cur; cur += 1u32
+        let sbg = cur; cur += 1u32
+        w.create_buffer(ubo, 128u32, web.WGPU_BUF_UNIFORM | web.WGPU_BUF_COPY_DST, [])
+        w.create_bind_group(bg, WGPU_PIPE_PBR, false, 1u8, [
+            web.WgpuBind.buffer(0u8, ubo),
+            web.WgpuBind.texture(1u8, p.tex_id),
+        ])
+        w.create_bind_group(sbg, WGPU_PIPE_SHADOW, false, 1u8, [
+            web.WgpuBind.buffer(0u8, ubo),
+        ])
+        parts.push(WgpuGlbPart {
+            vbo_id: p.vbo_id,
+            ibo_id: p.ibo_id,
+            index_count: p.index_count,
+            is_u32: p.is_u32,
+            ubo_id: ubo,
+            tex_id: p.tex_id,
+            bg_id: bg,
+            shadow_bg_id: sbg,
+            node_mat: p.node_mat,
+            base_color: p.base_color,
+            metallic: p.metallic,
+            roughness: p.roughness,
+            emissive: p.emissive,
+            skinned: p.skinned,
+        })
+    }
+    WgpuGlbAsset { parts, next_id: cur }
+}
+
+/// Uploads a `MeshData` (`VERTEX_STRIDE_BYTES = 64`, e.g., sculpted `TerrainField`) to WebGPU.
+pub fn upload_mesh64_wgpu(mut w: web.WgpuBuf, m: MeshData, base_id: u32) -> WgpuMesh64 {
+    let vbo = base_id
+    let ibo = base_id + 1u32
+    w.create_buffer(vbo, m.verts.len().to_u32(), web.WGPU_BUF_VERTEX | web.WGPU_BUF_COPY_DST, m.verts[..])
+    w.create_buffer(ibo, m.indices.len().to_u32(), web.WGPU_BUF_INDEX | web.WGPU_BUF_COPY_DST, m.indices[..])
+    WgpuMesh64 { vbo_id: vbo, ibo_id: ibo, index_count: m.index_count, is_u32: m.is_u32, next_id: base_id + 2u32 }
+}
+
+/// Writes per-frame camera, shadow-map light matrix, sky/sun/fog, and 2 dynamic point lights.
+pub fn write_wgpu_frame(
+    mut w: web.WgpuBuf,
+    vp_gl: Mat4,
+    light_vp_gl: Mat4,
+    cam_pos: Vec3,
+    sun_dir: Vec3,
+    sun_col: Vec3,
+    sky_zenith: Vec3,
+    sky_horizon: Vec3,
+    fog_density: f32,
+    time_s: f32,
+    pt0_pos: Vec3,
+    pt0_rad: f32,
+    pt0_col: Vec3,
+    pt1_pos: Vec3,
+    pt1_rad: f32,
+    pt1_col: Vec3,
+) {
+    let vp = mat4_gl_to_wgpu(vp_gl)
+    let lvp = mat4_gl_to_wgpu(light_vp_gl)
+    let f: Vec<f32> = Vec.with_capacity<f32>(64u64)
+    for k in 0..16 { f.push(vp.m[k]) }
+    for k in 0..16 { f.push(lvp.m[k]) }
+    f.push(cam_pos.x); f.push(cam_pos.y); f.push(cam_pos.z); f.push(1.0f32)
+    f.push(sun_dir.x); f.push(sun_dir.y); f.push(sun_dir.z); f.push(0.0f32)
+    f.push(sun_col.x); f.push(sun_col.y); f.push(sun_col.z); f.push(1.0f32)
+    f.push(sky_zenith.x); f.push(sky_zenith.y); f.push(sky_zenith.z); f.push(1.0f32)
+    f.push(sky_horizon.x); f.push(sky_horizon.y); f.push(sky_horizon.z); f.push(1.0f32)
+    f.push(fog_density); f.push(0.0f32); f.push(0.0f32); f.push(time_s)
+    f.push(pt0_pos.x); f.push(pt0_pos.y); f.push(pt0_pos.z); f.push(pt0_rad)
+    f.push(pt0_col.x); f.push(pt0_col.y); f.push(pt0_col.z); f.push(1.0f32)
+    f.push(pt1_pos.x); f.push(pt1_pos.y); f.push(pt1_pos.z); f.push(pt1_rad)
+    f.push(pt1_col.x); f.push(pt1_col.y); f.push(pt1_col.z); f.push(1.0f32)
+    w.write_buffer_f32(WGPU_BUF_FRAME, 0u32, f[..])
+}
+
+/// Uploads up to 72 skeletal bone matrices from `GlbPose.skin_palettes[0]` into the WebGPU storage buffer.
+pub fn write_wgpu_bones(mut w: web.WgpuBuf, pose: GlbPose) {
+    if pose.skin_palettes.len() == 0u64 { return }
+    let pal = pose.skin_palettes[0]
+    let max_f = WGPU_MAX_BONES * 16u64
+    let n = if pal.len() < max_f { pal.len() } else { max_f }
+    if n == 0u64 { return }
+    w.write_buffer_f32(WGPU_BUF_BONES, 0u32, pal[0..n])
+}
+
+/// Updates the per-part uniform buffer BEFORE a render pass so each draw has its exact transform & material.
+pub fn write_wgpu_glb_uniforms(mut w: web.WgpuBuf, asset: WgpuGlbAsset, model: Mat4, skinned: bool) {
+    for i in 0..asset.parts.len() {
+        let p = asset.parts[i]
+        let m = if skinned { model } else { Mat4.mul(model, p.node_mat) }
+        let f: Vec<f32> = Vec.with_capacity<f32>(28u64)
+        for k in 0..16 { f.push(m.m[k]) }
+        f.push(p.base_color.x); f.push(p.base_color.y); f.push(p.base_color.z); f.push(1.0f32)
+        f.push(p.emissive.x); f.push(p.emissive.y); f.push(p.emissive.z); f.push(0.0f32)
+        f.push(if skinned && p.skinned { 1.0f32 } else { 0.0f32 })
+        f.push(p.metallic)
+        f.push(p.roughness)
+        f.push(0.0f32)
+        w.write_buffer_f32(p.ubo_id, 0u32, f[..])
+    }
+}
+
+/// Dispatches the `@compute @workgroup_size(64)` WebGPU particle simulation pass.
+pub fn dispatch_wgpu_particles(mut w: web.WgpuBuf, dt: f32, time_s: f32, origin: Vec3, radius: f32, particle_count: u32) {
+    w.write_buffer_f32(WGPU_BUF_SIM_PARAMS, 0u32, [dt, time_s, 0.0f32, 0.0f32, origin.x, origin.y, origin.z, radius])
+    w.begin_compute_pass()
+    w.set_compute_pipeline(WGPU_PIPE_PARTICLE_CS)
+    w.set_compute_bind_group(0u8, WGPU_BG_PARTICLE_CS)
+    w.dispatch((particle_count + 63u32) / 64u32, 1u32, 1u32)
+    w.end_compute_pass()
+}
+
+/// Draws a `WgpuGlbAsset` into the active `WGPU_PIPE_SHADOW` depth pass.
+pub fn draw_wgpu_glb_shadow(mut w: web.WgpuBuf, asset: WgpuGlbAsset) {
+    for i in 0..asset.parts.len() {
+        let p = asset.parts[i]
+        w.set_bind_group(1u8, p.shadow_bg_id)
+        w.set_vertex_buffer(0u8, p.vbo_id, 0u32)
+        w.set_index_buffer(p.ibo_id, p.is_u32, 0u32)
+        w.draw_indexed(p.index_count, 1u32, 0u32, 0i32, 0u32)
+    }
+}
+
+/// Draws a `WgpuGlbAsset` inside an active `WGPU_PIPE_PBR` main render pass.
+pub fn draw_wgpu_glb(mut w: web.WgpuBuf, asset: WgpuGlbAsset) {
+    for i in 0..asset.parts.len() {
+        let p = asset.parts[i]
+        w.set_bind_group(1u8, p.bg_id)
+        w.set_vertex_buffer(0u8, p.vbo_id, 0u32)
+        w.set_index_buffer(p.ibo_id, p.is_u32, 0u32)
+        w.draw_indexed(p.index_count, 1u32, 0u32, 0i32, 0u32)
+    }
+}
+
+/// Draws a `WgpuMesh64` (sculpted terrain) inside an active main render pass.
+pub fn draw_wgpu_terrain(mut w: web.WgpuBuf, m: WgpuMesh64) {
+    w.set_pipeline(WGPU_PIPE_TERRAIN)
+    w.set_bind_group(0u8, WGPU_BG_TERRAIN)
+    w.set_vertex_buffer(0u8, m.vbo_id, 0u32)
+    w.set_index_buffer(m.ibo_id, m.is_u32, 0u32)
+    w.draw_indexed(m.index_count, 1u32, 0u32, 0i32, 0u32)
+}
+
+/// Draws the atmospheric sky & clouds fullscreen triangle inside an active main render pass.
+pub fn draw_wgpu_sky(mut w: web.WgpuBuf) {
+    w.set_pipeline(WGPU_PIPE_SKY)
+    w.set_bind_group(0u8, WGPU_BG_SKY)
+    w.draw(3u32, 1u32, 0u32, 0u32)
+}
+
+/// Draws all GPU-simulated additive particles inside an active main render pass.
+pub fn draw_wgpu_particles(mut w: web.WgpuBuf, particle_count: u32) {
+    w.set_pipeline(WGPU_PIPE_PARTICLE_RS)
+    w.set_bind_group(0u8, WGPU_BG_PARTICLE_RS)
+    w.draw(6u32, particle_count, 0u32, 0u32)
+}

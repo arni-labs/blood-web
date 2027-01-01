@@ -11,6 +11,7 @@ Workspace {
         "pkg/web/dev",
         "pkg/web_build",
         "pkg/game3d",
+        "pkg/bbox3d",
         "pkg/world3d",
         "pkg/unikon",
         "pkg/unikon/page",

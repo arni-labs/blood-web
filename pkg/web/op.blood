@@ -65,6 +65,7 @@ pub const OP_CMD_CAP: u8 = 38u8
 pub const CAP_CANVAS2D: u8 = 1u8
 pub const CAP_GPU: u8 = 2u8
 pub const CAP_AUDIO: u8 = 3u8
+pub const CAP_WGPU: u8 = 4u8
 
 pub struct OpBuf {
     pub body: std.bytes.Bytes

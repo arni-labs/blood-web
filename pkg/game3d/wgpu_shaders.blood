@@ -1,0 +1,453 @@
+/// WGSL shader modules for `game3d` hardware WebGPU PBR + 72-bone skinning + compute particles.
+namespace game3d
+
+pub const WGPU_SKY_WGSL: str = r#"
+struct FrameUniforms {
+  vp: mat4x4<f32>,
+  light_vp: mat4x4<f32>,
+  cam_pos: vec4<f32>,
+  sun_dir: vec4<f32>,
+  sun_col: vec4<f32>,
+  sky_zenith: vec4<f32>,
+  sky_horizon: vec4<f32>,
+  fog_params: vec4<f32>,
+  pt0_pos_rad: vec4<f32>,
+  pt0_col: vec4<f32>,
+  pt1_pos_rad: vec4<f32>,
+  pt1_col: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u_frame: FrameUniforms;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+  var out: VsOut;
+  let x = f32((vid << 1u) & 2u) * 2.0 - 1.0;
+  let y = f32(vid & 2u) * 2.0 - 1.0;
+  out.pos = vec4<f32>(x, y, 0.9999, 1.0);
+  out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
+  return out;
+}
+
+fn hash2(p: vec2<f32>) -> f32 {
+  let h = dot(p, vec2<f32>(127.1, 311.7));
+  return fract(sin(h) * 43758.5453123);
+}
+
+fn noise2(p: vec2<f32>) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), u.x),
+    mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+fn fbm(p_in: vec2<f32>) -> f32 {
+  var p = p_in;
+  var v = 0.0;
+  var a = 0.5;
+  for (var i = 0; i < 4; i = i + 1) {
+    v = v + a * noise2(p);
+    p = p * 2.07 + vec2<f32>(13.7, 7.1);
+    a = a * 0.5;
+  }
+  return v;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  let t = u_frame.fog_params.w;
+  let h = clamp(1.0 - in.uv.y, 0.0, 1.0);
+  let sky = mix(u_frame.sky_horizon.rgb, u_frame.sky_zenith.rgb, pow(h, 0.62));
+  let yaw = (in.uv.x - 0.5) * 2.4;
+  let rd = normalize(vec3<f32>(yaw, h * 1.15 - 0.08, -1.0));
+  let sd = normalize(u_frame.sun_dir.xyz);
+  let sun_dot = max(dot(rd, sd), 0.0);
+  let halo = pow(sun_dot, 8.0) * 0.42 + pow(sun_dot, 96.0) * 1.35;
+  var col = sky + u_frame.sun_col.rgb * halo;
+  if (h > 0.06) {
+    let cuv = vec2<f32>(in.uv.x * 4.5 + t * 0.014, (1.0 / (h + 0.18)) * 0.55);
+    let cl = smoothstep(0.46, 0.78, fbm(cuv));
+    let lit = mix(vec3<f32>(0.55, 0.58, 0.68), u_frame.sun_col.rgb * 1.25, clamp(pow(sun_dot, 2.0) + 0.3, 0.0, 1.0));
+    col = mix(col, lit, cl * smoothstep(0.06, 0.25, h) * 0.62);
+  }
+  let mapped = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+  return vec4<f32>(pow(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), 1.0);
+}
+"#
+
+pub const WGPU_PBR_WGSL: str = r#"
+struct FrameUniforms {
+  vp: mat4x4<f32>,
+  light_vp: mat4x4<f32>,
+  cam_pos: vec4<f32>,
+  sun_dir: vec4<f32>,
+  sun_col: vec4<f32>,
+  sky_zenith: vec4<f32>,
+  sky_horizon: vec4<f32>,
+  fog_params: vec4<f32>,
+  pt0_pos_rad: vec4<f32>,
+  pt0_col: vec4<f32>,
+  pt1_pos_rad: vec4<f32>,
+  pt1_col: vec4<f32>,
+};
+
+struct DrawUniforms {
+  model: mat4x4<f32>,
+  base_color: vec4<f32>,
+  emissive_mr: vec4<f32>,
+  flags: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u_frame: FrameUniforms;
+@group(0) @binding(1) var<storage, read> u_bones: array<mat4x4<f32>>;
+@group(0) @binding(2) var u_shadow_tex: texture_depth_2d;
+@group(0) @binding(3) var u_shadow_samp: sampler_comparison;
+@group(0) @binding(4) var u_linear_samp: sampler;
+
+@group(1) @binding(0) var<uniform> u_draw: DrawUniforms;
+@group(1) @binding(1) var u_albedo_tex: texture_2d<f32>;
+
+struct VsIn {
+  @location(0) pos: vec3<f32>,
+  @location(1) nrm: vec3<f32>,
+  @location(2) uv: vec2<f32>,
+  @location(3) tan: vec4<f32>,
+  @location(4) joints: vec4<f32>,
+  @location(5) weights: vec4<f32>,
+};
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) wpos: vec3<f32>,
+  @location(1) wnrm: vec3<f32>,
+  @location(2) uv: vec2<f32>,
+  @location(3) spos: vec4<f32>,
+};
+
+fn skin_mat(j: vec4<f32>, w: vec4<f32>) -> mat4x4<f32> {
+  let j0 = min(u32(max(j.x, 0.0)), 71u);
+  let j1 = min(u32(max(j.y, 0.0)), 71u);
+  let j2 = min(u32(max(j.z, 0.0)), 71u);
+  let j3 = min(u32(max(j.w, 0.0)), 71u);
+  return u_bones[j0] * w.x + u_bones[j1] * w.y + u_bones[j2] * w.z + u_bones[j3] * w.w;
+}
+
+@vertex
+fn vs_shadow(in: VsIn) -> @builtin(position) vec4<f32> {
+  var lp = vec4<f32>(in.pos, 1.0);
+  if (u_draw.flags.x > 0.5) {
+    let sm = skin_mat(in.joints, in.weights);
+    lp = sm * lp;
+  }
+  let wp = u_draw.model * lp;
+  return u_frame.light_vp * wp;
+}
+
+@vertex
+fn vs_main(in: VsIn) -> VsOut {
+  var lp = vec4<f32>(in.pos, 1.0);
+  var ln = in.nrm;
+  if (u_draw.flags.x > 0.5) {
+    let sm = skin_mat(in.joints, in.weights);
+    lp = sm * lp;
+    ln = (sm * vec4<f32>(in.nrm, 0.0)).xyz;
+  }
+  let wp = u_draw.model * lp;
+  var out: VsOut;
+  out.pos = u_frame.vp * wp;
+  out.wpos = wp.xyz;
+  out.wnrm = normalize((u_draw.model * vec4<f32>(ln, 0.0)).xyz);
+  out.uv = in.uv;
+  out.spos = u_frame.light_vp * wp;
+  return out;
+}
+
+fn sample_shadow(spos: vec4<f32>) -> f32 {
+  let ndc = spos.xyz / spos.w;
+  let suv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  let in_bounds = suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0 && ndc.z >= 0.0 && ndc.z <= 1.0;
+  let clamped_uv = clamp(suv, vec2<f32>(0.001), vec2<f32>(0.999));
+  let z = clamp(ndc.z - 0.0018, 0.0, 1.0);
+  let tx = 1.0 / 2048.0;
+  var s = 0.0;
+  s = s + textureSampleCompare(u_shadow_tex, u_shadow_samp, clamped_uv + vec2<f32>(-tx, -tx), z);
+  s = s + textureSampleCompare(u_shadow_tex, u_shadow_samp, clamped_uv + vec2<f32>( tx, -tx), z);
+  s = s + textureSampleCompare(u_shadow_tex, u_shadow_samp, clamped_uv + vec2<f32>(-tx,  tx), z);
+  s = s + textureSampleCompare(u_shadow_tex, u_shadow_samp, clamped_uv + vec2<f32>( tx,  tx), z);
+  s = s * 0.25;
+  return select(1.0, s, in_bounds);
+}
+
+fn add_point(wpos: vec3<f32>, N: vec3<f32>, V: vec3<f32>, albedo: vec3<f32>, rough: f32, pos_rad: vec4<f32>, col: vec4<f32>) -> vec3<f32> {
+  if (pos_rad.w <= 0.01) { return vec3<f32>(0.0); }
+  let Lvec = pos_rad.xyz - wpos;
+  let dist = length(Lvec);
+  let att = clamp(1.0 - dist / pos_rad.w, 0.0, 1.0);
+  let att2 = att * att;
+  let L = Lvec / max(dist, 0.001);
+  let H = normalize(V + L);
+  let ndl = max(dot(N, L), 0.0);
+  let spec = pow(max(dot(N, H), 0.0), mix(64.0, 8.0, rough)) * (1.0 - rough * 0.7) * 0.35;
+  return (albedo * ndl + vec3<f32>(spec)) * col.rgb * att2;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  let tex = textureSample(u_albedo_tex, u_linear_samp, in.uv);
+  if (tex.a < 0.35) { discard; }
+  let albedo = tex.rgb * u_draw.base_color.rgb;
+  let metallic = clamp(u_draw.flags.y, 0.0, 1.0);
+  let rough = clamp(u_draw.flags.z, 0.08, 0.98);
+  let N = normalize(in.wnrm);
+  let V = normalize(u_frame.cam_pos.xyz - in.wpos);
+  let L = normalize(u_frame.sun_dir.xyz);
+  let H = normalize(V + L);
+  let ndl = max(dot(N, L), 0.0);
+  let ndv = max(dot(N, V), 0.001);
+  let ndh = max(dot(N, H), 0.0);
+  let vdh = max(dot(V, H), 0.0);
+
+  let F0 = mix(vec3<f32>(0.04), albedo, metallic);
+  let F = F0 + (vec3<f32>(1.0) - F0) * pow(1.0 - vdh, 5.0);
+  let a = rough * rough;
+  let a2 = a * a;
+  let denom = ndh * ndh * (a2 - 1.0) + 1.0;
+  let D = a2 / max(3.14159265 * denom * denom, 0.0001);
+  let k = (rough + 1.0) * (rough + 1.0) * 0.125;
+  let G = (ndv / (ndv * (1.0 - k) + k)) * (ndl / (ndl * (1.0 - k) + k));
+  let spec = (D * G * F) / max(4.0 * ndv * ndl, 0.001);
+  let kd = (vec3<f32>(1.0) - F) * (1.0 - metallic);
+  let shadow = sample_shadow(in.spos);
+
+  var lit = (kd * albedo / 3.14159265 + spec) * u_frame.sun_col.rgb * ndl * (0.22 + 0.78 * shadow);
+  let hemi = mix(vec3<f32>(0.24, 0.20, 0.17), mix(u_frame.sky_horizon.rgb, u_frame.sky_zenith.rgb, 0.5), N.y * 0.5 + 0.5);
+  let fres = pow(1.0 - ndv, 4.0) * (1.0 - rough * 0.65);
+  lit = lit + albedo * hemi * 0.62 + u_frame.sky_horizon.rgb * fres * 0.35 + u_draw.emissive_mr.rgb;
+  lit = lit + add_point(in.wpos, N, V, albedo, rough, u_frame.pt0_pos_rad, u_frame.pt0_col);
+  lit = lit + add_point(in.wpos, N, V, albedo, rough, u_frame.pt1_pos_rad, u_frame.pt1_col);
+
+  let dist = length(in.wpos - u_frame.cam_pos.xyz);
+  let fog = 1.0 - exp(-pow(dist * u_frame.fog_params.x, 1.45));
+  let fog_col = mix(u_frame.sky_horizon.rgb, u_frame.sun_col.rgb * 0.85, pow(max(dot(normalize(in.wpos - u_frame.cam_pos.xyz), L), 0.0), 4.0) * 0.35);
+  let final_hdr = mix(lit, fog_col, clamp(fog, 0.0, 0.88));
+  let mapped = (final_hdr * (2.51 * final_hdr + 0.03)) / (final_hdr * (2.43 * final_hdr + 0.59) + 0.14);
+  return vec4<f32>(pow(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), 1.0);
+}
+"#
+
+pub const WGPU_TERRAIN_WGSL: str = r#"
+struct FrameUniforms {
+  vp: mat4x4<f32>,
+  light_vp: mat4x4<f32>,
+  cam_pos: vec4<f32>,
+  sun_dir: vec4<f32>,
+  sun_col: vec4<f32>,
+  sky_zenith: vec4<f32>,
+  sky_horizon: vec4<f32>,
+  fog_params: vec4<f32>,
+  pt0_pos_rad: vec4<f32>,
+  pt0_col: vec4<f32>,
+  pt1_pos_rad: vec4<f32>,
+  pt1_col: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u_frame: FrameUniforms;
+@group(0) @binding(1) var u_shadow_tex: texture_depth_2d;
+@group(0) @binding(2) var u_shadow_samp: sampler_comparison;
+
+struct VsIn {
+  @location(0) pos: vec3<f32>,
+  @location(1) nrm: vec3<f32>,
+  @location(2) col: vec4<f32>,
+  @location(3) joints: vec4<f32>,
+  @location(4) weights: vec2<f32>,
+};
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) wpos: vec3<f32>,
+  @location(1) wnrm: vec3<f32>,
+  @location(2) col: vec4<f32>,
+  @location(3) spos: vec4<f32>,
+};
+
+@vertex
+fn vs_main(in: VsIn) -> VsOut {
+  var out: VsOut;
+  let wp = vec4<f32>(in.pos, 1.0);
+  out.pos = u_frame.vp * wp;
+  out.wpos = in.pos;
+  out.wnrm = normalize(in.nrm);
+  out.col = in.col;
+  out.spos = u_frame.light_vp * wp;
+  return out;
+}
+
+fn hash2(p: vec2<f32>) -> f32 {
+  return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
+fn noise2(p: vec2<f32>) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), u.x),
+    mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  let N = normalize(in.wnrm);
+  let L = normalize(u_frame.sun_dir.xyz);
+  let V = normalize(u_frame.cam_pos.xyz - in.wpos);
+  let g0 = noise2(in.wpos.xz * 0.45);
+  let g1 = noise2(in.wpos.xz * 2.4 + vec2<f32>(5.3, 1.7));
+  let strata = sin(in.wpos.y * 2.8 + g0 * 2.2) * 0.5 + 0.5;
+  let cliff = smoothstep(0.62, 0.88, 1.0 - N.y);
+  let detail = mix(0.84 + 0.30 * g0 * 0.65 + 0.14 * g1, 0.72 + 0.44 * strata, cliff);
+  let albedo = pow(clamp(in.col.rgb * detail, vec3<f32>(0.01), vec3<f32>(1.0)), vec3<f32>(2.2));
+
+  let ndc = in.spos.xyz / in.spos.w;
+  let suv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+  let in_b = suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0 && ndc.z >= 0.0 && ndc.z <= 1.0;
+  let cuv = clamp(suv, vec2<f32>(0.001), vec2<f32>(0.999));
+  let z = clamp(ndc.z - 0.0022, 0.0, 1.0);
+  let tx = 1.0 / 2048.0;
+  let s = 0.25 * (
+    textureSampleCompare(u_shadow_tex, u_shadow_samp, cuv + vec2<f32>(-tx, -tx), z) +
+    textureSampleCompare(u_shadow_tex, u_shadow_samp, cuv + vec2<f32>( tx, -tx), z) +
+    textureSampleCompare(u_shadow_tex, u_shadow_samp, cuv + vec2<f32>(-tx,  tx), z) +
+    textureSampleCompare(u_shadow_tex, u_shadow_samp, cuv + vec2<f32>( tx,  tx), z)
+  );
+  let shadow = select(1.0, s, in_b);
+
+  let ndl = max(dot(N, L), 0.0);
+  let hemi = mix(vec3<f32>(0.22, 0.18, 0.15), mix(u_frame.sky_horizon.rgb, u_frame.sky_zenith.rgb, 0.45), N.y * 0.5 + 0.5);
+  var lit = albedo * (u_frame.sun_col.rgb * ndl * (0.20 + 0.80 * shadow) + hemi * 0.68);
+  if (u_frame.pt0_pos_rad.w > 0.01) {
+    let lv = u_frame.pt0_pos_rad.xyz - in.wpos;
+    let d = length(lv);
+    let att = clamp(1.0 - d / u_frame.pt0_pos_rad.w, 0.0, 1.0);
+    lit = lit + albedo * u_frame.pt0_col.rgb * (att * att) * max(dot(N, lv / max(d, 0.001)), 0.0);
+  }
+  let dist = length(in.wpos - u_frame.cam_pos.xyz);
+  let fog = 1.0 - exp(-pow(dist * u_frame.fog_params.x, 1.45));
+  let hdr = mix(lit, u_frame.sky_horizon.rgb, clamp(fog, 0.0, 0.88));
+  let mapped = (hdr * (2.51 * hdr + 0.03)) / (hdr * (2.43 * hdr + 0.59) + 0.14);
+  return vec4<f32>(pow(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), 1.0);
+}
+"#
+
+pub const WGPU_PARTICLE_CS_WGSL: str = r#"
+struct Particle {
+  pos_age: vec4<f32>,
+  vel_size: vec4<f32>,
+  col: vec4<f32>,
+};
+struct SimParams {
+  dt_time: vec4<f32>,
+  origin_rad: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u_sim: SimParams;
+@group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
+
+@compute @workgroup_size(64)
+fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  let n = arrayLength(&particles);
+  if (i >= n) { return; }
+  var p = particles[i];
+  let dt = clamp(u_sim.dt_time.x, 0.001, 0.05);
+  let t = u_sim.dt_time.y;
+  let fi = f32(i);
+  let swirl = vec3<f32>(
+    sin(t * 1.4 + fi * 0.37) * 0.45,
+    0.55 + 0.25 * sin(t * 2.1 + fi * 0.71),
+    cos(t * 1.3 + fi * 0.53) * 0.45
+  );
+  p.pos_age = vec4<f32>(p.pos_age.xyz + (p.vel_size.xyz + swirl) * dt, p.pos_age.w + dt);
+  if (p.pos_age.w > 4.5 || p.pos_age.y > u_sim.origin_rad.y + 8.5) {
+    let ang = fract(sin(fi * 12.9898 + t * 3.1) * 43758.5453) * 6.2831853;
+    let rad = fract(sin(fi * 78.233 + t * 1.7) * 19341.123) * u_sim.origin_rad.w;
+    let h = fract(sin(fi * 39.425 + t) * 7123.3) * 2.0;
+    p.pos_age = vec4<f32>(
+      u_sim.origin_rad.x + cos(ang) * rad,
+      u_sim.origin_rad.y + h,
+      u_sim.origin_rad.z + sin(ang) * rad,
+      0.0
+    );
+  }
+  particles[i] = p;
+}
+"#
+
+pub const WGPU_PARTICLE_RS_WGSL: str = r#"
+struct FrameUniforms {
+  vp: mat4x4<f32>,
+  light_vp: mat4x4<f32>,
+  cam_pos: vec4<f32>,
+  sun_dir: vec4<f32>,
+  sun_col: vec4<f32>,
+  sky_zenith: vec4<f32>,
+  sky_horizon: vec4<f32>,
+  fog_params: vec4<f32>,
+  pt0_pos_rad: vec4<f32>,
+  pt0_col: vec4<f32>,
+  pt1_pos_rad: vec4<f32>,
+  pt1_col: vec4<f32>,
+};
+struct Particle {
+  pos_age: vec4<f32>,
+  vel_size: vec4<f32>,
+  col: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u_frame: FrameUniforms;
+@group(0) @binding(1) var<storage, read> particles: array<Particle>;
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) q: vec2<f32>,
+  @location(1) col: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+  var quad = array<vec2<f32>, 6>(
+    vec2<f32>(-1.0, -1.0), vec2<f32>( 1.0, -1.0), vec2<f32>( 1.0,  1.0),
+    vec2<f32>(-1.0, -1.0), vec2<f32>( 1.0,  1.0), vec2<f32>(-1.0,  1.0)
+  );
+  let p = particles[iid];
+  let q = quad[vid];
+  let to_cam = normalize(u_frame.cam_pos.xyz - p.pos_age.xyz);
+  let right = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), to_cam));
+  let up = cross(to_cam, right);
+  let fade = sin(clamp(p.pos_age.w / 4.5, 0.0, 1.0) * 3.14159265);
+  let sz = p.vel_size.w * (0.45 + 0.55 * fade);
+  let wp = p.pos_age.xyz + right * (q.x * sz) + up * (q.y * sz);
+  var out: VsOut;
+  out.pos = u_frame.vp * vec4<f32>(wp, 1.0);
+  out.q = q;
+  out.col = vec4<f32>(p.col.rgb, p.col.a * fade);
+  return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  let r2 = dot(in.q, in.q);
+  if (r2 > 1.0) { discard; }
+  let glow = exp(-r2 * 4.2) * in.col.a;
+  return vec4<f32>(in.col.rgb * glow * 1.15, glow);
+}
+"#
+
