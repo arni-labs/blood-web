@@ -112,6 +112,13 @@ pub struct Track {
     pub height: f64 = 0.0
     /// Every point since the last message, the oldest first. A `.Cancel` has none.
     pub points: Vec<Spot> = []
+    /// How far it is from where the press began, also when the element itself goes along.
+    pub moved_x: f64 = 0.0
+    pub moved_y: f64 = 0.0
+    /// What it is over: the nearest element there with `data-drop="<name>"`, and where in it. `""`: none.
+    pub over: str = ""
+    pub over_x: f64 = 0.0
+    pub over_y: f64 = 0.0
 }
 
 /// Follows each press on the element with that id until it ends, also outside the element, while `draw` mentions it: for
@@ -197,6 +204,14 @@ pub fn on_near<M>(mut v: web.View<M>, id: str, px: i64, send: () -> M) {
 /// mentions it: to stop what moves or plays where nobody sees it. `share` is how much of it has to be, 0 to 1; 0: any.
 pub fn on_sight<M>(mut v: web.View<M>, id: str, send: bool -> M, share: f64 = 0.0) {
     web.net.events(mut v, "browser:sight:$id", "port:browser/sight/${web.percent_encode(id)}?share=$share", events: ["sight"]) { move ev =>
+        send(if ev is .Event { data, .. } { data == "true" } else { false })
+    }
+}
+
+/// Says whether the person wants little movement, at once and whenever that changes, while `draw` mentions it. Styles ask
+/// `prefers-reduced-motion` themselves; this is for what a timer moves.
+pub fn on_still<M>(mut v: web.View<M>, send: bool -> M) {
+    web.net.events(mut v, "browser:still", "port:browser/still", events: ["still"]) { move ev =>
         send(if ev is .Event { data, .. } { data == "true" } else { false })
     }
 }

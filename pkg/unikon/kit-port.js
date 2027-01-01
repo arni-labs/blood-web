@@ -151,6 +151,11 @@
     me: () => json({ me: { person: kit.me.id, name: kit.me.name, roles: [kit.me.role, ...(kit.me.holds ?? [])], link: `https://${kit.app.id}.unikon.app` } }),
     authorize: (_, __, { moves }) => json({ moves: moves.map((m) => ({ ok: m.id ? kit.can(kit.record(m.set, m.id), m.action) : kit.can(m.set, "add") })) }),
     async upload([id], _, file) { const [a] = await put(id, [file]); return json(a, a.ok ? 200 : 422); },
+    async keep([name], _, url) {
+      const [head, data] = url.split(","), type = head.slice(5).split(";")[0];
+      const a = await kit.upload(new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], name, { type }));
+      return json({ ok: a.ok, reason: a.reason, file: a.file_id }, a.ok ? 200 : 422);
+    },
     uploads: async ([id]) => json({ files: await put(id, chosen(id)) }),
   };
 
@@ -194,9 +199,11 @@
         return stream;
       }
       if (path === "/said") {
-        const tell = ({ type, target, detail: d }) => {
-          const at = (name) => target.getAttribute?.(name) ?? "";
-          stream.dispatchEvent(new MessageEvent("said", { data: JSON.stringify({ done: type === "k-done", thing: at("thing"), id: at("record"), name: at("move"), ok: d?.ok ?? d?.tone === "ok", text: d?.text ?? "" }) }));
+        const tell = (e) => {
+          const { type, target, detail: d } = e;
+          const at = (name) => target.getAttribute?.(name) ?? "", own = d?.tone === "notnow" && target.closest?.("[data-refused]");
+          if (own) e.preventDefault();
+          stream.dispatchEvent(new MessageEvent("said", { data: JSON.stringify({ done: type === "k-done", thing: at("thing"), id: at("record"), name: at("move"), at: own ? own.dataset.refused : "", ok: d?.ok ?? d?.tone === "ok", text: d?.text ?? "" }) }));
         };
         for (const type of ["k-answer", "k-done"]) document.addEventListener(type, tell);
         stream.close = () => { for (const type of ["k-answer", "k-done"]) document.removeEventListener(type, tell); };

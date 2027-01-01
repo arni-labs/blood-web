@@ -89,6 +89,12 @@ pub fn Host.upload<M>(h: Host, mut c: web.Cmds<M>, key: str, thing: str, id: str
     c.fetch(key, at, .{ method, body: .File(input_id.clone()), headers: [("Idempotency-Key", "bw:uuid")] })
 }
 
+/// Puts a file that the page made itself into the app's storage: `data` is its `data:` address in base64, as
+/// `web.browser.ask_picture` gives of a canvas. Its answer comes to `on_answer(key)`. Only UniKon takes it.
+pub fn Host.keep<M>(h: Host, mut c: web.Cmds<M>, key: str, name: str, data: str) {
+    if h is .Kit { c.fetch(key, "$PORT/keep/${web.percent_encode(name)}", .{ method: .Post, body: .Text(data.clone()) }) }
+}
+
 /// Puts every file chosen in the `<input type="file" multiple>` with this id into the app's storage, one after another.
 /// Its answer comes to `on_uploads(key)`. Only UniKon takes them.
 pub fn Host.upload_all<M>(h: Host, mut c: web.Cmds<M>, key: str, input_id: str) {

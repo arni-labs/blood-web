@@ -139,18 +139,22 @@
     const size = new ResizeObserver(() => { frame ||= requestAnimationFrame(() => { frame = 0; tell(); }); }), inside = new MutationObserver(tell);
     size.observe(el);
     inside.observe(el, { childList: true, characterData: true, subtree: true });
+    // A typeface that comes late changes how wide the words are, and the element itself may stay as it is.
+    document.fonts?.addEventListener("loadingdone", tell);
     tell();
-    return () => { cancelAnimationFrame(frame); size.disconnect(); inside.disconnect(); };
+    return () => { cancelAnimationFrame(frame); size.disconnect(); inside.disconnect(); document.fonts?.removeEventListener("loadingdone", tell); };
   }
 
   // A press belongs to the element until it ends, wherever the pointer goes. What can be pressed inside it keeps its own.
   function track(el, stream) {
     const held = new Map(), moved = new Map();
     let frame = 0;
-    const spot = (e, r) => ({ x: e.clientX - r.left, y: e.clientY - r.top, pressure: e.pressure });
+    const spot = (e, r) => ({ x: e.clientX - r.left, y: e.clientY - r.top, pressure: e.pressure }), place = (e) => ({ x: e.clientX, y: e.clientY });
     const tell = (step, id, points) => {
-      const { kind, button } = held.get(id), { width, height } = el.getBoundingClientRect();
-      stream.dispatchEvent(new MessageEvent("track", { data: JSON.stringify({ step, id, kind, button, width, height, points }) }));
+      const { kind, button, from, at } = held.get(id), { width, height } = el.getBoundingClientRect();
+      const on = document.elementsFromPoint(at.x, at.y).map((one) => one.closest("[data-drop]")).find(Boolean), r = on?.getBoundingClientRect();
+      const over = on ? { over: on.dataset.drop, over_x: at.x - r.left, over_y: at.y - r.top } : {};
+      stream.dispatchEvent(new MessageEvent("track", { data: JSON.stringify({ step, id, kind, button, width, height, points, moved_x: at.x - from.x, moved_y: at.y - from.y, ...over }) }));
     };
     const flush = () => {
       cancelAnimationFrame(frame);
@@ -162,13 +166,14 @@
       const inner = e.target.closest("a, button, input, label, select, textarea");
       if (inner && inner !== el && el.contains(inner)) return;
       flush();
-      held.set(e.pointerId, { kind: e.pointerType, button: e.button });
+      held.set(e.pointerId, { kind: e.pointerType, button: e.button, from: place(e), at: place(e) });
       try { el.setPointerCapture(e.pointerId); } catch { /* it has ended already */ }
       tell("Down", e.pointerId, [spot(e, el.getBoundingClientRect())]);
     };
     // One message for each frame, with every point since the last.
     const move = (e) => {
       if (!held.has(e.pointerId)) return;
+      held.get(e.pointerId).at = place(e);
       const r = el.getBoundingClientRect(), all = e.getCoalescedEvents?.() ?? [], points = (all.length ? all : [e]).map((one) => spot(one, r));
       moved.set(e.pointerId, [...(moved.get(e.pointerId) ?? []), ...points]);
       frame ||= requestAnimationFrame(flush);
@@ -176,6 +181,7 @@
     const end = (step) => (e) => {
       if (!held.has(e.pointerId)) return;
       flush();
+      if (step === "Up") held.get(e.pointerId).at = place(e);
       tell(step, e.pointerId, step === "Up" ? [spot(e, el.getBoundingClientRect())] : []);
       held.delete(e.pointerId);
     };
@@ -342,6 +348,17 @@
         const tell = () => stream.dispatchEvent(new MessageEvent("away", { data: "" }));
         addEventListener("blur", tell);
         stream.close = () => removeEventListener("blur", tell);
+        return stream;
+      }
+      if (pathname === "/still") {
+        const calm = matchMedia("(prefers-reduced-motion: reduce)"), root = document.documentElement;
+        let last;
+        const tell = () => { const now = calm.matches || root.hasAttribute("data-still"); if (now !== last) stream.dispatchEvent(new MessageEvent("still", { data: String((last = now)) })); };
+        const set = new MutationObserver(tell);
+        set.observe(root, { attributes: true, attributeFilter: ["data-still"] });
+        calm.addEventListener("change", tell);
+        queueMicrotask(tell);
+        stream.close = () => { set.disconnect(); calm.removeEventListener("change", tell); };
         return stream;
       }
       if (pathname === "/dictation") { stream.close = dictate(stream); return stream; }

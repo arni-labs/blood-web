@@ -200,6 +200,7 @@ priv fn write_source(dir: str, s: Source, app: About) needs { std.sys.Fs } fails
     }
     std.sys.Fs.make_dir_all("$dir/wasm")?
     std.sys.Fs.make_dir_all("$dir/page")?
+    write_text("$dir/app-id", app.id)?
     write_text("$dir/ui/package.blood", UI_PACKAGE.replace("NAME", s.name))?
     write_text("$dir/wasm/package.blood", WASM_PACKAGE.replace("NAME", s.name))?
     write_text("$dir/wasm/wasm.blood", WASM_MODULE.replace("NAME", s.name))?

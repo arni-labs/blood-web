@@ -15,6 +15,7 @@ const EV_NAMES = {
   1: "click", 2: "pointerdown", 3: "pointermove", 4: "pointerup", 5: "pointercancel",
   6: "load", 7: "error", 8: "pointerenter", 9: "pointerleave", 10: "keydown", 11: "keyup", 12: "input", 13: "change",
   14: "focusin", 15: "focusout", 36: "submit", 37: "dblclick",
+  38: "contextmenu", 39: "wheel",
 };
 
 const TRAP_NAMES = [
@@ -310,14 +311,18 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
   }
 
   function encodeDomPayload(evCode, e, el) {
-    if ((evCode >= 1 && evCode <= 5) || evCode === 8 || evCode === 9 || evCode === 37) {
+    if ((evCode >= 1 && evCode <= 5) || evCode === 8 || evCode === 9 || evCode === 37 || evCode === 38) {
       return new Writer(16).u8(e.button || 0).f32(e.clientX || 0).f32(e.clientY || 0).done();
     }
     if (evCode === 6 || evCode === 7) return new Writer(8).u32(el.naturalWidth || 0).u32(el.naturalHeight || 0).done();
     if (evCode === 10 || evCode === 11) return encodeKeyPayload(e);
     if (evCode === 12 || evCode === 13) {
       const composing = !!(e.isComposing || el._bwComposing);
-      return new Writer(64).str(String(el.value ?? "")).u8(el.checked ? 1 : 0).u8(composing ? 1 : 0).done();
+      return new Writer(64).str(String(el.value ?? (el.isContentEditable ? el.innerText : ""))).u8(el.checked ? 1 : 0).u8(composing ? 1 : 0).done();
+    }
+    if (evCode === 39) {
+      const px = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1;
+      return new Writer(20).f32(e.clientX || 0).f32(e.clientY || 0).f32(e.deltaX * px).f32(e.deltaY * px).u8(e.ctrlKey ? 1 : 0).done();
     }
     if (evCode === 36) {
       const fd = new FormData(el, e.submitter || undefined);

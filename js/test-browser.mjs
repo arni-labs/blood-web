@@ -867,6 +867,26 @@ const tests = [
     });
     eq(r, { last: 300, high: "150px", seen: ["false", "true", "false"], gone: 1, loops: [] }, "size, sight, away");
   }],
+  ["a drag says how far it is and what it is over, and a page hears that little movement is wanted", "/blank", async (p) => {
+    await p.run(async ({ h }) => {
+      await import("/blood-browser.js");
+      const port = globalThis.__bwPorts.browser;
+      document.body.style.margin = 0;
+      document.body.append(h.div(`<div style="position:absolute;left:0;top:100px;width:100px;height:100px" data-drop="sheet"><i>in</i></div><p id="chip" style="position:absolute;margin:0;left:0;top:0;width:50px;height:20px">chip</p>`));
+      window.told = []; window.still = [];
+      const track = port.events("/track/chip"), calm = port.events("/still");
+      track.addEventListener("track", (e) => { const t = JSON.parse(e.data); told.push(t); document.getElementById("chip").style.transform = `translate(${t.moved_x}px, ${t.moved_y}px)`; });
+      calm.addEventListener("still", (e) => still.push(e.data));
+      await new Promise((ok) => setTimeout(ok, 50));
+      document.documentElement.setAttribute("data-still", "");
+    });
+    await p.mouse("mousePressed", 10, 10, { button: "left", clickCount: 1 });
+    await p.mouse("mouseMoved", 20, 60, { button: "left" });
+    await p.mouse("mouseMoved", 30, 130, { button: "left" });
+    await p.mouse("mouseReleased", 30, 130, { button: "left", clickCount: 1 });
+    const r = await p.run(async () => { await new Promise((ok) => setTimeout(ok, 50)); const { step, moved_x, moved_y, over, over_x, over_y } = told.at(-1); return { first: told[0].over ?? "", last: { step, moved_x, moved_y, over, over_x, over_y }, still }; });
+    eq(r, { first: "", last: { step: "Up", moved_x: 20, moved_y: 120, over: "sheet", over_x: 30, over_y: 30 }, still: ["false", "true"] }, "drag, still");
+  }],
   ["a picture on the page is drawn on a canvas, its colours are read, and a sound says where it is", "/blank", async (p) => {
     for (const type of ["mousePressed", "mouseReleased"]) await p.mouse(type, 5, 5, { button: "left", clickCount: 1 });
     const r = await p.run(async ({ h }) => {

@@ -201,8 +201,10 @@ pub struct Said {
     /// The move.
     pub name: str = ""
     pub ok: bool = false
-    /// What UniKon says to the person about it. It stands beside the element already.
+    /// What UniKon says to the person about it. It stands beside the element already, except when `at` is set.
     pub text: str = ""
+    /// Of a refusal inside an element with `data-refused="<name>"`, that name: UniKon says nothing there, so draw `text`.
+    pub at: str = ""
 }
 
 /// Hears UniKon's own elements on the page while `draw` mentions it.

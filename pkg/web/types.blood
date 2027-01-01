@@ -551,6 +551,24 @@ impl Wire for ImageEv {
     fn take(mut src: WireIn) -> Self fails { WireError } { ImageEv { width: src.u32()?, height: src.u32()? } }
 }
 
+/// How far a wheel or two fingers on a trackpad turn, in pixels, and where. Two fingers that pinch come with `pinch`.
+@derive(Copy, Eq, Show)
+pub struct WheelEv { pub x: f32 = 0.0, pub y: f32 = 0.0, pub dx: f32 = 0.0, pub dy: f32 = 0.0, pub pinch: bool = false }
+
+impl Wire for WheelEv {
+    fn schema() -> u64 { wire_hash(FNV_OFFSET, "web.WheelEv") }
+    fn put(x: Self, mut out: WireOut) {
+        out.f32(x.x)
+        out.f32(x.y)
+        out.f32(x.dx)
+        out.f32(x.dy)
+        out.bool(x.pinch)
+    }
+    fn take(mut src: WireIn) -> Self fails { WireError } {
+        WheelEv { x: src.f32()?, y: src.f32()?, dx: src.f32()?, dy: src.f32()?, pinch: src.bool()? }
+    }
+}
+
 pub const EV_CLICK: u8 = 1u8
 pub const EV_POINTER_DOWN: u8 = 2u8
 pub const EV_POINTER_MOVE: u8 = 3u8
@@ -568,6 +586,8 @@ pub const EV_FOCUS_IN: u8 = 14u8
 pub const EV_FOCUS_OUT: u8 = 15u8
 pub const EV_SUBMIT: u8 = 36u8
 pub const EV_DBL_CLICK: u8 = 37u8
+pub const EV_CONTEXT_MENU: u8 = 38u8
+pub const EV_WHEEL: u8 = 39u8
 
 pub const CLICK: On<PointerEv> = On { code: 1u8 }
 pub const POINTER_DOWN: On<PointerEv> = On { code: 2u8 }
@@ -587,6 +607,9 @@ pub const CHANGE: On<InputEv> = On { code: 13u8 }
 pub const FOCUS_IN: On<FocusEv> = On { code: 14u8 }
 pub const FOCUS_OUT: On<FocusEv> = On { code: 15u8 }
 pub const DBL_CLICK: On<PointerEv> = On { code: 37u8 }
+/// The person asks for a menu: the right button, a long press or the menu key. With `prevent` the browser shows none.
+pub const CONTEXT_MENU: On<PointerEv> = On { code: 38u8 }
+pub const WHEEL: On<WheelEv> = On { code: 39u8 }
 
 /// Motion units and bindable CSS properties.
 @derive(Copy, Eq, Show)

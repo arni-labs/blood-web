@@ -27,7 +27,7 @@ const kit = {
   move: async (...a) => { did.push(["one", ...a]); return { ok: false, reason: "That is not allowed right now." }; },
   add: async (...a) => { did.push(["one add", ...a]); return { ok: true, record: { id: "new" } }; },
   moveMany: async (thing, name, rows) => { did.push(["move", thing, name, rows]); return { ok: true, results: rows.map(() => ({ ok: true, record: { id: "new" } })), notSent: [] }; },
-  upload: async (file, { onProgress }) => { onProgress(file.size / 2, file.size); return { ok: true, file_id: `af-${file.name}` }; },
+  upload: async (file, o) => { o?.onProgress(file.size / 2, file.size); return { ok: true, file_id: `af-${file.name}` }; },
 };
 const inputs = { files: { files: [new File(["ab"], "a.png"), new File(["cd"], "b.png")] }, "bw-media": { textContent: JSON.stringify([`https://site.test/api/apps/a1/media/s/live/${HASH}.bin`]) } };
 const pressed = new Map();
@@ -165,6 +165,7 @@ const ask = async (path, body, type = "") => {
   stream.addEventListener("sent", (e) => told.push(e.data));
   assert.deepEqual((await ask("/uploads/files")).files, [{ ok: true, file: "af-a.png", name: "a.png" }, { ok: true, file: "af-b.png", name: "b.png" }]);
   assert.deepEqual(told, ["25", "50", "75", "100"]);
+  assert.deepEqual(await ask("/keep/sheet.png", "data:image/png;base64,aGk=", "text/plain"), { ok: true, file: "af-sheet.png" });
   stream.close();
 }
 // What UniKon's own elements say reaches the page.
@@ -176,8 +177,13 @@ const ask = async (path, body, type = "") => {
   on.get("k-done")({ type: "k-done", target: of({ thing: "slot", record: "s1", move: "book" }), detail: { ok: true, text: "Booked." } });
   on.get("k-done")({ type: "k-done", target: of({ thing: "slot", record: "s1", move: "book" }), detail: {} });
   on.get("k-answer")({ type: "k-answer", target: of({ move: "book" }), detail: { tone: "notnow", text: "Not now.", hint: "" } });
-  const it = { done: true, thing: "slot", id: "s1", name: "book" };
-  assert.deepEqual(told, [{ ...it, ok: true, text: "Booked." }, { ...it, ok: false, text: "" }, { done: false, thing: "", id: "", name: "book", ok: false, text: "Not now." }]);
+  const it = { done: true, thing: "slot", id: "s1", name: "book", at: "" };
+  assert.deepEqual(told, [{ ...it, ok: true, text: "Booked." }, { ...it, ok: false, text: "" }, { done: false, thing: "", id: "", name: "book", at: "", ok: false, text: "Not now." }]);
+  told.length = 0;
+  let kept = 0;
+  on.get("k-answer")({ type: "k-answer", preventDefault: () => kept++, target: { ...of({ move: "book" }), closest: () => ({ dataset: { refused: "form" } }) }, detail: { tone: "notnow", text: "Not now.", hint: "" } });
+  on.get("k-answer")({ type: "k-answer", preventDefault: () => kept++, target: { ...of({ move: "book" }), closest: () => ({ dataset: { refused: "form" } }) }, detail: { tone: "ok", text: "Booked.", hint: "" } });
+  assert.deepEqual([told.map((t) => t.at), kept], [["form", ""], 1]);
   stream.close();
   assert.equal(on.size, 0);
 }
