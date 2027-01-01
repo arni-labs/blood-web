@@ -630,6 +630,8 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
             if (name === "autofocus") pushCmd(() => { lent = { el, was: document.activeElement }; el.focus?.({ preventScroll: true }); });
             else if (name === "class" && typeof el.className === "string") el.className = val;
             else el.setAttribute(name, placed(val));
+            // The attribute mutes only what the browser's own reader makes, and a browser starts no sound by itself.
+            if (name === "muted") el.muted = true;
           }
           break;
         }

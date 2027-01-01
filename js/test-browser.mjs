@@ -882,6 +882,50 @@ const tests = [
     });
     eq(r, { shifts: [["2024-01-01T00:00:00.000Z", -300], ["2024-03-10T07:00:00.000Z", -240], ["2024-11-03T06:00:00.000Z", -300]], same: true, worked: true, again: 0, later: true, tokyo: [540] }, "clock");
   }],
+  ["a page that is kept opens at the press, and a browser that opens none is told of", "/blank", async (p) => {
+    const r = await p.run(async ({ h }) => {
+      await import("/blood-browser.js");
+      const port = globalThis.__bwPorts.browser, heard = [], real = globalThis.open, opened = port.events("/opened/a%20b");
+      const at = h.div(`<button data-opens="a b"><i>Open</i></button><button data-opens="none">No</button>`);
+      document.body.append(at);
+      opened.addEventListener("opened", (e) => heard.push(e.data));
+      let asked = 0, tab = null;
+      globalThis.open = (...a) => { asked += 1; return (tab = real.call(window, ...a)); };
+      const press = (sel) => at.querySelector(sel).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      press("i");
+      const early = asked;
+      await port.fetch("/page/a%20b", { method: "POST", headers: {}, body: new TextEncoder().encode("<title>Kept</title><p>Hallo ü</p>") });
+      globalThis.open = () => { asked += 1; return null; };
+      press("i");
+      const frame = document.createElement("iframe");
+      document.body.append(frame);
+      globalThis.open = () => { asked += 1; return frame.contentWindow; };
+      press("i");
+      press("[data-opens=none]");
+      globalThis.open = real;
+      opened.close();
+      return { early, asked, heard, title: frame.contentDocument.title, words: frame.contentDocument.body.textContent };
+    });
+    eq(r, { early: 0, asked: 2, heard: ["false", "true"], title: "Kept", words: "Hallo ü" }, "kept page");
+  }],
+  ["how far the page is scrolled and what stands at a point are told", "/blank", async (p) => {
+    const r = await p.run(async ({ h }) => {
+      await import("/blood-browser.js");
+      const port = globalThis.__bwPorts.browser, got = [], wait = () => new Promise((ok) => setTimeout(ok, 80));
+      document.body.append(h.div(`<section data-at="one" style="position:absolute;left:0;top:0;width:300px;height:100px"><h2 style="margin:0;height:40px">A   boat</h2></section><div style="height:3000px"></div>`));
+      const s = port.events("/scroll");
+      s.addEventListener("scroll", (e) => got.push(JSON.parse(e.data).y));
+      await wait();
+      const at = JSON.parse(new TextDecoder().decode(await (await port.fetch("/under?at=10,10;10,70", { headers: {} })).arrayBuffer()));
+      scrollTo(0, 500);
+      await wait();
+      s.close();
+      scrollTo(0, 0);
+      await wait();
+      return { got, one: at.filter((x) => x.point === 0).slice(0, 2), two: at.find((x) => x.point === 1) };
+    });
+    eq(r, { got: [0, 500], one: [{ point: 0, tag: "h2", at: "one", text: "A boat", leaf: true }, { point: 0, tag: "section", at: "one", text: "A boat", leaf: false }], two: { point: 1, tag: "section", at: "one", text: "A boat", leaf: false } }, "scroll and under");
+  }],
   ["where the marked elements stand in a board is told, and again when they move", "/blank", async (p) => {
     const r = await p.run(async ({ h }) => {
       await import("/blood-browser.js");

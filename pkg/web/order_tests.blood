@@ -6,6 +6,7 @@ test "words stand in the order of a browser" {
     let sorted = [" z", "_a", "-a", "a", "A", "á", "Á", "a b", "a-b", "aa", "ab", "AB", "äb", "Ab c", "æ", "af", "Ångström"]
     for i in 1..sorted.len() { assert order(sorted[i - 1], sorted[i]) == .Less }
     for i in 0..all.len() { assert order(all[i], all[i]) == .Equal }
+    for a in all { for b in all { assert order_key(a).cmp(order_key(b)) == order(a, b) } }
 }
 
 priv fn rows(keys: [str]) -> Tree {

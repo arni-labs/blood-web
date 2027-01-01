@@ -496,6 +496,10 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
   // A drawing is made in SVG's namespace.
   e.op(1); e.u32(2); e.str("svg"); e.u64(0);
   e.op(4); e.u32(0); e.u32(2);
+  // The attribute alone leaves a film that is added later with its sound on.
+  e.op(1); e.u32(3); e.str("video"); e.u64(0);
+  e.op(8); e.u32(3); e.str("muted"); e.str("");
+  e.op(4); e.u32(0); e.u32(3);
   const mountP = e.done(1);
 
   const clr = makeEnc();
@@ -521,6 +525,7 @@ import { emitTrace, isTracing, loadWasmInstance, mountIsland } from "./blood-cor
   try {
     const root = new FakeNode("div");
     const inst = mountIsland(root, rt, 1, "s");
+    assert.equal(root.childNodes[2].muted, true);
     const tbody = root.childNodes[0];
     assert.equal(tbody.childNodes.length, 2);
     assert.equal(tbody.ns, undefined);

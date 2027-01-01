@@ -30,6 +30,25 @@ pub fn order(a: str, b: str) -> Ordering {
     .Equal
 }
 
+/// Words that stand in that order when they are compared as they are. Keep it beside a name that a long list is sorted by:
+/// `order` reads both names anew for each pair.
+pub fn order_key(s: str) -> str {
+    let all = weights(s)
+    let out = ""
+    for w in all { out.push(hex(w.letter)) }
+    out.push("!")
+    if all.find_index({ w => w.accent != 0 }) is .Some(_) { for w in all { out.push(hex(w.accent)) } }
+    out.push("!")
+    if all.find_index({ w => w.big }) is .Some(_) { for w in all { out.push(if w.big { "1" } else { "0" }) } }
+    out
+}
+
+priv fn hex(n: u32) -> str {
+    let out = ""
+    for shift in 0..6 { let d = ((n >> ((5 - shift) * 4).to_u32()) & 15).to_u64(); out.push("0123456789abcdef"[d..d + 1]) }
+    out
+}
+
 priv fn weights(s: str) -> Vec<Weight> {
     let all: Vec<Weight> = []
     for c: u32 in s.chars() {

@@ -120,6 +120,8 @@ pub struct Track {
     pub kind: str = ""
     /// 0 is the main button, 2 the right one.
     pub button: i64 = 0
+    /// How wide or high the touch is, whichever is more: a fingertip is about 20, a resting palm over 36.
+    pub contact: f64 = 0.0
     /// How large the element is shown.
     pub width: f64 = 0.0
     pub height: f64 = 0.0
@@ -187,6 +189,38 @@ pub fn on_element<M>(mut v: web.View<M>, key: str, send: (move Option<Element>) 
     v.on_fetch(key) { move r =>
         let words = if r is .Ok(reply) { reply.text() } else { "" }
         send(try { std.json.decode<Element>(words)? })
+    }
+}
+
+/// One of the elements that stand at a point. `at` is the nearest around it marked `data-at`, `text` its words, the first
+/// 400 letters, and a `leaf` has no element in it.
+@derive(Eq, Show, std.Json, web.Wire)
+pub struct Under { pub point: i64, pub tag: str, pub at: str, pub text: str, pub leaf: bool }
+
+/// Asks what stands at each of these points of the window, as for what a drawing on the page is about. Its answer comes to
+/// `on_under(key)`: point by point, from the front to the back.
+pub fn ask_under<M>(mut c: web.Cmds<M>, key: str, points: [(f64, f64)]) {
+    let at: Vec<str> = ["$x,$y" for (x, y) in points]
+    c.fetch(key, "port:browser/under?at=${web.percent_encode(std.text.join(at, ";"))}")
+}
+
+pub fn on_under<M>(mut v: web.View<M>, key: str, send: (move Vec<Under>) -> M) {
+    v.on_fetch(key) { move r =>
+        let words = if r is .Ok(reply) { reply.text() } else { "" }
+        send(match try { std.json.decode<Vec<Under>>(words)? } { .Ok(list) => move list, .Err(_) => [] })
+    }
+}
+
+/// How far the page is scrolled, and how large it is with what is out of sight.
+@derive(Copy, Eq, Show, Default, std.Json, web.Wire)
+pub struct Scroll { pub x: f64 = 0.0, pub y: f64 = 0.0, pub full_width: f64 = 0.0, pub full_height: f64 = 0.0 }
+
+/// Says how far the page is scrolled, at once and then once a frame while it moves, while `draw` mentions it. The page is
+/// worked out anew each time, so what can stand in the page, or be `position: sticky`, should.
+pub fn on_scroll<M>(mut v: web.View<M>, send: Scroll -> M) {
+    web.net.events(mut v, "browser:scroll", "port:browser/scroll", events: ["scroll"]) { move ev =>
+        let words = if ev is .Event { data, .. } { data.clone() } else { "" }
+        send(match try { std.json.decode<Scroll>(words)? } { .Ok(s) => s, .Err(_) => Scroll {} })
     }
 }
 
@@ -342,6 +376,19 @@ pub fn copy<M>(mut c: web.Cmds<M>, key: str, text: str) {
 /// Saves `text` as the file `name`. Do it on a press.
 pub fn save<M>(mut c: web.Cmds<M>, key: str, name: str, mime: str, text: str) {
     c.fetch(key, "port:browser/save/${web.percent_encode(name)}?type=${web.percent_encode(mime)}", .{ method: .Post, body: .Text(text.clone()) })
+}
+
+/// Keeps `html`, a whole page, for a button or link marked `data-opens: "<name>"`: a press on it opens the page in a tab of
+/// its own. `on_done(key)` says when it is kept, and `on_opened(name)` how each press went: a browser may be told to
+/// open none.
+pub fn hold_page<M>(mut c: web.Cmds<M>, key: str, name: str, html: str) {
+    c.fetch(key, "port:browser/page/${web.percent_encode(name)}", .{ method: .Post, body: .Text(html.clone()) })
+}
+
+pub fn on_opened<M>(mut v: web.View<M>, name: str, send: bool -> M) {
+    web.net.events(mut v, "browser:opened:$name", "port:browser/opened/${web.percent_encode(name)}", events: ["opened"]) { move ev =>
+        send(if ev is .Event { data, .. } { data == "true" } else { false })
+    }
 }
 
 /// Asks for what the canvas with that id shows, as a `data:` address. `quality` is 0 to 1, for `image/jpeg` and `image/webp`.

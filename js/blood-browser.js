@@ -136,6 +136,21 @@
     setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
 
+  // A browser opens a tab only at the press itself, so the page for it is here before, and the button names it.
+  const pages = new Map(), openers = new Map(); // name -> its text; name -> the streams that hear how it went
+  addEventListener("click", (e) => {
+    const name = e.target.closest?.("[data-opens]")?.dataset.opens, page = pages.get(name);
+    if (page === undefined || e.defaultPrevented) return;
+    const tab = open("", "_blank");
+    let ok = !!tab;
+    try { if (tab) { tab.opener = null; tab.document.open(); tab.document.write(page); tab.document.close(); } } catch { ok = false; tab.close(); }
+    for (const stream of openers.get(name) ?? []) stream.dispatchEvent(new MessageEvent("opened", { data: String(ok) }));
+  });
+  // What stands at each of these points of the window, from the front to the back.
+  const under = (at) => at.split(";").flatMap((p, point) => document.elementsFromPoint(...p.split(",").map(Number)).map((el) => ({
+    point, tag: el.localName, at: el.closest("[data-at]")?.dataset.at ?? "", text: (el.textContent ?? "").slice(0, 4000).replace(/\s+/g, " ").trim().slice(0, 400), leaf: !el.childElementCount,
+  })));
+
   const box = measured("box", (el) => ({ width: el.clientWidth, height: el.clientHeight, full_width: el.scrollWidth, full_height: el.scrollHeight }));
   const places = measured("places", (el) => {
     const from = el.getBoundingClientRect();
@@ -167,10 +182,10 @@
     let frame = 0;
     const spot = (e, r) => ({ x: e.clientX - r.left, y: e.clientY - r.top, pressure: e.pressure }), place = (e) => ({ x: e.clientX, y: e.clientY });
     const tell = (step, id, points) => {
-      const { kind, button, from, at } = held.get(id), { width, height } = el.getBoundingClientRect();
+      const { kind, button, contact, from, at } = held.get(id), { width, height } = el.getBoundingClientRect();
       const on = document.elementsFromPoint(at.x, at.y).map((one) => one.closest("[data-drop]")).find(Boolean), r = on?.getBoundingClientRect();
       const over = on ? { over: on.dataset.drop, over_x: at.x - r.left, over_y: at.y - r.top } : {};
-      stream.dispatchEvent(new MessageEvent("track", { data: JSON.stringify({ step, id, kind, button, width, height, points, moved_x: at.x - from.x, moved_y: at.y - from.y, ...over }) }));
+      stream.dispatchEvent(new MessageEvent("track", { data: JSON.stringify({ step, id, kind, button, contact, width, height, points, moved_x: at.x - from.x, moved_y: at.y - from.y, ...over }) }));
     };
     const flush = () => {
       cancelAnimationFrame(frame);
@@ -183,7 +198,7 @@
       if (inside(e) || (pen && e.pointerType !== "pen")) return;
       if (pen) e.preventDefault();
       flush();
-      held.set(e.pointerId, { kind: e.pointerType, button: e.button, from: place(e), at: place(e) });
+      held.set(e.pointerId, { kind: e.pointerType, button: e.button, contact: Math.max(e.width, e.height) || 0, from: place(e), at: place(e) });
       try { el.setPointerCapture(e.pointerId); } catch { /* it has ended already */ }
       tell("Down", e.pointerId, [spot(e, el.getBoundingClientRect())]);
     };
@@ -375,6 +390,8 @@
         return text("", el ? 200 : 404);
       }
       if (what === "unselect") { getSelection()?.removeAllRanges(); return text(""); }
+      if (what === "under") return json(under(q.get("at")));
+      if (what === "page") { pages.set(name, words(body)); return text(""); }
       if (what === "element") {
         const el = document.getElementById(name), r = el?.getBoundingClientRect();
         return el ? text(JSON.stringify({ x: r.left, y: r.top, width: r.width, height: r.height, text: el.textContent })) : text("", 404);
@@ -433,6 +450,27 @@
         calm.addEventListener("change", tell);
         queueMicrotask(tell);
         stream.close = () => { set.disconnect(); calm.removeEventListener("change", tell); };
+        return stream;
+      }
+      if (pathname.startsWith("/opened/")) {
+        const name = decodeURIComponent(pathname.slice(8)), all = openers.get(name) ?? new Set();
+        openers.set(name, all.add(stream));
+        stream.close = () => all.delete(stream);
+        return stream;
+      }
+      if (pathname === "/scroll") {
+        let last = "", frame = 0;
+        const d = document.documentElement;
+        const tell = () => {
+          frame = 0;
+          const now = JSON.stringify({ x: scrollX, y: scrollY, full_width: d.scrollWidth, full_height: d.scrollHeight });
+          if (now !== last) stream.dispatchEvent(new MessageEvent("scroll", { data: (last = now) }));
+        };
+        const soon = () => { frame ||= requestAnimationFrame(tell); }, size = new ResizeObserver(soon);
+        addEventListener("scroll", soon, { passive: true });
+        size.observe(document.body);
+        queueMicrotask(tell);
+        stream.close = () => { cancelAnimationFrame(frame); removeEventListener("scroll", soon); size.disconnect(); };
         return stream;
       }
       if (pathname === "/dictation") { stream.close = dictate(stream); return stream; }
