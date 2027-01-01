@@ -106,7 +106,11 @@ pub fn Host.why<M>(h: Host, mut c: web.Cmds<M>, key: str, thing: str, id: str, n
 }
 
 pub fn on_why<M>(mut v: web.View<M>, key: str, send: (move str) -> M) {
-    v.on_fetch(key) { move r => send(if r is .Ok(reply) { try { std.json.decode<str>(reply.text())? } ?? "" } else { "" }) }
+    v.on_fetch(key) { move r =>
+        let .Ok(reply) = r else { return send("") }
+        let why: Option<str> = try { std.json.decode<str>(reply.text())? }
+        send(why ?? "")
+    }
 }
 
 // ── What a move would lead to ────────────────────────────────────────────────
