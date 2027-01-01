@@ -1,0 +1,12 @@
+Package {
+    name: "overdrive_build"
+    src: "."
+    entry: "overdrive_build.main"
+    caps: [.Fs, .Stdio, .Env]
+    test_caps: []
+    deps: [
+        Dep { name: "overdrive" }
+        Dep { name: "game3d" }
+        Dep { name: "unikon_page", caps: [.Fs, .Stdio, .Env] }
+    ]
+}

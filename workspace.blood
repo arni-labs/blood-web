@@ -21,6 +21,8 @@ Workspace {
         "examples/landing",
         "examples/sunspire-3d",
         "examples/sunspire-3d/build",
+        "examples/overdrive-hangar",
+        "examples/overdrive-hangar/build",
         "examples/lost-in-kona",
         "examples/lost-in-kona/build",
         "examples/lost-in-kona/bake",

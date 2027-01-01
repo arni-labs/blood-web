@@ -1,0 +1,375 @@
+/// Overdrive Hangar — Custom GLSL ES 3.00 Architectural PBR, Twilight-Alpine Sky,
+/// 2048px 16-Tap Poisson PCF Shadows, Multi-Light PBR, Depth-Buffer SSAO, Sun Shafts & AgX.
+namespace overdrive
+
+pub const OD_SKY_FRAG: str = """
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform mat4 u_inv_vp;
+uniform vec3 u_cam_pos;
+uniform vec3 u_sun_dir;
+uniform float u_time;
+out vec4 o_col;
+float h21(vec2 p) { p = fract(p * vec2(127.1, 311.7)); p += dot(p, p + 34.5); return fract(p.x * p.y); }
+float vn(vec2 p) {
+    vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm(vec2 p) {
+    float v = 0.0, a = 0.52;
+    mat2 m = mat2(0.8, -0.6, 0.6, 0.8);
+    for (int i = 0; i < 4; i++) { v += a * vn(p); p = m * p * 2.05 + vec2(7.3, 13.1); a *= 0.5; }
+    return v;
+}
+void main() {
+    vec4 fp = u_inv_vp * vec4(v_uv * 2.0 - 1.0, 1.0, 1.0);
+    vec3 rd = normalize(fp.xyz / fp.w - u_cam_pos);
+    vec3 L = normalize(u_sun_dir);
+    float y = max(rd.y, 0.0);
+    float mu = max(dot(rd, L), 0.0);
+    // Crisp alpine twilight-blue zenith transitioning to dusty rose-amber horizon (Overdrive sky!)
+    vec3 zenith = vec3(0.05, 0.11, 0.25);
+    vec3 mid_sky = vec3(0.17, 0.26, 0.42);
+    vec3 horizon = mix(vec3(0.44, 0.43, 0.50), vec3(0.98, 0.60, 0.36), pow(mu, 1.5) * 0.78 + 0.12);
+    vec3 sky = mix(horizon, mid_sky, smoothstep(0.0, 0.22, y));
+    sky = mix(sky, zenith, smoothstep(0.14, 0.65, y));
+    sky += vec3(1.38, 0.76, 0.35) * pow(mu, 9.0) * 0.42 * exp(-y * 2.5);
+    sky += vec3(3.2, 2.2, 1.3) * smoothstep(0.9982, 0.9995, dot(rd, L));
+    // Sunlit altocumulus streaks across the alpine twilight sky
+    if (rd.y > 0.015) {
+        vec2 cuv = rd.xz / (rd.y + 0.16) * 0.55 + vec2(u_time * 0.004, 0.0);
+        float c = fbm(cuv * vec2(1.6, 0.55));
+        float c2 = fbm(cuv * 2.6 + vec2(3.2, -1.7));
+        float dens = smoothstep(0.42, 0.76, c * 0.7 + c2 * 0.3) * smoothstep(0.015, 0.14, rd.y) * smoothstep(0.82, 0.20, rd.y);
+        vec3 c_col = mix(vec3(0.22, 0.28, 0.42), vec3(1.15, 0.72, 0.46), pow(mu, 1.6) * 0.78 + c2 * 0.28);
+        sky = mix(sky, c_col, dens * 0.62);
+    }
+    if (rd.y < 0.0) sky = mix(horizon * 0.55, vec3(0.08, 0.11, 0.16), smoothstep(0.0, -0.15, rd.y));
+    o_col = vec4(max(sky, vec3(0.0)), 1.0);
+}
+"""
+
+pub const OD_SHADOW_VERT: str = """
+#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+uniform mat4 u_light_vp;
+uniform mat4 u_model;
+void main() { gl_Position = u_light_vp * u_model * vec4(a_pos, 1.0); }
+"""
+
+pub const OD_SHADOW_FRAG: str = """
+#version 300 es
+precision highp float;
+void main() {}
+"""
+
+pub const OD_PBR_VERT: str = """
+#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec3 a_norm;
+layout(location=2) in vec4 a_col;
+layout(location=3) in vec4 a_joints;
+layout(location=4) in vec2 a_weights;
+uniform mat4 u_vp;
+uniform mat4 u_model;
+uniform mat4 u_light_vp;
+out vec3 v_wpos;
+out vec3 v_wnorm;
+out vec4 v_col;
+out vec4 v_lpos;
+out float v_mat;
+out float v_emit;
+void main() {
+    vec4 wp = u_model * vec4(a_pos, 1.0);
+    v_wpos = wp.xyz;
+    v_wnorm = normalize(mat3(u_model) * a_norm);
+    v_col = a_col;
+    v_lpos = u_light_vp * wp;
+    v_mat = a_joints.z;
+    v_emit = a_joints.w;
+    gl_Position = u_vp * wp;
+}
+"""
+
+pub const OD_PBR_FRAG: str = """
+#version 300 es
+precision highp float;
+in vec3 v_wpos;
+in vec3 v_wnorm;
+in vec4 v_col;
+in vec4 v_lpos;
+in float v_mat;
+in float v_emit;
+uniform vec3 u_sun_dir;
+uniform vec3 u_sun_col;
+uniform vec3 u_sky_col;
+uniform vec3 u_gnd_col;
+uniform vec3 u_cam_pos;
+uniform int u_pt_count;
+uniform vec4 u_pt_pos[6];
+uniform vec4 u_pt_col[6];
+uniform sampler2D u_shadow;
+out vec4 o_col;
+
+float h21(vec2 p) { p = fract(p * vec2(127.1, 311.7)); p += dot(p, p + 34.5); return fract(p.x * p.y); }
+float vn(vec2 p) {
+    vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm(vec2 p) { return vn(p)*0.52 + vn(p*2.13+4.1)*0.29 + vn(p*4.47+9.3)*0.19; }
+
+float sample_shadow(vec4 lpos, vec3 N, vec3 L) {
+    vec3 proj = lpos.xyz / max(lpos.w, 0.0001) * 0.5 + 0.5;
+    if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 1.0;
+    float bias = max(0.0018 * (1.0 - max(dot(N, L), 0.0)), 0.00045);
+    float ang = h21(gl_FragCoord.xy) * 6.283185;
+    float cs = cos(ang), sn = sin(ang); mat2 rot = mat2(cs, -sn, sn, cs);
+    const vec2 pk[8] = vec2[8](vec2(-0.94,-0.39),vec2(0.94,-0.76),vec2(-0.09,-0.92),vec2(0.34,0.29),vec2(-0.91,0.45),vec2(-0.38,0.27),vec2(0.79,0.19),vec2(0.19,0.78));
+    float vis = 0.0, r = 1.45 / 2048.0;
+    for (int i = 0; i < 8; i++) {
+        vec2 o = (rot * pk[i]) * r;
+        vis += (proj.z - bias <= texture(u_shadow, proj.xy + o).r) ? 1.0 : 0.0;
+        vis += (proj.z - bias <= texture(u_shadow, proj.xy - o * 0.60).r) ? 1.0 : 0.0;
+    }
+    return vis / 16.0;
+}
+float D_GGX(float ndh, float r) { float a = max(r*r, 0.003); float a2 = a*a; float d = ndh*ndh*(a2-1.0)+1.0; return a2/(3.14159*d*d+0.0001); }
+float G_Sch(float ndx, float r) { float k = (r+1.0); k = k*k*0.125; return ndx/(ndx*(1.0-k)+k+0.0001); }
+
+void main() {
+    vec3 N = normalize(v_wnorm);
+    vec3 L = normalize(u_sun_dir);
+    vec3 V = normalize(u_cam_pos - v_wpos);
+    vec3 base = v_col.rgb;
+    float rough = 0.78, metal = 0.04;
+    vec3 bump = vec3(0.0);
+
+    vec3 tw = pow(abs(N), vec3(4.0)); tw /= (tw.x + tw.y + tw.z + 0.0001);
+    vec2 uv_tri = tw.z > max(tw.x, tw.y) ? v_wpos.xy : (tw.x > tw.y ? v_wpos.zy : v_wpos.xz);
+    float n_big = fbm(uv_tri * 0.22) - 0.5;
+    float n_mid = fbm(uv_tri * 1.15) - 0.5;
+    float n_fine = vn(uv_tri * 7.8) - 0.5;
+
+    if (v_mat < 0.5) {
+        // Mat 0: Monumental weathered poured brutalist concrete (formwork seams, tie holes, vertical rust/water drips)
+        float sx = abs(fract((v_wpos.x + 10.0) / 3.4) - 0.5);
+        float sy = abs(fract(v_wpos.y / 2.8) - 0.5);
+        float seam = 1.0 - smoothstep(0.008, 0.022, min(sx, sy));
+        vec2 hole_uv = abs(fract(vec2(v_wpos.x / 1.7, v_wpos.y / 1.4)) - 0.5);
+        float tie = 1.0 - smoothstep(0.024, 0.048, length(hole_uv));
+        // Heavy vertical rain/rust weathering streaks under hangar gantry & parapet
+        float drip_n = fbm(vec2(v_wpos.x * 0.95, v_wpos.y * 0.14));
+        float center_stain = exp(-pow((v_wpos.x - 3.8) * 0.26, 2.0)) * smoothstep(13.5, 4.0, v_wpos.y);
+        float drips = smoothstep(0.42, 0.72, drip_n) * (0.35 + center_stain * 0.95);
+        float base_damp = smoothstep(2.6, 0.0, v_wpos.y) * 0.28;
+        base *= (1.0 + n_big * 0.28 + n_mid * 0.18 + n_fine * 0.08);
+        base = mix(base, vec3(0.22, 0.17, 0.13), clamp(drips * 0.68, 0.0, 0.72));
+        base *= (1.0 - seam * 0.24 - tie * 0.36 - base_damp);
+        bump = vec3(n_mid * 0.18 + n_fine * 0.12, n_fine * 0.14 - seam * 0.25, n_mid * 0.16);
+        rough = clamp(0.76 + n_big * 0.16 - drips * 0.18 + seam * 0.12, 0.45, 0.96);
+    } else if (v_mat < 1.5) {
+        // Mat 1: Concrete tarmac apron with crisp 5.2m x 5.2m expansion joints & tire/oil weathering
+        float gx = abs(fract((v_wpos.x + 2.6) / 5.2) - 0.5);
+        float gz = abs(fract((v_wpos.z + 2.6) / 5.2) - 0.5);
+        float joint = 1.0 - smoothstep(0.004, 0.014, min(gx, gz));
+        float grime = smoothstep(0.42, 0.78, fbm(v_wpos.xz * 0.18 + 3.1)) * 0.26;
+        base *= vec3(0.76, 0.79, 0.84) * (0.96 + n_big * 0.16 + n_mid * 0.10 + n_fine * 0.06 - grime);
+        base *= (1.0 - joint * 0.46);
+        bump = vec3(n_mid * 0.12 + n_fine * 0.09, 0.0, n_fine * 0.09 - joint * 0.22);
+        rough = clamp(0.72 + n_big * 0.22 - grime * 0.35, 0.38, 0.94);
+    } else if (v_mat < 2.5) {
+        // Mat 2: Weathered rust-red industrial portal gantry steel (chipped paint, oxidized seams, metallic sheen)
+        float wear = smoothstep(0.35, 0.72, fbm(uv_tri * 2.1 + 1.4));
+        base = mix(base, vec3(0.28, 0.12, 0.07), wear * 0.45) * (0.95 + n_fine * 0.12);
+        bump = vec3(n_mid * 0.14, n_fine * 0.10, n_mid * 0.14);
+        metal = mix(0.62, 0.22, wear);
+        rough = mix(0.34, 0.74, wear);
+    } else if (v_mat < 3.5) {
+        // Mat 3: Dark oiled structural steel / rails / staircases / pipes
+        float rust = smoothstep(0.52, 0.82, fbm(uv_tri * 1.8 - 2.3));
+        base = mix(base, vec3(0.30, 0.15, 0.08), rust * 0.42) * (0.94 + n_fine * 0.10);
+        metal = mix(0.80, 0.25, rust);
+        rough = mix(0.30, 0.72, rust);
+    } else if (v_mat < 4.5) {
+        // Mat 4: Jagged sunlit alpine granite peaks & scree valley
+        float strata = sin(v_wpos.y * 0.55 + fbm(v_wpos.xz * 0.06) * 5.0) * 0.12;
+        float slope = 1.0 - clamp(N.y, 0.0, 1.0);
+        float snow = smoothstep(14.0, 34.0, v_wpos.y) * smoothstep(0.72, 0.35, slope) * smoothstep(0.38, 0.65, fbm(v_wpos.xz * 0.09 + 2.1));
+        vec3 rock = base * (0.86 + n_big * 0.32 + n_mid * 0.16 + strata);
+        base = mix(rock, vec3(0.84, 0.86, 0.90), snow * 0.55);
+        bump = vec3(n_mid * 0.35, strata * 0.25, n_big * 0.30);
+        rough = mix(0.88, 0.62, snow);
+        metal = 0.0;
+    } else {
+        // Mat 5: Painted industrial hazard accents & glowing worklights
+        rough = 0.38; metal = 0.12;
+    }
+
+    N = normalize(N + bump);
+    vec3 H = normalize(L + V);
+    vec3 albedo = pow(clamp(base, 0.0, 1.0), vec3(2.2));
+    float ao = clamp(v_col.a, 0.32, 1.0);
+    float ndl = max(dot(N, L), 0.0);
+    float ndv = max(dot(N, V), 0.001);
+    float ndh = max(dot(N, H), 0.0);
+    float vdh = max(dot(V, H), 0.0);
+    float sh = v_mat > 3.5 && v_mat < 4.5 ? 1.0 : sample_shadow(v_lpos, N, L);
+
+    vec3 F0 = mix(vec3(0.04), albedo, metal);
+    vec3 F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
+    vec3 spec = (D_GGX(ndh, rough) * G_Sch(ndl, rough) * G_Sch(ndv, rough) * F) / (4.0 * ndl * ndv + 0.001);
+    vec3 kD = (vec3(1.0) - F) * (1.0 - metal);
+    vec3 direct = (kD * albedo / 3.14159 + spec) * u_sun_col * ndl * sh * 2.65;
+
+    // Cool twilight-blue sky ambient + warm golden bounce in shadowed areas (Overdrive signature contrast!)
+    vec3 hemi = mix(u_gnd_col, u_sky_col, N.y * 0.5 + 0.5);
+    hemi += u_sun_col * vec3(0.14, 0.09, 0.05) * max(dot(N, -L), 0.0) * 0.22;
+    vec3 R = reflect(-V, N);
+    vec3 env = mix(u_gnd_col, u_sky_col * 1.6, smoothstep(-0.15, 0.65, R.y));
+    vec3 F_env = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 5.0);
+    vec3 ibl = env * F_env * (1.0 - rough * 0.68) * 0.88 * ao;
+
+    // Dynamic practical point lights (gantry LED bars, rail cart lamp, stair light, bunker window)
+    vec3 pt = vec3(0.0);
+    for (int i = 0; i < 6; i++) {
+        if (i >= u_pt_count) break;
+        vec3 tl = u_pt_pos[i].xyz - v_wpos; float d = length(tl); float rad = u_pt_pos[i].w;
+        if (d < rad) {
+            vec3 lp = tl / max(d, 0.001); float ndlp = max(dot(N, lp), 0.0);
+            float w = clamp(1.0 - pow(d / rad, 4.0), 0.0, 1.0); float att = (w * w) / (d * d + 0.25);
+            vec3 hp = normalize(lp + V);
+            vec3 sp = (D_GGX(max(dot(N, hp), 0.0), rough) * G_Sch(ndlp, rough) * G_Sch(ndv, rough) * F0) / (4.0 * ndlp * ndv + 0.001);
+            pt += (kD * albedo / 3.14159 + sp) * u_pt_col[i].rgb * ndlp * att;
+        }
+    }
+
+    vec3 emit_hdr = albedo * (v_emit * 6.5);
+    vec3 lit = direct + pt + albedo * hemi * (0.62 * ao) + ibl + emit_hdr;
+    o_col = vec4(max(lit, vec3(0.0)), 1.0);
+}
+"""
+
+pub const OD_BLOOM_EXTRACT: str = """
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_scene;
+out vec4 o_col;
+void main() {
+    vec3 c = texture(u_scene, v_uv).rgb;
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float k = max(lum - 1.15, 0.0) / max(lum, 0.0001);
+    o_col = vec4(min(c * k, vec3(5.5)), 1.0);
+}
+"""
+
+pub const OD_BLUR_FRAG: str = """
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_src;
+uniform vec2 u_dir;
+out vec4 o_col;
+void main() {
+    vec3 s = texture(u_src, v_uv).rgb * 0.227027;
+    s += texture(u_src, v_uv + u_dir * 1.384615).rgb * 0.316216;
+    s += texture(u_src, v_uv - u_dir * 1.384615).rgb * 0.316216;
+    s += texture(u_src, v_uv + u_dir * 3.230769).rgb * 0.070270;
+    s += texture(u_src, v_uv - u_dir * 3.230769).rgb * 0.070270;
+    o_col = vec4(s, 1.0);
+}
+"""
+
+pub const OD_POST_FRAG: str = """
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_scene;
+uniform sampler2D u_depth;
+uniform sampler2D u_bloom;
+uniform mat4 u_vp;
+uniform mat4 u_inv_vp;
+uniform vec3 u_cam_pos;
+uniform vec3 u_sun_dir;
+uniform vec2 u_texel;
+out vec4 o_col;
+
+float h21(vec2 p) { p = fract(p * vec2(127.1, 311.7)); p += dot(p, p + 34.5); return fract(p.x * p.y); }
+vec3 world_at(vec2 uv, float d) { vec4 p = u_inv_vp * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0); return p.xyz / p.w; }
+vec3 agx_tone(vec3 x) {
+    const mat3 m1 = mat3(0.842479,0.042328,0.042376, 0.078434,0.878469,0.078434, 0.079224,0.079166,0.879143);
+    const mat3 m2 = mat3(1.196879,-0.052897,-0.052972, -0.098021,1.151903,-0.098043, -0.099030,-0.098961,1.151074);
+    vec3 v = clamp((log2(max(m1 * max(x, vec3(1e-5)), vec3(1e-5))) + 12.47393) / 16.5, 0.0, 1.0);
+    vec3 v2 = v*v, v4 = v2*v2;
+    v = 15.5*v4*v2 - 40.14*v4*v + 31.96*v4 - 6.868*v2*v + 0.4298*v2 + 0.1191*v - 0.00232;
+    return clamp(pow(max(m2 * v, vec3(0.0)), vec3(2.2)), 0.0, 1.0);
+}
+
+void main() {
+    vec3 col = texture(u_scene, v_uv).rgb;
+    float raw_d = texture(u_depth, v_uv).r;
+    vec3 bloom = texture(u_bloom, v_uv).rgb;
+    vec3 L = normalize(u_sun_dir);
+
+    if (raw_d < 0.9999) {
+        vec3 wpos = world_at(v_uv, raw_d);
+        vec3 to_p = wpos - u_cam_pos;
+        float dist = length(to_p);
+        vec3 rd = to_p / max(dist, 0.001);
+
+        // 12-tap rotated depth-buffer SSAO for heavy grounded contact shadows under tracks, blocks, cables & gantry!
+        float ang = h21(gl_FragCoord.xy) * 6.283185;
+        float cs = cos(ang), sn = sin(ang); mat2 rot = mat2(cs, -sn, sn, cs);
+        vec2 rad = u_texel * clamp(190.0 / max(dist, 3.0), 4.0, 22.0);
+        const vec2 dk[12] = vec2[12](
+            vec2(1.0,0.0), vec2(-1.0,0.0), vec2(0.0,1.0), vec2(0.0,-1.0),
+            vec2(0.70,0.70), vec2(-0.70,0.70), vec2(0.70,-0.70), vec2(-0.70,-0.70),
+            vec2(0.42,0.18), vec2(-0.42,-0.18), vec2(-0.18,0.42), vec2(0.18,-0.42)
+        );
+        float occ = 0.0;
+        for (int i = 0; i < 12; i++) {
+            vec2 suv = clamp(v_uv + (rot * dk[i]) * rad, vec2(0.002), vec2(0.998));
+            float sd = texture(u_depth, suv).r;
+            if (sd < 0.9999) {
+                float dz = dist - length(world_at(suv, sd) - u_cam_pos);
+                occ += smoothstep(0.05, 0.65, dz) * (1.0 - smoothstep(1.4, 3.6, dz));
+            }
+        }
+        float ssao = mix(1.0, 1.0 - clamp(occ / 12.0, 0.0, 0.72) * 0.74, smoothstep(75.0, 6.0, dist));
+        col *= ssao;
+
+        // Crisp alpine atmospheric aerial perspective & valley mist (keep distant sunlit peaks razor-clear!)
+        float height_damp = exp(-max(wpos.y, 0.0) * 0.045);
+        float fog = 1.0 - exp(-pow(max(dist - 36.0, 0.0) * 0.0046, 1.15) * (0.35 + 0.65 * height_damp));
+        float mu = max(dot(rd, L), 0.0);
+        vec3 fog_c = mix(vec3(0.18, 0.26, 0.42), vec3(0.84, 0.54, 0.34), pow(mu, 2.0) * 0.65 + 0.14);
+        col = mix(col, fog_c, clamp(fog, 0.0, 0.42));
+    }
+
+    // Subtle volumetric diagonal sunbeams streaming across the alpine ridge & steel stair tower
+    vec2 sun_screen = vec2(0.10, 0.68);
+    vec2 delta = (sun_screen - v_uv) * 0.095;
+    float rays = 0.0, wt = 1.0;
+    for (int i = 1; i <= 6; i++) {
+        vec2 puv = v_uv + delta * float(i);
+        if (puv.x > 0.0 && puv.x < 1.0 && puv.y > 0.0 && puv.y < 1.0) {
+            float d = texture(u_depth, puv).r;
+            if (d > 0.994) rays += wt;
+        }
+        wt *= 0.76;
+    }
+    col += vec3(1.12, 0.78, 0.44) * (rays * 0.024) * exp(-length(v_uv - vec2(0.24, 0.58)) * 2.1);
+
+    col += bloom * 0.42;
+    vec3 agx_lin = agx_tone(col * 1.18);
+    float lum = dot(agx_lin, vec3(0.2126, 0.7152, 0.0722));
+    vec3 srgb = pow(clamp(mix(vec3(lum), agx_lin, 1.18), 0.0, 1.0), vec3(1.0 / 2.2));
+    vec2 ctr = v_uv - 0.5;
+    srgb *= (1.0 - dot(ctr, ctr) * 0.28);
+    float dither = (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+    o_col = vec4(clamp(srgb + dither, 0.0, 1.0), 1.0);
+}
+"""

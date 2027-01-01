@@ -1,0 +1,305 @@
+/// Overdrive Hangar — 100% Pure-Blood WebGL2 `v0.6.0` Visual Benchmark App.
+/// Combines:
+///   1. Full glTF 2.0 `.glb` loader (`parse_glb_scene` / `upload_glb_scene` + embedded PNG PBR textures)
+///   2. 2048x2048 texel-snapped `ShadowMap` + 16-tap rotated Poisson PCF shadows
+///   3. 5 dynamic practical `PointLight`s + cool-sky / warm-bounce metallic IBL
+///   4. 12-tap depth-buffer SSAO + separable HDR bloom + volumetric sunbeams + AgX Punchy tone mapping
+namespace overdrive
+
+priv const PROG_SKY: u32 = 101u32
+priv const PROG_SHADOW: u32 = 102u32
+priv const PROG_PBR: u32 = 103u32
+priv const PROG_GLB_PBR: u32 = 104u32
+priv const PROG_GLB_SH: u32 = 105u32
+priv const PROG_BLOOM_EX: u32 = 106u32
+priv const PROG_BLUR: u32 = 107u32
+priv const PROG_POST: u32 = 108u32
+
+priv const FBO_SCENE: u32 = 101u32
+priv const TEX_SCENE_COL: u32 = 101u32
+priv const TEX_SCENE_DEPTH: u32 = 102u32
+priv const FBO_BLOOM_A: u32 = 102u32
+priv const TEX_BLOOM_A: u32 = 103u32
+priv const FBO_BLOOM_B: u32 = 103u32
+priv const TEX_BLOOM_B: u32 = 104u32
+
+priv const MESH_WORLD: u32 = 101u32
+priv const GLB_BASE: u32 = 200u32
+
+@derive(Eq, Show, Default, web.Wire)
+pub struct Props {
+    pub host: unikon.Host = .Kit
+}
+
+@derive(Eq, Show, web.Wire)
+pub struct State {
+    pub host: unikon.Host = .Kit
+    pub cam_preset: u32 = 0u32
+    pub cam_eye: game3d.Vec3 = game3d.Vec3 { x: -13.6f32, y: 4.15f32, z: 16.4f32 }
+    pub cam_tgt: game3d.Vec3 = game3d.Vec3 { x: -0.2f32, y: 7.2f32, z: -9.8f32 }
+    pub yaw_off: f32 = 0.0f32
+    pub pitch_off: f32 = 0.0f32
+    pub sun_dusk: bool = false
+    pub elapsed: f32 = 0.0f32
+    pub world_icount: u32 = 0u32
+    pub glb: game3d.GlbGpuAsset = game3d.GlbGpuAsset {}
+    pub shadow: game3d.ShadowMap = game3d.ShadowMap.new(120u32, 120u32, 2048u32, 24.0f32)
+    pub gpu_ready: bool = false
+    pub dragging: bool = false
+    pub last_px: f32 = 0.0f32
+    pub last_py: f32 = 0.0f32
+}
+
+impl Default for State {
+    fn default() -> State { init(Props {}) }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    Preset(u32)
+    ToggleSun
+    DragStart(f32, f32)
+    DragMove(f32, f32)
+    DragEnd
+}
+
+pub fn init(move p: Props) -> State {
+    State { host: move p.host }
+}
+
+priv fn apply_preset(mut s: State, idx: u32) {
+    s.cam_preset = idx
+    s.yaw_off = 0.0f32
+    s.pitch_off = 0.0f32
+    if idx == 0u32 {
+        // 1. Hero Overdrive View (matches gsimone_overdrive.jpg framing!)
+        s.cam_eye = game3d.vec3(-13.6f32, 4.15f32, 16.4f32)
+        s.cam_tgt = game3d.vec3(-0.2f32, 7.2f32, -9.8f32)
+    } else if idx == 1u32 {
+        // 2. Gantry & Wall Lattice Shadow Close-Up
+        s.cam_eye = game3d.vec3(-5.2f32, 5.2f32, 5.8f32)
+        s.cam_tgt = game3d.vec3(5.4f32, 8.8f32, -11.8f32)
+    } else if idx == 2u32 {
+        // 3. Rail Cart, GLB Cable Drum & Switchgear Cabinets
+        s.cam_eye = game3d.vec3(-2.8f32, 2.65f32, 10.6f32)
+        s.cam_tgt = game3d.vec3(3.4f32, 1.35f32, 1.8f32)
+    } else {
+        // 4. Elevated Overview with Alpine Peaks
+        s.cam_eye = game3d.vec3(-18.0f32, 11.5f32, 18.5f32)
+        s.cam_tgt = game3d.vec3(1.5f32, 6.2f32, -10.0f32)
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
+    match msg {
+        .Preset(idx) => { apply_preset(mut s, idx) },
+        .ToggleSun => { s.sun_dusk = !s.sun_dusk },
+        .DragStart(x, y) => { s.dragging = true; s.last_px = x; s.last_py = y; c.skip_draw() },
+        .DragMove(x, y) => {
+            if s.dragging {
+                s.yaw_off -= (x - s.last_px) * 0.0045f32
+                s.pitch_off = game3d.clampf(s.pitch_off + (y - s.last_py) * 0.0032f32, -0.35f32, 0.45f32)
+                s.last_px = x; s.last_py = y
+            }
+            c.skip_draw()
+        },
+        .DragEnd => { s.dragging = false; c.skip_draw() },
+    }
+}
+
+priv fn build_point_lights() -> Vec<game3d.PointLight> {
+    [
+        // 2 crisp cool-white LED work-bars mounted under the portal gantry top girder
+        game3d.PointLight { pos: game3d.vec3(0.55f32, 14.8f32, -8.2f32), color: game3d.vec3(3.2f32, 3.6f32, 4.2f32), radius: 11.5f32 },
+        game3d.PointLight { pos: game3d.vec3(7.45f32, 14.8f32, -8.2f32), color: game3d.vec3(3.2f32, 3.6f32, 4.2f32), radius: 11.5f32 },
+        // Warm amber work-lamp on the rail service cart
+        game3d.PointLight { pos: game3d.vec3(-5.1f32, 2.35f32, 0.2f32), color: game3d.vec3(4.5f32, 2.9f32, 1.0f32), radius: 10.5f32 },
+        // Warm interior amber spill from the left concrete guard bunker window
+        game3d.PointLight { pos: game3d.vec3(-12.9f32, 1.95f32, -9.6f32), color: game3d.vec3(4.2f32, 2.2f32, 0.7f32), radius: 11.0f32 },
+        // Warm landing beacon on the left steel stair tower
+        game3d.PointLight { pos: game3d.vec3(-5.1f32, 5.4f32, -8.6f32), color: game3d.vec3(3.4f32, 2.1f32, 0.85f32), radius: 9.0f32 },
+    ]
+}
+
+priv fn orbited_eye(s: State) -> game3d.Vec3 {
+    let rel = s.cam_eye.sub(s.cam_tgt)
+    let cy = std.f32.cos(s.yaw_off); let sy = std.f32.sin(s.yaw_off)
+    let rx = rel.x * cy - rel.z * sy
+    let rz = rel.x * sy + rel.z * cy
+    let ry = game3d.maxf(1.2f32, rel.y + s.pitch_off * 14.0f32)
+    s.cam_tgt.add(game3d.vec3(rx, ry, rz))
+}
+
+pub fn on_frame(mut s: State, fi: web.FrameInfo, mut c: web.Cmds<Msg>) -> bool {
+    let dt = game3d.clampf(fi.dt, 0.004f32, 0.05f32)
+    s.elapsed += dt
+    let g = web.GpuBuf.new()
+    if !s.gpu_ready {
+        s.gpu_ready = true
+        g.create_frag_program(PROG_SKY, OD_SKY_FRAG)
+        g.create_program(PROG_SHADOW, OD_SHADOW_VERT, OD_SHADOW_FRAG)
+        g.create_program(PROG_PBR, OD_PBR_VERT, OD_PBR_FRAG)
+        game3d.init_pbr_glb_programs(mut g, PROG_GLB_PBR, PROG_GLB_SH)
+        g.create_frag_program(PROG_BLOOM_EX, OD_BLOOM_EXTRACT)
+        g.create_frag_program(PROG_BLUR, OD_BLUR_FRAG)
+        g.create_frag_program(PROG_POST, OD_POST_FRAG)
+        let wm = build_overdrive_world_mesh()
+        s.world_icount = wm.index_count
+        game3d.upload_mesh(mut g, MESH_WORLD, wm)
+        match game3d.parse_glb_scene(overdrive_equipment_glb_bytes()) {
+            .Ok(sc) => { s.glb = game3d.upload_glb_scene(mut g, sc, GLB_BASE) },
+            .Err(_) => {},
+        }
+    }
+
+    let vw = if fi.width > 1.0f32 { fi.width } else { 1280.0f32 }
+    let vh = if fi.height > 1.0f32 { fi.height } else { 720.0f32 }
+    let dpr = if fi.dpr > 0.5f32 { fi.dpr } else { 1.0f32 }
+    let eff_dpr = game3d.minf(game3d.maxf(dpr, 1.4f32), 1.75f32)
+    let pw = (vw * eff_dpr + 0.5f32).to_i64().to_u32()
+    let ph = (vh * eff_dpr + 0.5f32).to_i64().to_u32()
+    let bw = pw / 4u32
+    let bh = ph / 4u32
+
+    // Low golden-hour sun from left-front casting razor-sharp pierced gantry shadow across hangar wall!
+    let sun_dir = if s.sun_dusk {
+        game3d.vec3(-0.86f32, 0.17f32, 0.48f32).norm()
+    } else {
+        game3d.vec3(-0.82f32, 0.25f32, 0.51f32).norm()
+    }
+    let sun_col = if s.sun_dusk { game3d.vec3(4.2f32, 1.85f32, 0.78f32) } else { game3d.vec3(3.95f32, 2.48f32, 1.42f32) }
+    let sky_col = if s.sun_dusk { game3d.vec3(0.12f32, 0.22f32, 0.44f32) } else { game3d.vec3(0.17f32, 0.31f32, 0.55f32) }
+    let gnd_col = game3d.vec3(0.20f32, 0.18f32, 0.17f32)
+
+    let eye = orbited_eye(s)
+    let aspect = if vh > 1.0f32 { vw / vh } else { 1.777f32 }
+    let vp = game3d.Mat4.perspective(0.84f32, aspect, 0.35f32, 340.0f32).mul(game3d.Mat4.look_at(eye, s.cam_tgt, game3d.Vec3.up()))
+    let inv_vp = vp.invert()
+    let ident = game3d.Mat4.ident()
+
+    // ── Pass 1: 2048x2048 Texel-Snapped Directional Shadow Map (World + GLB Equipment) ──
+    let light_vp = s.shadow.begin(mut g, game3d.vec3(2.8f32, 6.2f32, -5.5f32), sun_dir)
+    g.use_program(PROG_SHADOW)
+    g.uniform_mat4("u_light_vp", light_vp.m)
+    g.uniform_mat4("u_model", ident.m)
+    g.bind_attrib(MESH_WORLD, 0u32, 3u32, game3d.VERTEX_STRIDE_BYTES, 0u32)
+    g.draw_elements(web.GPU_TRIANGLES, MESH_WORLD, s.world_icount, true, 0u32)
+    game3d.draw_glb_scene_shadow(mut g, PROG_GLB_SH, s.glb, ident, light_vp)
+    s.shadow.end(mut g)
+
+    let fm = game3d.FrameMats { vp, inv_vp, light_vp, cam_eye: eye, sun_dir, pw, ph }
+
+    // ── Pass 2: HDR Scene FBO — Alpine Twilight Sky + Weathered Concrete/Steel World + GLB Props ──
+    g.create_scene_fbo(FBO_SCENE, TEX_SCENE_COL, TEX_SCENE_DEPTH, pw, ph, true)
+    g.create_scene_fbo(FBO_BLOOM_A, TEX_BLOOM_A, 0u32, bw, bh, true)
+    g.create_scene_fbo(FBO_BLOOM_B, TEX_BLOOM_B, 0u32, bw, bh, true)
+
+    g.bind_fbo(FBO_SCENE)
+    g.viewport(0u32, 0u32, pw, ph)
+    g.set_blend(web.GPU_BLEND_NONE)
+    g.set_depth(true, true, true)
+    g.set_depth(false, false, false)
+    g.set_cull(web.GPU_CULL_NONE)
+    g.use_program(PROG_SKY)
+    g.uniform_mat4("u_inv_vp", inv_vp.m)
+    g.uniform_3f("u_cam_pos", eye.x, eye.y, eye.z)
+    g.uniform_3f("u_sun_dir", sun_dir.x, sun_dir.y, sun_dir.z)
+    g.uniform_1f("u_time", s.elapsed)
+    g.draw_fullscreen()
+
+    // Draw monumental concrete hangar, pierced gantry, stairs, tracks, cart, bunker & alpine peaks
+    let pts = build_point_lights()
+    let ppos = Vec.with_capacity<f32>(24u64)
+    let pcol = Vec.with_capacity<f32>(24u64)
+    for i in 0u64..pts.len() {
+        ppos.push(pts[i].pos.x); ppos.push(pts[i].pos.y); ppos.push(pts[i].pos.z); ppos.push(pts[i].radius)
+        pcol.push(pts[i].color.x); pcol.push(pts[i].color.y); pcol.push(pts[i].color.z); pcol.push(1.0f32)
+    }
+    g.set_depth(true, true, false)
+    g.set_cull(web.GPU_CULL_BACK)
+    g.use_program(PROG_PBR)
+    g.uniform_mat4("u_vp", vp.m)
+    g.uniform_mat4("u_model", ident.m)
+    g.uniform_mat4("u_light_vp", light_vp.m)
+    g.uniform_3f("u_sun_dir", sun_dir.x, sun_dir.y, sun_dir.z)
+    g.uniform_3f("u_sun_col", sun_col.x, sun_col.y, sun_col.z)
+    g.uniform_3f("u_sky_col", sky_col.x, sky_col.y, sky_col.z)
+    g.uniform_3f("u_gnd_col", gnd_col.x, gnd_col.y, gnd_col.z)
+    g.uniform_3f("u_cam_pos", eye.x, eye.y, eye.z)
+    g.uniform_1i("u_pt_count", pts.len().to_i32())
+    g.uniform_4fv("u_pt_pos[0]", ppos)
+    g.uniform_4fv("u_pt_col[0]", pcol)
+    g.bind_texture(0u32, s.shadow.depth_tex, "u_shadow")
+    g.bind_attrib(MESH_WORLD, 0u32, 3u32, game3d.VERTEX_STRIDE_BYTES, 0u32)
+    g.bind_attrib(MESH_WORLD, 1u32, 3u32, game3d.VERTEX_STRIDE_BYTES, 12u32)
+    g.bind_attrib(MESH_WORLD, 2u32, 4u32, game3d.VERTEX_STRIDE_BYTES, 24u32)
+    g.bind_attrib(MESH_WORLD, 3u32, 4u32, game3d.VERTEX_STRIDE_BYTES, 40u32)
+    g.bind_attrib(MESH_WORLD, 4u32, 2u32, game3d.VERTEX_STRIDE_BYTES, 56u32)
+    g.draw_elements(web.GPU_TRIANGLES, MESH_WORLD, s.world_icount, true, 0u32)
+
+    // Draw real binary `.glb` weathered steel switchgear cabinets & heavy cable drum with embedded PNG PBR maps!
+    let glb_light = game3d.PbrLight {
+        sun_dir, sun_color: sun_col, sky_color: sky_col, ground_color: gnd_col,
+        fog_color: game3d.vec3(0.32f32, 0.40f32, 0.54f32), fog_density: 0.0028f32,
+        shadow_tex: s.shadow.depth_tex, shadow_size: 2048.0f32, points: move pts,
+    }
+    game3d.draw_glb_scene_pbr(mut g, PROG_GLB_PBR, s.glb, ident, fm, glb_light)
+
+    // ── Pass 3: Quarter-Res Separable HDR Bloom ──
+    g.set_depth(false, false, false)
+    g.set_cull(web.GPU_CULL_NONE)
+    g.bind_fbo(FBO_BLOOM_A); g.viewport(0u32, 0u32, bw, bh)
+    g.use_program(PROG_BLOOM_EX); g.bind_texture(0u32, TEX_SCENE_COL, "u_scene"); g.draw_fullscreen()
+    g.bind_fbo(FBO_BLOOM_B); g.viewport(0u32, 0u32, bw, bh)
+    g.use_program(PROG_BLUR); g.uniform_2f("u_dir", 1.4f32 / bw.to_f32(), 0.0f32); g.bind_texture(0u32, TEX_BLOOM_A, "u_src"); g.draw_fullscreen()
+    g.bind_fbo(FBO_BLOOM_A); g.viewport(0u32, 0u32, bw, bh)
+    g.use_program(PROG_BLUR); g.uniform_2f("u_dir", 0.0f32, 1.4f32 / bh.to_f32()); g.bind_texture(0u32, TEX_BLOOM_B, "u_src"); g.draw_fullscreen()
+
+    // ── Pass 4: Final Screen Composite (12-Tap Depth SSAO + Alpine Sunbeams + Bloom + AgX Punchy) ──
+    g.bind_fbo(0u32)
+    g.resize(vw, vh, dpr)
+    g.use_program(PROG_POST)
+    g.uniform_mat4("u_vp", vp.m)
+    g.uniform_mat4("u_inv_vp", inv_vp.m)
+    g.uniform_3f("u_cam_pos", eye.x, eye.y, eye.z)
+    g.uniform_3f("u_sun_dir", sun_dir.x, sun_dir.y, sun_dir.z)
+    g.uniform_2f("u_texel", 1.0f32 / pw.to_f32(), 1.0f32 / ph.to_f32())
+    g.bind_texture(0u32, TEX_SCENE_COL, "u_scene")
+    g.bind_texture(1u32, TEX_SCENE_DEPTH, "u_depth")
+    g.bind_texture(2u32, TEX_BLOOM_A, "u_bloom")
+    g.draw_fullscreen()
+
+    c.gpu("#stage", g.to_vec())
+    c.skip_draw()
+    true
+}
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    v.on_shortcut("k1", "1", .{ keyup: false, shift: false, prevent: false }) { move _ => .Preset(0u32) }
+    v.on_shortcut("k2", "2", .{ keyup: false, shift: false, prevent: false }) { move _ => .Preset(1u32) }
+    v.on_shortcut("k3", "3", .{ keyup: false, shift: false, prevent: false }) { move _ => .Preset(2u32) }
+    v.on_shortcut("k4", "4", .{ keyup: false, shift: false, prevent: false }) { move _ => .Preset(3u32) }
+    v.on_shortcut("ks", "l", .{ keyup: false, shift: false, prevent: false }) { move _ => .ToggleSun }
+    v.el("div", .{ class: "od-shell" }) { v =>
+        v.el("canvas", .{ id: "stage", class: "od-stage" }) { v =>
+            v.on(web.POINTER_DOWN) { e => .Some(.DragStart(e.x, e.y)) }
+            v.on(web.POINTER_MOVE) { e => .Some(.DragMove(e.x, e.y)) }
+            v.on(web.POINTER_UP) { _ => .Some(.DragEnd) }
+            v.on(web.POINTER_CANCEL) { _ => .Some(.DragEnd) }
+        }
+        v.el("div", .{ class: "od-hud" }) { v =>
+            v.el("div", .{ class: "od-cams" }) { v =>
+                v.el("button", .{ class: if s.cam_preset == 0u32 { "od-btn on" } else { "od-btn" } }) { v => v.on(web.CLICK) { _ => .Some(.Preset(0u32)) }; v.text("1 Overdrive") }
+                v.el("button", .{ class: if s.cam_preset == 1u32 { "od-btn on" } else { "od-btn" } }) { v => v.on(web.CLICK) { _ => .Some(.Preset(1u32)) }; v.text("2 Gantry") }
+                v.el("button", .{ class: if s.cam_preset == 2u32 { "od-btn on" } else { "od-btn" } }) { v => v.on(web.CLICK) { _ => .Some(.Preset(2u32)) }; v.text("3 Equipment") }
+                v.el("button", .{ class: if s.cam_preset == 3u32 { "od-btn on" } else { "od-btn" } }) { v => v.on(web.CLICK) { _ => .Some(.Preset(3u32)) }; v.text("4 Overview") }
+                v.el("button", .{ class: if s.sun_dusk { "od-btn on" } else { "od-btn" } }) { v => v.on(web.CLICK) { _ => .Some(.ToggleSun) }; v.text(if s.sun_dusk { "Golden" } else { "Dusk" }) }
+            }
+            v.el("div", .{ class: "od-hint" }) { v => v.text("PURE BLOOD WEBGL2 v0.6.0 | DRAG ORBIT") }
+        }
+    }
+}
+
+pub fn app() -> web.Part<State, Msg, Props> {
+    web.Part.from<State, Msg, Props>("overdrive", init, draw, on).on_frame(on_frame)
+}
