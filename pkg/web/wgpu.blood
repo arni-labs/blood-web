@@ -1,0 +1,378 @@
+/// `BWG2` v1 — compact binary WebGPU command-buffer encoder applied by `js/blood-webgpu.js`
+/// through the `OP_CMD_CAP` / `CAP_WGPU` capability hook.
+///
+/// Supports full WGSL vertex/fragment + compute shaders, storage buffers, 4× MSAA,
+/// `rgba16float` HDR render targets, `depth32float` shadow maps, hardware PCF compare samplers,
+/// async PNG/JPEG/WebP image decoding, and zero-JSPI browser execution (Chrome, Edge, Safari, iOS).
+namespace web
+
+pub const WGPU_MAGIC: u32 = 0x32475742u32 // "BWG2" LE
+pub const WGPU_VERSION: u16 = 1u16
+pub const WGPU_NONE: u32 = 0xffffffffu32
+
+// Buffer usage flags
+pub const WGPU_BUF_VERTEX: u32 = 1u32
+pub const WGPU_BUF_INDEX: u32 = 2u32
+pub const WGPU_BUF_UNIFORM: u32 = 4u32
+pub const WGPU_BUF_STORAGE: u32 = 8u32
+pub const WGPU_BUF_INDIRECT: u32 = 16u32
+pub const WGPU_BUF_COPY_SRC: u32 = 32u32
+pub const WGPU_BUF_COPY_DST: u32 = 64u32
+
+// Texture formats
+pub const WGPU_FMT_RGBA8: u8 = 0u8
+pub const WGPU_FMT_RGBA8_SRGB: u8 = 1u8
+pub const WGPU_FMT_RGBA16F: u8 = 2u8
+pub const WGPU_FMT_DEPTH32F: u8 = 3u8
+pub const WGPU_FMT_DEPTH24PLUS: u8 = 4u8
+pub const WGPU_FMT_R8: u8 = 5u8
+pub const WGPU_FMT_CANVAS: u8 = 6u8
+pub const WGPU_FMT_NONE: u8 = 255u8
+
+// Texture usage flags
+pub const WGPU_TEX_SAMPLED: u8 = 1u8
+pub const WGPU_TEX_RENDER: u8 = 2u8
+pub const WGPU_TEX_STORAGE: u8 = 4u8
+pub const WGPU_TEX_COPY_DST: u8 = 8u8
+pub const WGPU_TEX_COPY_SRC: u8 = 16u8
+
+// Sampler flags
+pub const WGPU_SAMP_LINEAR: u8 = 1u8
+pub const WGPU_SAMP_REPEAT: u8 = 2u8
+pub const WGPU_SAMP_COMPARE_LESS: u8 = 4u8
+pub const WGPU_SAMP_ANISO4: u8 = 8u8
+
+// Vertex layout presets
+pub const WGPU_LAYOUT_NONE: u8 = 0u8
+pub const WGPU_LAYOUT_PBR_SKINNED_80: u8 = 1u8
+pub const WGPU_LAYOUT_MESH_64: u8 = 2u8
+pub const WGPU_LAYOUT_POS2_UV2: u8 = 3u8
+pub const WGPU_LAYOUT_POS3_NRM3_COL4: u8 = 4u8
+pub const WGPU_LAYOUT_CUSTOM: u8 = 5u8
+
+// Depth modes
+pub const WGPU_DEPTH_NONE: u8 = 0u8
+pub const WGPU_DEPTH_WRITE_LESS: u8 = 1u8
+pub const WGPU_DEPTH_READ_LESS: u8 = 2u8
+pub const WGPU_DEPTH_SHADOW32: u8 = 3u8
+
+// Cull modes
+pub const WGPU_CULL_NONE: u8 = 0u8
+pub const WGPU_CULL_BACK: u8 = 1u8
+pub const WGPU_CULL_FRONT: u8 = 2u8
+
+// Blend modes
+pub const WGPU_BLEND_OPAQUE: u8 = 0u8
+pub const WGPU_BLEND_ALPHA: u8 = 1u8
+pub const WGPU_BLEND_ADD: u8 = 2u8
+pub const WGPU_BLEND_PREMUL: u8 = 3u8
+
+// Topology modes
+pub const WGPU_TOPO_TRIANGLES: u8 = 0u8
+pub const WGPU_TOPO_TRIANGLE_STRIP: u8 = 1u8
+pub const WGPU_TOPO_LINES: u8 = 2u8
+pub const WGPU_TOPO_POINTS: u8 = 3u8
+
+// Bind entry resource kinds
+pub const WGPU_BIND_BUFFER: u8 = 0u8
+pub const WGPU_BIND_TEXTURE: u8 = 1u8
+pub const WGPU_BIND_SAMPLER: u8 = 2u8
+
+// Render pass clear flags
+pub const WGPU_CLEAR_COLOR: u8 = 1u8
+pub const WGPU_CLEAR_DEPTH: u8 = 2u8
+pub const WGPU_PASS_MSAA: u8 = 4u8
+
+@derive(Copy, Eq)
+pub struct WgpuBind {
+    pub binding: u8
+    pub kind: u8
+    pub res_id: u32
+}
+
+pub fn WgpuBind.buffer(binding: u8, buf_id: u32) -> WgpuBind { WgpuBind { binding, kind: WGPU_BIND_BUFFER, res_id: buf_id } }
+pub fn WgpuBind.texture(binding: u8, tex_id: u32) -> WgpuBind { WgpuBind { binding, kind: WGPU_BIND_TEXTURE, res_id: tex_id } }
+pub fn WgpuBind.sampler(binding: u8, samp_id: u32) -> WgpuBind { WgpuBind { binding, kind: WGPU_BIND_SAMPLER, res_id: samp_id } }
+
+pub struct WgpuBuf {
+    priv ops: std.bytes.Bytes
+    priv data: std.bytes.Bytes
+    pub count: u32
+}
+
+pub fn WgpuBuf.new() -> WgpuBuf {
+    WgpuBuf { ops: std.bytes.Bytes.new(), data: std.bytes.Bytes.new(), count: 0u32 }
+}
+
+pub fn WgpuBuf.clear(mut b: WgpuBuf) {
+    b.ops.clear()
+    b.data.clear()
+    b.count = 0u32
+}
+
+pub fn WgpuBuf.is_empty(b: WgpuBuf) -> bool { b.count == 0u32 }
+
+pub fn WgpuBuf.to_vec(b: WgpuBuf) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(16u64 + b.ops.len() + b.data.len())
+    out.push_byte(0x42u8)
+    out.push_byte(0x57u8)
+    out.push_byte(0x47u8)
+    out.push_byte(0x32u8)
+    out.push_u16_le(WGPU_VERSION)
+    out.push_u16_le(0u16)
+    out.push_u32_le(b.ops.len().to_u32())
+    out.push_u32_le(b.data.len().to_u32())
+    out.push_bytes(b.ops.view_of())
+    out.push_bytes(b.data.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn wgpu_var(mut b: WgpuBuf, val: u32) {
+    let v: u32 = val
+    while v >= 128u32 {
+        b.ops.push_byte(((v & 127u32) | 128u32).to_u8())
+        v = v >> 7u32
+    }
+    b.ops.push_byte(v.to_u8())
+}
+
+priv fn wgpu_f32(mut b: WgpuBuf, v: f32) { b.ops.push_u32_le(std.f32.to_bits(v)) }
+
+priv fn wgpu_str(mut b: WgpuBuf, s: str) {
+    let off = b.data.len().to_u32()
+    let len = s.len().to_u32()
+    b.data.push_str(s)
+    wgpu_var(mut b, off)
+    wgpu_var(mut b, len)
+}
+
+priv fn wgpu_blob(mut b: WgpuBuf, raw: [u8]) {
+    let off = b.data.len().to_u32()
+    let len = raw.len().to_u32()
+    b.data.push_bytes(raw)
+    wgpu_var(mut b, off)
+    wgpu_var(mut b, len)
+}
+
+priv fn wgpu_floats_blob(mut b: WgpuBuf, vals: [f32]) {
+    let off = b.data.len().to_u32()
+    let len = (vals.len() * 4u64).to_u32()
+    for i in 0..vals.len() { b.data.push_u32_le(std.f32.to_bits(vals[i])) }
+    wgpu_var(mut b, off)
+    wgpu_var(mut b, len)
+}
+
+pub fn WgpuBuf.resize(mut b: WgpuBuf, w: u32, h: u32, sample_count: u8) {
+    b.ops.push_byte(1u8)
+    wgpu_var(mut b, w)
+    wgpu_var(mut b, h)
+    b.ops.push_byte(sample_count)
+    b.count += 1u32
+}
+
+pub fn WgpuBuf.create_shader(mut b: WgpuBuf, id: u32, wgsl: str) {
+    b.ops.push_byte(2u8)
+    wgpu_var(mut b, id)
+    wgpu_str(mut b, wgsl)
+    b.count += 1u32
+}
+
+pub fn WgpuBuf.create_buffer(mut b: WgpuBuf, id: u32, size: u32, usage: u32, init: [u8]) {
+    b.ops.push_byte(3u8)
+    wgpu_var(mut b, id)
+    wgpu_var(mut b, size)
+    wgpu_var(mut b, usage)
+    wgpu_blob(mut b, init)
+    b.count += 1u32
+}
+
+pub fn WgpuBuf.create_buffer_f32(mut b: WgpuBuf, id: u32, usage: u32, vals: [f32]) {
+    b.ops.push_byte(3u8)
+    wgpu_var(mut b, id)
+    wgpu_var(mut b, (vals.len() * 4u64).to_u32())
+    wgpu_var(mut b, usage)
+    wgpu_floats_blob(mut b, vals)
+    b.count += 1u32
+}
+
+pub fn WgpuBuf.write_buffer(mut b: WgpuBuf, id: u32, offset: u32, raw: [u8]) {
+    b.ops.push_byte(4u8)
+    wgpu_var(mut b, id)
+    wgpu_var(mut b, offset)
+    wgpu_blob(mut b, raw)
+    b.count += 1u32
+}
+
+pub fn WgpuBuf.write_buffer_f32(mut b: WgpuBuf, id: u32, offset: u32, vals: [f32]) {
+    b.ops.push_byte(4u8)
+    wgpu_var(mut b, id)
+    wgpu_var(mut b, offset)
+    wgpu_floats_blob(mut b, vals)
+    b.count += 1u32
+}
+
+pub fn WgpuBuf.create_texture(mut b: WgpuBuf, id: u32, w: u32, h: u32, format: u8, usage: u8, mips: u8, init: [u8]) {
+    b.ops.push_byte(5u8)
+    wgpu_var(mut b, id)
+    wgpu_var(mut b, w)
+    wgpu_var(mut b, h)
+    b.ops.push_byte(format)
+    b.ops.push_byte(usage)
+    b.ops.push_byte(mips)
+    wgpu_blob(mut b, init)
+    b.count += 1u32
+}
+
+pub fn WgpuBuf.create_texture_encoded(mut b: WgpuBuf, id: u32, mime: str, raw: [u8], srgb: bool) {
+    b.ops.push_byte(6u8)
+    wgpu_var(mut b, id)
+    wgpu_str(mut b, mime)
+    wgpu_blob(mut b, raw)
+    b.ops.push_byte(if srgb { 1u8 } else { 0u8 })
+    b.count += 1u32
+}
+
+pub fn WgpuBuf.create_sampler(mut b: WgpuBuf, id: u32, flags: u8) {
+    b.ops.push_byte(7u8)
+    wgpu_var(mut b, id)
+    b.ops.push_byte(flags)
+    b.count += 1u32
+}
+
+pub fn WgpuBuf.create_render_pipeline(
+    mut b: WgpuBuf,
+    id: u32,
+    shader_id: u32,
+    vs_entry: str,
+    fs_entry: str,
+    layout_preset: u8,
+    color_format: u8,
+    depth_mode: u8,
+    cull_mode: u8,
+    blend_mode: u8,
+    sample_count: u8,
+    topology: u8,
+) {
+    b.ops.push_byte(8u8)
+    wgpu_var(mut b, id)
+    wgpu_var(mut b, shader_id)
+    wgpu_str(mut b, vs_entry)
+    wgpu_str(mut b, fs_entry)
+    b.ops.push_byte(layout_preset)
+    b.ops.push_byte(color_format)
+    b.ops.push_byte(depth_mode)
+    b.ops.push_byte(cull_mode)
+    b.ops.push_byte(blend_mode)
+    b.ops.push_byte(sample_count)
+    b.ops.push_byte(topology)
+    b.count += 1u32
+}
+
+pub fn WgpuBuf.create_compute_pipeline(mut b: WgpuBuf, id: u32, shader_id: u32, entry: str) {
+    b.ops.push_byte(9u8)
+    wgpu_var(mut b, id)
+    wgpu_var(mut b, shader_id)
+    wgpu_str(mut b, entry)
+    b.count += 1u32
+}
+
+pub fn WgpuBuf.create_bind_group(mut b: WgpuBuf, id: u32, pipeline_id: u32, is_compute: bool, group_idx: u8, entries: [WgpuBind]) {
+    b.ops.push_byte(10u8)
+    wgpu_var(mut b, id)
+    wgpu_var(mut b, pipeline_id)
+    b.ops.push_byte(if is_compute { 1u8 } else { 0u8 })
+    b.ops.push_byte(group_idx)
+    b.ops.push_byte(entries.len().to_u8())
+    for i in 0..entries.len() {
+        b.ops.push_byte(entries[i].binding)
+        b.ops.push_byte(entries[i].kind)
+        wgpu_var(mut b, entries[i].res_id)
+    }
+    b.count += 1u32
+}
+
+pub fn WgpuBuf.begin_compute_pass(mut b: WgpuBuf) { b.ops.push_byte(11u8); b.count += 1u32 }
+pub fn WgpuBuf.set_compute_pipeline(mut b: WgpuBuf, id: u32) { b.ops.push_byte(12u8); wgpu_var(mut b, id); b.count += 1u32 }
+pub fn WgpuBuf.set_compute_bind_group(mut b: WgpuBuf, group: u8, bg_id: u32) {
+    b.ops.push_byte(13u8)
+    b.ops.push_byte(group)
+    wgpu_var(mut b, bg_id)
+    b.count += 1u32
+}
+pub fn WgpuBuf.dispatch(mut b: WgpuBuf, x: u32, y: u32, z: u32) {
+    b.ops.push_byte(14u8)
+    wgpu_var(mut b, x)
+    wgpu_var(mut b, y)
+    wgpu_var(mut b, z)
+    b.count += 1u32
+}
+pub fn WgpuBuf.end_compute_pass(mut b: WgpuBuf) { b.ops.push_byte(15u8); b.count += 1u32 }
+
+pub fn WgpuBuf.begin_render_pass(mut b: WgpuBuf, color_id: u32, depth_id: u32, clear_flags: u8, r: f32, g: f32, bl: f32, a: f32, depth_clear: f32) {
+    b.ops.push_byte(16u8)
+    wgpu_var(mut b, color_id)
+    wgpu_var(mut b, depth_id)
+    b.ops.push_byte(clear_flags)
+    wgpu_f32(mut b, r)
+    wgpu_f32(mut b, g)
+    wgpu_f32(mut b, bl)
+    wgpu_f32(mut b, a)
+    wgpu_f32(mut b, depth_clear)
+    b.count += 1u32
+}
+
+pub fn WgpuBuf.set_pipeline(mut b: WgpuBuf, id: u32) { b.ops.push_byte(17u8); wgpu_var(mut b, id); b.count += 1u32 }
+pub fn WgpuBuf.set_bind_group(mut b: WgpuBuf, group: u8, bg_id: u32) {
+    b.ops.push_byte(18u8)
+    b.ops.push_byte(group)
+    wgpu_var(mut b, bg_id)
+    b.count += 1u32
+}
+pub fn WgpuBuf.set_vertex_buffer(mut b: WgpuBuf, slot: u8, buf_id: u32, offset: u32) {
+    b.ops.push_byte(19u8)
+    b.ops.push_byte(slot)
+    wgpu_var(mut b, buf_id)
+    wgpu_var(mut b, offset)
+    b.count += 1u32
+}
+pub fn WgpuBuf.set_index_buffer(mut b: WgpuBuf, buf_id: u32, is_u32: bool, offset: u32) {
+    b.ops.push_byte(20u8)
+    wgpu_var(mut b, buf_id)
+    b.ops.push_byte(if is_u32 { 1u8 } else { 0u8 })
+    wgpu_var(mut b, offset)
+    b.count += 1u32
+}
+pub fn WgpuBuf.set_viewport(mut b: WgpuBuf, x: f32, y: f32, w: f32, h: f32, min_d: f32, max_d: f32) {
+    b.ops.push_byte(21u8)
+    wgpu_f32(mut b, x)
+    wgpu_f32(mut b, y)
+    wgpu_f32(mut b, w)
+    wgpu_f32(mut b, h)
+    wgpu_f32(mut b, min_d)
+    wgpu_f32(mut b, max_d)
+    b.count += 1u32
+}
+pub fn WgpuBuf.draw(mut b: WgpuBuf, verts: u32, instances: u32, first_v: u32, first_i: u32) {
+    b.ops.push_byte(22u8)
+    wgpu_var(mut b, verts)
+    wgpu_var(mut b, instances)
+    wgpu_var(mut b, first_v)
+    wgpu_var(mut b, first_i)
+    b.count += 1u32
+}
+pub fn WgpuBuf.draw_indexed(mut b: WgpuBuf, indices: u32, instances: u32, first_i: u32, base_v: i32, first_inst: u32) {
+    b.ops.push_byte(23u8)
+    wgpu_var(mut b, indices)
+    wgpu_var(mut b, instances)
+    wgpu_var(mut b, first_i)
+    b.ops.push_u32_le(base_v.to_u32())
+    wgpu_var(mut b, first_inst)
+    b.count += 1u32
+}
+pub fn WgpuBuf.end_render_pass(mut b: WgpuBuf) { b.ops.push_byte(24u8); b.count += 1u32 }
+pub fn WgpuBuf.destroy_resource(mut b: WgpuBuf, kind: u8, id: u32) {
+    b.ops.push_byte(25u8)
+    b.ops.push_byte(kind)
+    wgpu_var(mut b, id)
+    b.count += 1u32
+}

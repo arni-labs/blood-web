@@ -96,6 +96,12 @@ pub fn Cmds.gpu<M>(mut c: Cmds<M>, selector: str, move payload: Vec<u8>) {
     })
 }
 
+pub fn Cmds.wgpu<M>(mut c: Cmds<M>, selector: str, move payload: Vec<u8>) {
+    c.host.push(HostCmd {
+        kind: 5u8, key: selector.clone(), method: "", url: "", content_type: "", body: move payload, id: CAP_WGPU.to_u64(), flag: false,
+    })
+}
+
 pub fn Cmds.audio<M>(mut c: Cmds<M>, move payload: Vec<u8>) {
     c.host.push(HostCmd {
         kind: 5u8, key: "", method: "", url: "", content_type: "", body: move payload, id: CAP_AUDIO.to_u64(), flag: false,

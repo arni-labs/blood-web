@@ -23,6 +23,8 @@ pub struct Page {
     pub browser: bool = false
     /// Whether the app uses `web.GpuBuf` (`blood-gpu.min.js`).
     pub gpu: bool = false
+    /// Whether the app uses `web.WgpuBuf` (`blood-webgpu.min.js`).
+    pub wgpu: bool = false
     /// Whether the app uses `web.AudioBuf` (`blood-audio.min.js`).
     pub audio: bool = false
     /// Whether the app uses `web.Canvas2d` (`blood-canvas2d.min.js`).
@@ -71,6 +73,7 @@ pub fn render(p: Page, host: unikon.Host, app: str, web_dir: str, module: str, d
     scripts.push(text_at(if inside { "$web_dir/pkg/unikon/kit-port.min.js" } else { "$web_dir/pkg/unikon/app-name.min.js" })?)
     if p.browser { scripts.push(text_at("$web_dir/js/blood-browser.min.js")?) }
     if p.gpu { scripts.push(text_at("$web_dir/js/blood-gpu.min.js")?) }
+    if p.wgpu { scripts.push(text_at("$web_dir/js/blood-webgpu.min.js")?) }
     if p.audio { scripts.push(text_at("$web_dir/js/blood-audio.min.js")?) }
     if p.canvas2d { scripts.push(text_at("$web_dir/js/blood-canvas2d.min.js")?) }
     scripts.push(text_at("$web_dir/js/blood-solo.min.js")?)

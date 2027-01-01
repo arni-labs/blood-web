@@ -263,8 +263,9 @@ function loadUrl(id, url) {
   if (!c) return;
   const fetchFn = (typeof window !== "undefined" && window.fetch) || (typeof fetch !== "undefined" ? fetch : null);
   if (typeof fetchFn !== "function") return;
+  const resolved = typeof globalThis !== "undefined" && typeof globalThis.__bwAddress === "function" ? globalThis.__bwAddress(url) : url;
   let p;
-  p = Promise.resolve(fetchFn(url))
+  p = Promise.resolve(fetchFn(resolved))
     .then((res) => {
       if (!res || res.ok === false) throw new Error("audio fetch failed");
       return res.arrayBuffer();

@@ -1,0 +1,17 @@
+namespace bbox3d
+
+pub struct SolverBlocks {
+    pub in_use: bool = false
+}
+pub fn SolverBlocks.byte_count(_b: SolverBlocks) -> u64 { 0u64 }
+pub fn SolverBlocks.forget(mut _b: SolverBlocks) {}
+
+pub struct MotionBuffers {}
+pub fn MotionBuffers.byte_count(_b: MotionBuffers) -> u64 { 0u64 }
+
+pub struct PairShares {}
+pub fn PairShares.byte_count(_p: PairShares) -> u64 { 0u64 }
+
+pub struct NarrowFindings {}
+priv fn bytes_of_findings(_f: Vec<NarrowFindings>) -> u64 { 0u64 }
+priv fn forget_lanes(mut _rest: [WideRest]) {}
