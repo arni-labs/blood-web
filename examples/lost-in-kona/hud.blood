@@ -29,7 +29,7 @@ pub fn draw_welcome(s: State, mut v: web.View<Msg>) {
                 v.text(if s.busy { "Coming ashore…" } else if back is .Some(_) { "Carry on" } else { "Come ashore" })
             }
         }
-        if s.island.charted > 0i32 { v.el("p", .{ class: "count" }) { v => v.text("${s.island.charted} of ${s.island.zones} places charted so far, by ${s.explorers.len()} explorers.") } }
+        if s.island.charted > 0i32 { v.el("p", .{ class: "count" }) { v => v.text("${s.island.charted} of ${s.island.zones} places charted so far, by ${s.explorers.len()} ${if s.explorers.len() == 1u64 { "explorer" } else { "explorers" }}.") } }
     }
 }
 
@@ -105,15 +105,13 @@ priv fn draw_tray(s: State, mut v: web.View<Msg>) {
     let en = energy_now(s)
     v.el("div", .{ class: "tray" }) { v =>
         if s.tray == "plant" {
-            let m = effective_meters(z)
             for c in all_crops() {
                 let locked = c.ring > s.island.ring
                 let id = c.id.clone()
                 v.el("button", .{ class: "seed", disabled: locked || s.busy || en < COST_PLANT }) { v =>
                     v.on(web.CLICK) { _ => .Some(.DoPlant(id.clone())) }
                     v.el("strong", .{}) { v => v.text(c.name) }
-                    let k = liking(c, m)
-                    v.el("span", .{}) { v => v.text(if locked { "Its seeds come with ring ${c.ring}" } else if k >= 9i32 { "Would thrive here" } else if k >= 5i32 { "Might do well here" } else { "Would struggle here" }) }
+                    v.el("span", .{}) { v => v.text(if locked { "Its seeds come with ring ${c.ring}" } else { seed_word(c, z) }) }
                 }
             }
         } else {

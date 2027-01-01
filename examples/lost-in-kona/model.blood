@@ -628,22 +628,21 @@ pub fn shield_name(id: str) -> str {
     id.clone()
 }
 
-pub fn effective_meters(z: ZoneState) -> Meters {
+/// The climate a crop would stand in: what is measured, changed by a shield, a landmark and tired soil.
+pub fn meters_under(z: ZoneState, shield: str, tired: i32) -> Meters {
     let m = z.known
-    let ss = all_shields()
-    for i in 0u64..6u64 {
-        if ss[i].id == z.shield {
-            let v = m.get(ss[i].shift_sense)
-            if v >= 0i32 { m.set(ss[i].shift_sense, clamp_i32(v + ss[i].shift_delta, 0i32, 10i32)) }
-        }
-    }
-    if !z.landmark_sense.is_empty() && z.landmark_steps != 0i32 {
-        let si = sense_index(z.landmark_sense)
-        let v = m.get(si)
-        if v >= 0i32 { m.set(si, clamp_i32(v + z.landmark_steps, 0i32, 10i32)) }
+    for i in 0u32..6u32 {
+        let v = m.get(i)
+        if v < 0i32 { continue }
+        let moved = if i == 5u32 { -tired } else { 0i32 }
+        for h in all_shields() { if h.id == shield && h.shift_sense == i { moved += h.shift_delta } }
+        if !z.landmark_sense.is_empty() && sense_index(z.landmark_sense) == i { moved += z.landmark_steps }
+        m.set(i, clamp_i32(v + moved, 0i32, 10i32))
     }
     m
 }
+
+pub fn effective_meters(z: ZoneState) -> Meters { meters_under(z, z.shield, 0i32) }
 
 pub fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
     if v < lo { lo } else if v > hi { hi } else { v }

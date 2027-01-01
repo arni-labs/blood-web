@@ -74,7 +74,7 @@ pub fn marks_cell(s: State) -> world3d.Cell {
             let big = z.crop == "Breadfruit"
             let gap: f32 = if big { 6.2f32 } else { 2.7f32 }
             let grown: f32 = (if z.crop == "Silversword" { 1.45f32 } else { 1.0f32 }) * (if z.status == "Ripe" { 1.25f32 } else if z.status == "Wilted" { 0.6f32 } else { 0.85f32 }) * (if big { 0.5f32 } else { 1.0f32 })
-            let hue = if z.status == "Wilted" { 0xa07850u32 } else { 0x808080u32 }
+            let hue = if z.status == "Wilted" { 0xc86858u32 } else { 0x808080u32 }
             for row in -4i32..=4i32 { for col in -5i32..=5i32 {
                 let (side, on) = (col.to_f32() * gap, row.to_f32() * gap * 0.9f32)
                 if side * side / 128.0f32 + on * on / 50.0f32 > 1.0f32 { continue }

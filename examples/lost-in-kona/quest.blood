@@ -2,7 +2,7 @@
 namespace kona3d
 
 @derive(Copy, Eq)
-pub enum Act { Wait, Survey, Measure, Plant, Shield, Harvest, Clear, Go }
+pub enum Act { Wait, Survey, Measure, Plant, Shield, Raise, Harvest, Clear, Go }
 
 pub struct Step {
     pub act: Act
@@ -10,35 +10,105 @@ pub struct Step {
     pub note: str
     pub button: str
     pub cost: i32
-    /// What the move needs: a sense, a crop or a zone id.
+    /// What the move needs: a sense, a crop, a shield or a zone id.
     pub with: str
 }
 
 priv fn step(act: Act, move title: str, move note: str, move button: str, cost: i32, move with: str) -> Step { Step { act, title, note, button, cost, with } }
 
-/// How well a crop likes a place, from what is known of it: 3 for every need met, less for every miss.
-pub fn liking(c: CropSpec, m: Meters) -> i32 {
-    let sum = 0i32
-    for n in [(c.s0, c.lo0, c.hi0), (c.s1, c.lo1, c.hi1), (c.s2, c.lo2, c.hi2)] {
-        let v = m.get(n.0)
-        if v < 0i32 { continue }
-        sum += if v < n.1 { (v - n.1) * 2i32 } else if v > n.2 { (n.2 - v) * 2i32 } else { 3i32 }
-    }
-    sum
+/// How a crop would do in a climate, by the island's own rule: every step outside what it needs costs
+/// a fifth, and more than two steps kill it.
+@derive(Copy, Eq, Show)
+pub struct Fit {
+    pub off: i32
+    /// The need it misses most, and whether the place has too little of it.
+    pub worst: u32
+    pub is_low: bool
+    /// The first need nobody has measured, and how many there are.
+    pub missing: u32
+    pub unknown: i32
 }
 
-pub fn best_crop(z: ZoneState, ring: i32) -> CropSpec {
-    let all = all_crops()
-    let m = effective_meters(z)
-    let best = 0u64
-    let most = -99i32
-    for i in 0u64..11u64 {
-        if all[i].ring > ring { continue }
-        // The same crop twice tires the soil.
-        let k = liking(all[i], m) - (if all[i].id == z.last_crop { 4i32 } else { 0i32 })
-        if k > most { most = k; best = i }
+const BEARABLE: i32 = 2i32
+
+pub fn fit_of(c: CropSpec, m: Meters) -> Fit {
+    let f = Fit { off: 0i32, worst: 0u32, is_low: false, missing: 0u32, unknown: 0i32 }
+    let most = 0i32
+    for n in [(c.s0, c.lo0, c.hi0), (c.s1, c.lo1, c.hi1), (c.s2, c.lo2, c.hi2)] {
+        let v = m.get(n.0)
+        if v < 0i32 {
+            if f.unknown == 0i32 { f.missing = n.0 }
+            f.unknown += 1i32
+            continue
+        }
+        let miss = if v < n.1 { n.1 - v } else if v > n.2 { v - n.2 } else { 0i32 }
+        f.off += miss
+        if miss > most { most = miss; f.worst = n.0; f.is_low = v < n.1 }
     }
-    all[best].clone()
+    f
+}
+
+pub fn Fit.lives(f: Fit) -> bool { f.off <= BEARABLE }
+
+/// The climate a crop meets here. The same crop twice finds the soil tired.
+pub fn fit_here(c: CropSpec, z: ZoneState, shield: str) -> Fit {
+    fit_of(c, meters_under(z, shield, if c.id == z.last_crop { z.tired } else { 0i32 }))
+}
+
+/// The most promising seed for a place under a shield: fewest misses first, then fewest open questions.
+priv fn best_seed(z: ZoneState, shield: str, ring: i32) -> Option<(CropSpec, Fit)> {
+    let best: Option<(CropSpec, Fit)> = .None
+    let least = 99i32
+    for c in all_crops() {
+        if c.ring > ring { continue }
+        let f = fit_here(c, z, shield)
+        let cost = f.off * 10i32 + f.unknown * 3i32
+        if f.lives() && cost < least { least = cost; best = .Some((c.clone(), f)) }
+    }
+    best
+}
+
+/// What a seed says of a place, in the seed list.
+pub fn seed_word(c: CropSpec, z: ZoneState) -> str {
+    let f = fit_here(c, z, z.shield)
+    if !f.lives() { "Too ${if f.is_low { "little" } else { "much" }} ${sense_plain(f.worst)} here" }
+    else if f.unknown > 0i32 { "Fits so far. Is the ${sense_plain(f.missing)} right?" }
+    else if f.off == 0i32 { "Would love it here" }
+    else { "Can live here" }
+}
+
+/// What a shield does to the air around it.
+priv fn shield_gift(id: str) -> str {
+    if id == "Windbreak" { "breaks the wind" } else if id == "MistCatcher" { "brings water" } else if id == "Scrubber" { "cleans the vog" }
+    else if id == "Dome" { "takes off the heat" } else if id == "Canopy" { "softens the sun" } else { "keeps the warmth in" }
+}
+
+/// The next move at a charted place with nothing on it. None when no seed can live there, whatever is built.
+priv fn open_step(z: ZoneState, ring: i32) -> Option<Step> {
+    if best_seed(z, z.shield, ring) is .Some(b) {
+        let (c, f) = b
+        let there = readings(effective_meters(z))
+        if f.unknown > 0i32 {
+            return .Some(step(.Measure, "Measure the ${sense_plain(f.missing)}", "${c.name} might like it here: $there. Check the ${sense_plain(f.missing)} before you plant.", "Measure", COST_PROBE, sense_name(f.missing)))
+        }
+        let hope = if f.off == 0i32 { "It would love it here" } else { "It can live here, though it would like ${if f.is_low { "more" } else { "less" }} ${sense_plain(f.worst)}" }
+        return .Some(step(.Plant, "Plant ${c.name}", "$hope: $there.", "Plant", COST_PLANT, c.id))
+    }
+    // No seed bears this climate as it is. The right shield can change that.
+    let least = 99i32
+    let way: Option<(ShieldSpec, CropSpec, Fit)> = .None
+    for h in all_shields() {
+        let .Some(b) = best_seed(z, h.id, ring) else { continue }
+        let (c, f) = b
+        let cost = f.off * 10i32 + f.unknown * 3i32
+        if cost < least { least = cost; way = .Some((h.clone(), c.clone(), f)) }
+    }
+    let .Some(w) = way else { return .None }
+    let (h, c, f) = w
+    if f.unknown > 0i32 {
+        return .Some(step(.Measure, "Measure the ${sense_plain(f.missing)}", "Nothing you have grows here as it is, but a shield changes the air. Check the ${sense_plain(f.missing)} first.", "Measure", COST_PROBE, sense_name(f.missing)))
+    }
+    .Some(step(.Raise, "Build a ${h.name}", "Nothing you have grows here as it is. This ${shield_gift(h.id)}, and then ${c.name} can live here.", "Build", COST_BUILD, h.id))
 }
 
 /// "sun 7, rain 6": the readings known so far, in words.
@@ -65,29 +135,25 @@ pub fn next_step(s: State) -> Step {
     }
     let .Some(z) = find_zone(s.zones, me.at) else { return step(.Wait, "One moment", "Finding where you are.", "", 0i32, "") }
     let spot = spot_for(z)
-    if z.status == "Uncharted" { return step(.Survey, "Survey ${spot.name}", "Nobody has charted this place yet. Find out how much sun and rain it gets.", "Survey", COST_SURVEY, "") }
+    if z.status == "Uncharted" { return step(.Survey, "Survey ${spot.name}", "Nobody has charted this place yet. Put it on the map and see how much sun it gets.", "Survey", COST_SURVEY, "") }
     if z.status == "Ripe" && z.planted_by == me.id { return step(.Harvest, "Harvest the ${crop_name(z.crop)}", "It is ripe. Pick it before the next storm does.", "Harvest", COST_HARVEST, "") }
     if z.status == "Wilted" && z.planted_by == me.id {
         let why = if z.verdict.is_empty() { "It did not suit the place." } else { z.verdict.clone() }
         return step(.Clear, "The ${crop_name(z.crop)} wilted", why, "Clear the ground", COST_CLEAR, "")
     }
+    let barren = false
     if z.status == "Open" {
-        for i in 2u32..6u32 {
-            if z.known.get(i) >= 0i32 { continue }
-            return step(.Measure, "Measure the ${sense_plain(i)}", "Known so far: ${readings(z.known)}. The more you know, the surer the harvest.", "Measure", COST_PROBE, sense_name(i))
-        }
-        let c = best_crop(z, s.island.ring)
-        let m = effective_meters(z)
-        let hope = if liking(c, m) >= 5i32 { "Of all your seeds it suits this climate best" } else { "None of your seeds love this climate, and it has the best chance" }
-        return step(.Plant, "Plant ${c.name}", "$hope: ${readings(m)}.", "Plant", COST_PLANT, c.id)
+        if open_step(z, s.island.ring) is .Some(n) { return n }
+        barren = true
     }
     if z.status == "Growing" && z.planted_by == me.id && z.shield.is_empty() {
-        return step(.Shield, "Shelter the ${crop_name(z.crop)}", "It is growing. A shield keeps the next storm off.", "Choose a shield", COST_BUILD, "")
+        let why = if s.island.has_storm && s.island.storm.zones.contains(z.id) { "${hazard_label(s.island.storm.hazard)} is coming here. See which shield is best against it." } else { "It is growing. A shield keeps the next storm off." }
+        return step(.Shield, "Shelter the ${crop_name(z.crop)}", why, "Choose a shield", COST_BUILD, "")
     }
     let next = nearest_uncharted(s, z)
     if next is .Some(n) {
         let t = spot_for(n)
-        return step(.Go, "Travel to ${t.name}", t.note, "Go there", hex_apart(z.q, z.r, n.q, n.r) * 2i32, n.id)
+        return step(.Go, "Travel to ${t.name}", if barren { "None of your seeds can live here. ${t.note}" } else { t.note.clone() }, "Go there", hex_apart(z.q, z.r, n.q, n.r) * 2i32, n.id)
     }
     step(.Wait, "The whole ring is charted", "Tend your crops, or visit a place you like. New ground rises when the island is ready.", "", 0i32, "")
 }

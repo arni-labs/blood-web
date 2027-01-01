@@ -498,6 +498,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: web.Cmds<Msg>) {
                 .Harvest => zone_move(mut s, me.at, "harvest", "", mut c),
                 .Clear => zone_move(mut s, me.at, "clear", "", mut c),
                 .Shield => { s.tray = "build" },
+                .Raise => zone_move(mut s, me.at, "build", ",\"shield\":${std.json.encode(n.with)}", mut c),
                 .Go => travel_to(mut s, n.with, mut c),
                 .Wait => (),
             }
