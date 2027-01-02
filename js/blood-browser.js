@@ -128,6 +128,19 @@
     box.select();
     try { return document.activeElement === box && document.execCommand("copy"); } finally { box.remove(); had?.focus?.({ preventScroll: true }); }
   }
+  /** An iPhone has no `vibrate`, but ticks when a switch is pressed by its label. */
+  let tick;
+  function buzz(ms) {
+    if (navigator.vibrate) { navigator.vibrate(ms); return; }
+    if (!tick) {
+      tick = document.createElement("label");
+      tick.ariaHidden = "true";
+      tick.style.cssText = "position:fixed;left:-100px;top:0;opacity:0;pointer-events:none";
+      tick.innerHTML = '<input type="checkbox" switch tabindex="-1">';
+      document.body.append(tick);
+    }
+    tick.click();
+  }
   function save(name, type, value) {
     const url = URL.createObjectURL(new Blob([value], { type })), link = document.createElement("a");
     link.href = url;
@@ -458,6 +471,8 @@
         if (what === "pause") el?.pause?.(); else if (el) el.currentTime = +q.get("at");
         return text("", el ? 200 : 404);
       }
+      if (what === "buzz") { buzz(q.get("ms").split(",").map(Number)); return text(""); }
+      if (what === "aloud") { if (navigator.audioSession) navigator.audioSession.type = "playback"; return text(""); }
       if (what === "unselect") { getSelection()?.removeAllRanges(); return text(""); }
       if (what === "under") return json(under(q.get("at")));
       if (what === "let-go") { letGo(words(body)); return text(""); }
@@ -574,7 +589,7 @@
       let last = "", asked = false;
       const tell = () => {
         asked = false;
-        const now = JSON.stringify({ width: document.documentElement.clientWidth, height: innerHeight, touch: matchMedia("(pointer: coarse)").matches });
+        const now = JSON.stringify({ width: document.documentElement.clientWidth, height: innerHeight, touch: matchMedia("(pointer: coarse)").matches, driven: !!navigator.webdriver });
         if (now !== last) stream.dispatchEvent(new MessageEvent("screen", { data: (last = now) }));
       };
       const soon = () => { if (!asked) { asked = true; requestAnimationFrame(tell); } };

@@ -62,9 +62,10 @@ pub fn on_origin<M>(mut v: web.View<M>, key: str, send: (move str) -> M) {
     v.on_fetch(key) { move r => send(if r is .Ok(reply) { reply.text() } else { "" }) }
 }
 
-/// How much room the page has, in CSS pixels, 0 until the browser has said so; and whether a finger is its main pointer.
+/// How much room the page has, in CSS pixels, 0 until the browser has said so; whether a finger is its main pointer; and
+/// whether a program drives the browser, as a test does: what it does here is not a person's.
 @derive(Copy, Eq, Show, std.Json, web.Wire)
-pub struct Screen { pub width: i64 = 0, pub height: i64 = 0, pub touch: bool = false }
+pub struct Screen { pub width: i64 = 0, pub height: i64 = 0, pub touch: bool = false, pub driven: bool = false }
 
 /// Says how much room the page has, at once and whenever that changes, while `draw` mentions it. Layout that a stylesheet
 /// can do needs none of this: it is for what is worked out here, such as how many columns a wall of pictures has.
@@ -196,6 +197,17 @@ pub fn on_selection<M>(mut v: web.View<M>, id: str, send: (move Selection) -> M)
 
 /// Selects nothing any more.
 pub fn unselect<M>(mut c: web.Cmds<M>) { c.fetch("browser:unselect", "port:browser/unselect", .{ method: .Post }) }
+
+/// Shakes the phone, as the answer to a touch: so many milliseconds, then as many still, and so on. An iPhone gives one
+/// light tick instead. Anything else does nothing.
+pub fn buzz<M>(mut c: web.Cmds<M>, ms: [i64]) {
+    let times: Vec<str> = ["$t" for t in ms]
+    c.fetch("browser:buzz", "port:browser/buzz?ms=${std.text.join(times, ",")}", .{ method: .Post })
+}
+
+/// Lets the page's sounds be heard on an iPhone whose ring switch is off, as a film's are. Ask for it before the first
+/// sound: for an app that is listened to, not for a click or a chime beside what someone reads.
+pub fn hear_when_silent<M>(mut c: web.Cmds<M>) { c.fetch("browser:aloud", "port:browser/aloud", .{ method: .Post }) }
 
 /// Where an element stands in the window, and all its words.
 @derive(Eq, Show, std.Json, web.Wire)

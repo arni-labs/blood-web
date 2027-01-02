@@ -1017,6 +1017,26 @@ const tests = [
     eq(before, 0, "nothing is told while the mouse is down");
     eq(r, { kept: 1, text: "some words", at: "one", x: 0, y: true, el: { x: 0, y: 100, width: 80, height: 20, text: "Mark" }, none: 404, last: {}, pen: ["pen"] }, "selection, element, pen");
   }],
+  ["a phone buzzes by its own way, sound is let through, and a driven browser says so", "/blank", async (p) => {
+    const r = await p.run(async () => {
+      await import("/blood-browser.js");
+      const port = globalThis.__bwPorts.browser, ask = (path) => port.fetch(path, { method: "POST" }), told = [];
+      let shook = null, ticks = 0;
+      Object.defineProperty(navigator, "vibrate", { configurable: true, value: (ms) => { shook = ms; } });
+      Object.defineProperty(navigator, "audioSession", { configurable: true, value: { type: "auto" } });
+      await ask("/buzz?ms=18,70,28");
+      const boxes = document.querySelectorAll("input[switch]").length;
+      Object.defineProperty(navigator, "vibrate", { configurable: true, value: undefined });
+      document.addEventListener("change", () => { ticks += 1; });
+      await ask("/buzz?ms=8"); await ask("/buzz?ms=8");
+      await ask("/aloud");
+      port.events("/screen").addEventListener("screen", (e) => told.push(JSON.parse(e.data).driven));
+      await new Promise((ok) => setTimeout(ok, 50));
+      return { shook, boxes, ticks, left: document.querySelectorAll("input[switch]").length, type: navigator.audioSession.type, told, driven: !!navigator.webdriver };
+    });
+    eq({ ...r, told: undefined, driven: undefined }, { shook: [18, 70, 28], boxes: 0, ticks: 2, left: 1, type: "playback" }, "buzz and sound");
+    eq(r.told, [r.driven], "driven");
+  }],
   ["a finger that rests carries, one that moves scrolls, and a drag may begin on a button", "/blank", async (p) => {
     await p.run(async ({ h }) => {
       await import("/blood-browser.js");
