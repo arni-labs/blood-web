@@ -209,6 +209,12 @@ pub fn buzz<M>(mut c: web.Cmds<M>, ms: [i64]) {
 /// sound: for an app that is listened to, not for a click or a chime beside what someone reads.
 pub fn hear_when_silent<M>(mut c: web.Cmds<M>) { c.fetch("browser:aloud", "port:browser/aloud", .{ method: .Post }) }
 
+/// Puts `data-<name>` on the page itself (`<html>`), where a look kept in CSS as `:root[data-look="night"]` asks for it.
+/// A look that only an element of the app asks about takes an attribute there instead. `""` takes it off.
+pub fn mark_page<M>(mut c: web.Cmds<M>, name: str, value: str) {
+    c.fetch("browser:mark", "port:browser/mark?name=${web.percent_encode(name)}", .{ method: .Post, body: .Text("$value") })
+}
+
 /// Where an element stands in the window, and all its words.
 @derive(Eq, Show, std.Json, web.Wire)
 pub struct Element { pub x: f64, pub y: f64, pub width: f64, pub height: f64, pub text: str }

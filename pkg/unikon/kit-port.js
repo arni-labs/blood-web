@@ -13,12 +13,13 @@
     const offs = changed.map((name) => kit.on(name, () => { if (done()) { offs.forEach((off) => off()); ok(); } }));
   });
 
-  // The kit hands out the values every look has. An app's own sheet adds more (`--k-magenta`), and a canvas needs those too.
+  // The kit hands out the values every look has, as they were when it last read them. An app's own sheet adds more
+  // (`--k-magenta`) and may change them all with the look someone picks, and a canvas needs those too.
   function declared() {
     const out = {}, now = getComputedStyle(document.documentElement);
     const walk = (rules) => {
       for (const rule of rules) {
-        for (const name of rule.style ?? []) if (name.startsWith("--k-")) out[name.slice(4)] = now.getPropertyValue(name).trim();
+        for (const name of rule.style ?? []) if (name.startsWith("--k-")) out[name.slice(4)] ??= now.getPropertyValue(name).trim();
         if (rule.cssRules) walk(rule.cssRules);
       }
     };
@@ -155,7 +156,7 @@
       const r = kit.run(thing, id);
       return json(r && { ...r, started: at(r.started_at), ended: at(r.ended_at), heard: at(r.heard_at), numbers: r.numbers ?? null });
     },
-    app: () => json({ name: kit.app.name, summary: kit.app.summary, people: kit.people, labels: labels(), tokens: Object.entries({ ...declared(), ...kit.look.tokens }).map(([k, v]) => [k, String(v)]) }),
+    app: () => json({ name: kit.app.name, summary: kit.app.summary, people: kit.people, labels: labels(), tokens: Object.entries({ ...kit.look.tokens, ...declared() }).map(([k, v]) => [k, String(v)]) }),
     things: () => json(Object.entries(kit.things).map(([name, t]) => ({ name, ...t }))),
     open: async (_, __, url) => answer(await kit.open(url)),
     busy([on]) { kit.busy(on === "true"); return json({ ok: true }); },

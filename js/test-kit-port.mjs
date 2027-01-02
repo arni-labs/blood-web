@@ -152,7 +152,7 @@ const ask = async (path, body, type = "") => {
   const app = await ask("/app");
   assert.equal(app.name, "Trips");
   assert.deepEqual(app.labels, [["slot", "slot thing"], ["slot/things", "slot things"], ["slot/add", "slot add"], ["slot/place/open", "slot place open"], ["slot/move/book", "slot move book"]]);
-  assert.deepEqual(app.tokens, [["here", "#ff0"], ["magenta", "#F2307E"], ["lemon", "#FFDC2E"]]);
+  assert.deepEqual(app.tokens, [["here", "#000"], ["magenta", "#F2307E"], ["lemon", "#FFDC2E"]]);
   pressed.get("contextmenu")({ target: { closest: () => ({ dataset: { reach: "slot", record: "s1", near: "top" } }) } });
   pressed.get("pointerdown")({ target: { closest: () => null } });
   assert.deepEqual(did.at(-1), ["reach", { thing: "slot", record: "s1", near: "top" }]);

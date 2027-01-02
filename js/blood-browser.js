@@ -473,6 +473,11 @@
       }
       if (what === "buzz") { buzz(q.get("ms").split(",").map(Number)); return text(""); }
       if (what === "aloud") { if (navigator.audioSession) navigator.audioSession.type = "playback"; return text(""); }
+      if (what === "mark") {
+        const value = words(body);
+        if (value) document.documentElement.setAttribute(`data-${q.get("name")}`, value); else document.documentElement.removeAttribute(`data-${q.get("name")}`);
+        return text("");
+      }
       if (what === "unselect") { getSelection()?.removeAllRanges(); return text(""); }
       if (what === "under") return json(under(q.get("at")));
       if (what === "let-go") { letGo(words(body)); return text(""); }
