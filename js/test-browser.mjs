@@ -929,9 +929,17 @@ const tests = [
       const words = new DataTransfer(); words.setData("text/plain", "words");
       const paste = (d) => { const e = new ClipboardEvent("paste", { clipboardData: d, cancelable: true }); say.dispatchEvent(e); return e.defaultPrevented; };
       const more = new DataTransfer(); more.items.add(new File([blob], "pasted.png", { type: "image/png" }));
-      const pasted = [paste(words), paste(more)];
+      const pasted = [paste(words), paste(more)], before = say.value;
+      say.value = "a draft"; say.dispatchEvent(new Event("change"));
+      const draft = say.value;
+      say.value = before;
       const same = await ask("/shrink?side=800&most=1000000", got[0].at), small = await ask("/shrink?side=200&most=1000000", got[0].at), broken = await ask("/shrink?side=200&most=1000000", got[1].at);
       const pic = new Image(); pic.src = small.at; await pic.decode();
+      const pen = canvas.getContext("2d");
+      for (let n = 0; n < 2500; n += 1) { pen.fillStyle = `hsl(${n * 47} 90% ${n % 90}%)`; pen.fillRect(n % 100 * 4, Math.floor(n / 100) * 4, 4, 4); }
+      const busy = new DataTransfer(); busy.items.add(new File([await new Promise((ok) => canvas.toBlob(ok, "image/png"))], "busy.png", { type: "image/png" }));
+      paste(busy);
+      const tight = await ask("/shrink?side=400&most=5000", got.pop().at);
       const old = port.file(got[0].at) === undefined, held = port.file(small.at).type;
       await port.fetch("/let-go", { method: "POST", headers: {}, body: new TextEncoder().encode(small.at) });
       await port.fetch("/height/say?most=50", { headers: {} });
@@ -939,9 +947,9 @@ const tests = [
       say.value = "1";
       await port.fetch("/height/say?most=50", { headers: {} });
       for (const s of streams) s.close();
-      return { emptied, chosen, pasted, count: got.length, same: same.at === got[0].at, small: [small.name, small.kind, pic.naturalWidth, pic.naturalHeight], broken, old, held, gone: port.file(small.at) === undefined, high, low: say.style.height };
+      return { emptied, chosen, pasted, draft, tight: tight.bytes > 0 && tight.bytes <= 5000, count: got.length, same: same.at === got[0].at, small: [small.name, small.kind, pic.naturalWidth, pic.naturalHeight], broken, old, held, gone: port.file(small.at) === undefined, high, low: say.style.height };
     });
-    eq(r, { emptied: 0, chosen: ["a wide.png", "broken.png"], pasted: [false, true], count: 3, same: true, small: ["a wide.jpg", "image/jpeg", 200, 50], broken: 422, old: true, held: "image/jpeg", gone: true, high: "50px", low: "20px" }, "files");
+    eq(r, { emptied: 0, chosen: ["a wide.png", "broken.png"], pasted: [false, true], draft: "a draft", tight: true, count: 3, same: true, small: ["a wide.jpg", "image/jpeg", 200, 50], broken: 422, old: true, held: "image/jpeg", gone: true, high: "50px", low: "20px" }, "files");
   }],
   ["how far the page is scrolled and what stands at a point are told", "/blank", async (p) => {
     const r = await p.run(async ({ h }) => {
