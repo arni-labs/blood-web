@@ -61,6 +61,7 @@ pub const OP_DEF_SLOTS: u8 = 35u8
 pub const OP_SPAWN_SLOTS: u8 = 36u8
 pub const OP_BIND_EVENT: u8 = 37u8
 pub const OP_CMD_CAP: u8 = 38u8
+pub const OP_FAULT: u8 = 39u8
 
 pub const CAP_CANVAS2D: u8 = 1u8
 pub const CAP_GPU: u8 = 2u8
@@ -441,6 +442,13 @@ pub fn OpBuf.cmd_timer_cancel(mut b: OpBuf, key: str) {
 pub fn OpBuf.cmd_focus(mut b: OpBuf, key_id: u64) {
     b.body.push_byte(OP_CMD_FOCUS)
     b.body.push_u64_le(key_id)
+    b.count += 1u32
+}
+
+/// Tells the browser's console what this page asked for and did not get.
+pub fn OpBuf.fault(mut b: OpBuf, what: str) {
+    b.body.push_byte(OP_FAULT)
+    b.push_str(what)
     b.count += 1u32
 }
 

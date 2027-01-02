@@ -15,6 +15,10 @@ priv fn lists() -> Part<str, Told> {
         v.p { v => v.text("heard $s") }
         v.el("img") { v => v.attr("src", DRAWING) }
         v.el("iframe") { v => v.attr("src", DRAWING) }
+        v.memo(1u64, if s == "" { 1u64 } else { 2u64 }) { v =>
+            v.p { v => v.text("kept") }
+            if s != "" { v.p { v => v.text("dropped") } }
+        }
     }, { mut s: str, move m: Told, mut _c: Cmds<Told> =>
         match move m { .Came(name, said) => s.push("$name$said") }
     })
@@ -56,6 +60,7 @@ test "answers that come together are each heard, and drawn once" {
     put_answer(mut came, "nobody", "3")
     let patch = ask(ABI_EVENT, h, came.into_vec())
     assert patch.contains("heard a1b2")
+    assert !drawn.contains("v.memo keeps one element") && patch.contains("v.memo keeps one element")
     assert !patch.contains("heard a1b2heard")
 }
 
@@ -67,10 +72,15 @@ test "a drawing held in an address is shown by an image and by nothing else" {
         v.el("img") { v => v.attr("src", "data:image/svg+xmlx,<b>") }
         v.el("img") { v => v.attr("src", "blob:null/1") }
         v.el("iframe") { v => v.attr("src", "blob:null/2") }
+        v.el("video") { v => v.attr("src", "blob:null/3") }
+        v.el("video") { v => v.attr("src", DRAWING) }
+        v.el("source") { v => v.attr("src", "blob:null/4") }
     }
     assert html.contains("<img src=\"data:image/svg+xml;")
     assert html.contains("<iframe></iframe>")
     assert html.contains("<a></a>")
     assert !html.contains("svg+xmlx")
     assert html.contains("blob:null/1") && !html.contains("blob:null/2")
+    assert html.contains("<video src=\"blob:null/3\">") && html.contains("<video></video>")
+    assert !html.contains("blob:null/4")
 }

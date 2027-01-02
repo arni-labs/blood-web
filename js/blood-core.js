@@ -521,6 +521,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
     }
   }
 
+  const told = new Set(); // what the console was told is wrong with this page
   let lent = null; // what `autofocus` took the focus for, and from
   function applyPatch(bytes, reason, quiet = false) {
     try { return draw(bytes, reason, quiet); } finally {
@@ -747,7 +748,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
         case 21: { const key = r.str(); if (net || netLoading) pushCmd(() => withNet(curGen, (n) => n.closeSse(key))); break; }
         case 22: { const key = r.str(), ms = r.u32(); pushCmd(() => withNet(curGen, (n) => n.setTimer(key, ms, curGen))); break; }
         case 23: { const key = r.str(); if (net || netLoading) pushCmd(() => withNet(curGen, (n) => n.cancelTimer(key))); break; }
-        case 24: { const keyId = r.u64(); pushCmd(() => keys.get(keyId)?.focus?.()); break; }
+        case 24: { const keyId = r.u64(); pushCmd(() => { if (keyId) keys.get(keyId)?.focus?.(); else if (root.contains(document.activeElement)) document.activeElement.blur(); }); break; }
         case 25: { const url = r.str(), rep = r.u8() === 1; pushCmd(() => withNet(curGen, (n) => n.navigate(url, rep))); break; }
         case 26: { const on = r.u8() === 1; if (on || net || netLoading) pushCmd(() => withNet(curGen, (n) => n.setRouteSub(on))); break; }
         case 27: { // CLEAR_ROOT
@@ -931,6 +932,7 @@ export function mountIsland(root, runtime, islandId, partName, propBytes = EMPTY
           }
           break;
         }
+        case 39: { const what = r.str(); if (!told.has(what)) { told.add(what); console.warn(`blood-web: ${what}`); } break; }
         case 38: { // CMD_CAP (opt-in canvas2d / gpu / audio)
           const kind = r.u8(), sel = r.str(), data = r.bytes().slice();
           pushCmd(() => {

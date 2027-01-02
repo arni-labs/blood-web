@@ -326,11 +326,20 @@ pub fn ViewCore.set_attr_known(mut c: ViewCore, name: str, val: str) {
     c.tree.set_attr(idx, name, val)
 }
 
-/// Whether the element that is open is an `<img>`.
-priv fn ViewCore.in_img(c: ViewCore) -> bool {
-    if c.is_ssr() { return c.ssr.in_img() }
+/// Whether the element that is open is one of `tags`.
+priv fn ViewCore.in_one_of(c: ViewCore, tags: [str]) -> bool {
+    if c.is_ssr() { return c.ssr.in_one_of(tags) }
     let idx = c.open_stack[c.open_stack.len() - 1u64].to_u64()
-    c.tree.span_eq_str(c.tree.nodes[idx].text, "img")
+    for tag in tags { if c.tree.span_eq_str(c.tree.nodes[idx].text, tag) { return true } }
+    false
+}
+
+/// What an address may hold beside a safe one, where it is only shown or played: a drawing in an image, a chosen file in
+/// an image, a film or a sound.
+priv fn ViewCore.only_shown(c: ViewCore, name: str, val: str) -> bool {
+    if name != "src" { return false }
+    if starts_with_ci(val, "blob:") { return c.in_one_of(["img", "video", "audio"]) }
+    is_svg_picture(val) && c.in_one_of(["img"])
 }
 
 @inline(never)
@@ -341,7 +350,7 @@ pub fn ViewCore.set_attr(mut c: ViewCore, name: str, val: str) {
         c.faults.push(Fault { what: "unsafe attr: ${name}", path: "", part: "" })
         return
     }
-    if is_url_attr(name) && !is_safe_url(val) && !(name == "src" && (is_svg_picture(val) || starts_with_ci(val, "blob:")) && c.in_img()) {
+    if is_url_attr(name) && !is_safe_url(val) && !c.only_shown(name, val) {
         c.faults.push(Fault { what: "unsafe url in ${name}", path: "", part: "" })
         return
     }

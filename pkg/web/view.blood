@@ -38,6 +38,13 @@ pub fn Cmds.focus<M>(mut c: Cmds<M>, id: Id) {
     })
 }
 
+/// Takes the focus away from whatever in this page has it, as a tap on nothing does.
+pub fn Cmds.blur<M>(mut c: Cmds<M>) {
+    c.host.push(HostCmd {
+        kind: 3u8, key: "", method: "", url: "", content_type: "", body: [], id: 0u64, flag: false,
+    })
+}
+
 pub fn Cmds.fetch<M>(mut c: Cmds<M>, key: str, url: str, move o: FetchOptions = FetchOptions {}) {
     let (ct, bytes): (str, Vec<u8>) = match move o.body {
         .None => ("", []),

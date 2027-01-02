@@ -187,6 +187,9 @@ pub fn View.memo<M>(mut v: View<M>, key: u64, rev: u64, body: (mut View<M>) -> (
     let sub_tree = std.mem.replace(mut v.core.tree, move saved_tree)
     v.core.open_stack = move saved_open
     if sub_tree.first_root == NO_NODE { return }
+    if sub_tree.first_root != sub_tree.last_root {
+        v.core.faults.push(Fault { what: "v.memo keeps one element, and this one drew more: the others can go missing", path: "", part: "" })
+    }
     let sub_idx = v.core.memo_subs.len().to_u32()
     v.core.memo_subs.push(.Some(MemoSub { key, rev, tree: move sub_tree, has_subs }))
     v.core.tree.has_memo = true
