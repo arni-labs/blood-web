@@ -209,6 +209,14 @@ function deleteFboEntry(gl, entry) {
   if (entry.depthRb) gl.deleteRenderbuffer(entry.depthRb);
 }
 
+/** Keeps the texture that is bound sharp when seen at a slant. The card is asked for its limit once: each asking waits for all it still has to draw. */
+function sharpen(gl, st) {
+  const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
+  if (!aniso) return;
+  st.slant ??= Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT));
+  gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, st.slant);
+}
+
 function setBlend(gl, mode) {
   if (mode === BLEND_NONE) { gl.disable(gl.BLEND); return; }
   gl.enable(gl.BLEND);
@@ -539,8 +547,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
         gl.bindTexture(gl.TEXTURE_2D, entry.tex);
         gl.generateMipmap(gl.TEXTURE_2D);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-        const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
-        if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+        sharpen(gl, st);
       }
     } else if (op === OP_CREATE_TEXTURE_R8) {
       const id = u(), w = u(), h = u();
@@ -868,8 +875,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
           if (mips) {
             g2.generateMipmap(g2.TEXTURE_2D);
             g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_MIN_FILTER, linear ? g2.LINEAR_MIPMAP_LINEAR : g2.NEAREST_MIPMAP_NEAREST);
-            const aniso = g2.getExtension("EXT_texture_filter_anisotropic");
-            if (aniso) g2.texParameterf(g2.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, g2.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+            sharpen(g2, st);
           } else {
             g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_MIN_FILTER, filt);
           }
