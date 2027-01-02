@@ -158,7 +158,7 @@ const server = Bun.serve({
     const url = new URL(req.url);
     await sleep(Number(url.searchParams.get("delay")) || 0);
     if (url.pathname === "/blood-dom.js") return new Response(Bun.file(join(here, "blood-dom.js")), { headers: { "content-type": "text/javascript" } });
-    if (["/blood-browser.js", "/blood-canvas2d.js", "/blood-audio.js"].includes(url.pathname)) return new Response(Bun.file(join(here, url.pathname)), { headers: { "content-type": "text/javascript" } });
+    if (["/blood-browser.js", "/blood-canvas2d.js", "/blood-audio.js", "/blood-gpu.js"].includes(url.pathname)) return new Response(Bun.file(join(here, url.pathname)), { headers: { "content-type": "text/javascript" } });
     if (url.pathname === "/harness.js") return new Response(HARNESS, { headers: { "content-type": "text/javascript" } });
     if (url.pathname === "/counter.wasm") return new Response(Bun.file(COUNTER_WASM), { headers: { "content-type": "application/wasm" } });
     if (url.pathname === "/fake.wasm") return new Response(EMPTY_WASM, { headers: { "content-type": "application/wasm" } });
@@ -1078,6 +1078,24 @@ const tests = [
     eq(r.rest < 1e-4 && r.again > 20 * r.between && r.again > 0.01, true, `the room ${r.rest} ${r.again} ${r.between}`);
     eq(r.loop.every((v) => Math.abs(v - 0.25) < 0.01), true, `the loop ${r.loop}`);
     eq(r.graphics, 200, "graphics");
+  }],
+  ["a smoothed scene leaves its depths for the next pass, and a canvas says how wide words are", "/blank", async (p) => {
+    const r = await p.run(async (_, sent) => {
+      await import("/blood-gpu.js");
+      await import("/blood-browser.js");
+      // From GpuBuf: a red triangle over a 64 x 32 scene, 0.25 deep on the left and 0.75 on the right, smoothed and resolved
+      // with its depths; then a pass over the canvas that shows the depth as red and the scene as green.
+      const canvas = document.createElement("canvas");
+      document.body.append(canvas);
+      window.__bw_caps.gpu(canvas, Uint8Array.from(atob(sent), (c) => c.charCodeAt(0)));
+      const gl = canvas.getContext("webgl2"), at = (x) => { const px = new Uint8Array(4); gl.readPixels(x, 16, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); return [...px]; };
+      const colours = [at(0), at(32), at(63)], error = gl.getError();
+      const reply = await globalThis.__bwPorts.browser.fetch(`/widths?font=${encodeURIComponent("bold 20px monospace")}`, { method: "POST", body: new TextEncoder().encode(JSON.stringify(["a", "abcd", ""])) });
+      return { colours, error, widths: JSON.parse(new TextDecoder().decode(await reply.arrayBuffer())) };
+    }, "QldHTAEAAABaAAAAZAEAAAEAAIBCAAAAQgAAgD8CAQB9fVIDAs8BkwEyAQJAIAQCAwoBCwAAQCAMAAAAAAAAAAAAAAAAAACAPyEBAQEEARYAAAMzAQoAIQAAAAQCFAAC4gIBFAED4wIBFyN2ZXJzaW9uIDMwMCBlcwp2b2lkIG1haW4oKXt2ZWMyIHA9dmVjMihmbG9hdCgoZ2xfVmVydGV4SUQ8PDEpJjIpLGZsb2F0KGdsX1ZlcnRleElEJjIpKSoyLi0xLjtnbF9Qb3NpdGlvbj12ZWM0KHAscC54Ki41LDEuKTt9I3ZlcnNpb24gMzAwIGVzCnByZWNpc2lvbiBoaWdocCBmbG9hdDtvdXQgdmVjNCBvO3ZvaWQgbWFpbigpe289dmVjNCgxLiwwLiwwLiwxLik7fSN2ZXJzaW9uIDMwMCBlcwpwcmVjaXNpb24gaGlnaHAgZmxvYXQ7dW5pZm9ybSBzYW1wbGVyMkQgYyxkO2luIHZlYzIgdl91djtvdXQgdmVjNCBvO3ZvaWQgbWFpbigpe289dmVjNCh0ZXh0dXJlKGQsdl91dikucix0ZXh0dXJlKGMsdl91dikuciwwLiwxLik7fWNk");
+    eq(r.error, 0, "no error");
+    eq(r.colours.map(([red, green]) => [Math.round(red / 255 * 100), green]), [[25, 255], [50, 255], [75, 255]], "depths");
+    eq(r.widths.map((w) => Math.round(w / r.widths[0])), [1, 4, 0], "widths");
   }],
   ["a finger that rests carries, one that moves scrolls, and a drag may begin on a button", "/blank", async (p) => {
     await p.run(async ({ h }) => {

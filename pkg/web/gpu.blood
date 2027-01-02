@@ -623,13 +623,28 @@ pub fn GpuBuf.uniform_3fv(mut b: GpuBuf, name: str, vals: [f32]) {
 pub fn GpuBuf.create_scene_fbo_ms(
     mut b: GpuBuf, fbo_id: u32, col_tex_id: u32, w: u32, h: u32, samples: u32, hdr: bool
 ) {
+    b.scene_fbo_ms(fbo_id, col_tex_id, 0u32, w, h, samples, hdr)
+}
+
+/// As `create_scene_fbo_ms`, and `resolve_fbo` also leaves the scene's depths in the texture `depth_tex_id`
+/// (`DEPTH_COMPONENT24`), for a pass after it that has to know how far away things are: fog, clouds.
+pub fn GpuBuf.create_scene_fbo_ms_depth(
+    mut b: GpuBuf, fbo_id: u32, col_tex_id: u32, depth_tex_id: u32, w: u32, h: u32, samples: u32, hdr: bool
+) {
+    b.scene_fbo_ms(fbo_id, col_tex_id, depth_tex_id, w, h, samples, hdr)
+}
+
+fn GpuBuf.scene_fbo_ms(
+    mut b: GpuBuf, fbo_id: u32, col_tex_id: u32, depth_tex_id: u32, w: u32, h: u32, samples: u32, hdr: bool
+) {
     b.ops.push_byte(GPU_OP_CREATE_SCENE_FBO_MS)
     b.push_var(fbo_id)
     b.push_var(col_tex_id)
     b.push_var(w)
     b.push_var(h)
     b.push_var(samples)
-    b.ops.push_byte(if hdr { 1u8 } else { 0u8 })
+    b.ops.push_byte((if hdr { 1u8 } else { 0u8 }) | (if depth_tex_id == 0 { 0u8 } else { 2u8 }))
+    if depth_tex_id != 0 { b.push_var(depth_tex_id) }
     b.count += 1u32
 }
 

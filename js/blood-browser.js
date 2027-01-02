@@ -500,6 +500,12 @@
         const el = document.getElementById(name), r = el?.getBoundingClientRect();
         return el ? text(JSON.stringify({ x: r.left, y: r.top, width: r.width, height: r.height, text: el.textContent })) : text("", 404);
       }
+      if (what === "widths") {
+        const all = JSON.parse(words(body)), ctx = document.createElement("canvas").getContext("2d");
+        await document.fonts.load(q.get("font"), all.join("")).catch(() => {});
+        ctx.font = q.get("font");
+        return text(JSON.stringify(all.map((one) => ctx.measureText(one).width)));
+      }
       if (what === "pixels") {
         const el = document.getElementById(name), slot = q.get("slot"), from = slot === null ? el : globalThis.__bw_caps?.canvas2d?.slot(el, +slot);
         if (!from) return text("", 404);

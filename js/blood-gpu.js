@@ -209,6 +209,18 @@ function deleteFboEntry(gl, entry) {
   if (entry.depthRb) gl.deleteRenderbuffer(entry.depthRb);
 }
 
+/** An empty texture of depths in the place of the one with that id. */
+function depthTexture(gl, st, id, w, h) {
+  const old = st.textures.get(id);
+  if (old) gl.deleteTexture(old.tex);
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+  for (const [how, value] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, how, value);
+  st.textures.set(id, { tex, w, h });
+  return tex;
+}
+
 /** Keeps the texture that is bound sharp when seen at a slant. The card is asked for its limit once: each asking waits for all it still has to draw. */
 function sharpen(gl, st) {
   const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
@@ -692,17 +704,8 @@ export function applyGpu(canvas, bytes, onContextEvent) {
         count++;
         continue;
       }
-      const oldTex = st.textures.get(texId);
-      if (oldTex) gl.deleteTexture(oldTex.tex);
       if (existing) deleteFboEntry(gl, existing);
-      const tex = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      st.textures.set(texId, { tex, w, h });
+      const tex = depthTexture(gl, st, texId, w, h);
       const fbo = gl.createFramebuffer();
       const prev = st.currentFbo ? (st.fbos.get(st.currentFbo)?.fbo ?? null) : null;
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -728,10 +731,6 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       if (existing) deleteFboEntry(gl, existing);
       const oldCol = st.textures.get(colTexId);
       if (oldCol) gl.deleteTexture(oldCol.tex);
-      if (depthTexId) {
-        const oldDep = st.textures.get(depthTexId);
-        if (oldDep) gl.deleteTexture(oldDep.tex);
-      }
       const canHdr = wantHdr && !!(gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float"));
       if (canHdr) gl.getExtension("OES_texture_float_linear");
       const ctex = gl.createTexture();
@@ -742,17 +741,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       st.textures.set(colTexId, { tex: ctex, w, h });
-      let dtex = null;
-      if (depthTexId) {
-        dtex = gl.createTexture();
-        gl.bindTexture(gl.TEXTURE_2D, dtex);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, w, h, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        st.textures.set(depthTexId, { tex: dtex, w, h });
-      }
+      const dtex = depthTexId ? depthTexture(gl, st, depthTexId, w, h) : null;
       const fbo = gl.createFramebuffer();
       const prev = st.currentFbo ? (st.fbos.get(st.currentFbo)?.fbo ?? null) : null;
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -764,10 +753,10 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, prev);
       st.fbos.set(fboId, { fbo, texId: colTexId, depthTexId, w, h, hdr: wantHdr });
     } else if (op === OP_CREATE_SCENE_FBO_MS) {
-      const fboId = u(), colTexId = u(), w = Math.max(1, u()), h = Math.max(1, u()), wantSamples = u(), wantHdr = bytes[p++] === 1;
+      const fboId = u(), colTexId = u(), w = Math.max(1, u()), h = Math.max(1, u()), wantSamples = u(), how = bytes[p++], wantHdr = (how & 1) === 1, depthTexId = how & 2 ? u() : 0;
       // Compared with what was asked for, before anything is asked of the GPU: those questions stall the frame.
       const existing = st.fbos.get(fboId);
-      if (existing && existing.ms && existing.texId === colTexId && existing.w === w && existing.h === h && existing.wantSamples === wantSamples && existing.wantHdr === wantHdr) {
+      if (existing && existing.ms && existing.texId === colTexId && existing.w === w && existing.h === h && existing.wantSamples === wantSamples && existing.wantHdr === wantHdr && existing.depthTexId === depthTexId) {
         count++;
         continue;
       }
@@ -800,9 +789,11 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       st.textures.set(colTexId, { tex: ctex, w, h });
       const prev = st.currentFbo ? (st.fbos.get(st.currentFbo)?.fbo ?? null) : null;
+      const dtex = depthTexId ? depthTexture(gl, st, depthTexId, w, h) : null;
       const resolveFbo = gl.createFramebuffer();
       gl.bindFramebuffer(gl.FRAMEBUFFER, resolveFbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, ctex, 0);
+      if (dtex) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, dtex, 0);
       if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
         console.error("blood-gpu: msaa resolve framebuffer " + fboId + " incomplete");
       }
@@ -821,7 +812,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
         console.error("blood-gpu: msaa scene framebuffer " + fboId + " incomplete");
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, prev);
-      st.fbos.set(fboId, { fbo, resolveFbo, colorRb, depthRb, texId: colTexId, w, h, hdr: canHdr, samples, wantSamples, wantHdr, ms: true });
+      st.fbos.set(fboId, { fbo, resolveFbo, colorRb, depthRb, texId: colTexId, depthTexId, w, h, hdr: canHdr, samples, wantSamples, wantHdr, ms: true });
     } else if (op === OP_RESOLVE_FBO) {
       const fboId = u();
       const entry = st.fbos.get(fboId);
@@ -829,7 +820,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
         const prev = st.currentFbo ? (st.fbos.get(st.currentFbo)?.fbo ?? null) : null;
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER, entry.fbo);
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, entry.resolveFbo);
-        gl.blitFramebuffer(0, 0, entry.w, entry.h, 0, 0, entry.w, entry.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        gl.blitFramebuffer(0, 0, entry.w, entry.h, 0, 0, entry.w, entry.h, gl.COLOR_BUFFER_BIT | (entry.depthTexId ? gl.DEPTH_BUFFER_BIT : 0), gl.NEAREST);
         if (gl.invalidateFramebuffer) {
           gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT]);
         }

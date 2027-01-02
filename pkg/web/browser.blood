@@ -451,6 +451,19 @@ pub fn on_pixels<M>(mut v: web.View<M>, key: str, send: (move Option<Vec<u8>>) -
     v.on_fetch(key) { move r => send(if move r is .Ok(reply) { .Some(reply.body.clone()) } else { .None }) }
 }
 
+/// Asks how wide each of these is, in px, when a canvas draws it in `font` ("bold 58px B612, Arial"). The font is waited
+/// for. `on_widths(key)` gives them in the same order.
+pub fn ask_widths<M>(mut c: web.Cmds<M>, key: str, font: str, words: Vec<str>) {
+    c.fetch(key, "port:browser/widths?font=${web.percent_encode(font)}", .{ method: .Post, body: .Text(std.json.encode(words)) })
+}
+
+pub fn on_widths<M>(mut v: web.View<M>, key: str, send: (move Vec<f64>) -> M) {
+    v.on_fetch(key) { move r =>
+        let told = if r is .Ok(reply) { reply.text() } else { "[]" }
+        send(match try { std.json.decode<Vec<f64>>(told)? } { .Ok(list) => move list, .Err(_) => [] })
+    }
+}
+
 /// Keeps `text` under `name` in this browser, until it is forgotten.
 pub fn keep<M>(mut c: web.Cmds<M>, name: str, text: str) {
     c.fetch("browser:keep", "port:browser/kept/${web.percent_encode(name)}", .{ method: .Put, body: .Text(text.clone()) })

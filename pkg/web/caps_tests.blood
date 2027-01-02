@@ -137,3 +137,12 @@ test "WorkerAction.encode keeps head and header fields on single lines" {
     }.encode()
     assert f == "FETCH 1 10 GET/x https://example.test/pH:x:1\n\n"
 }
+
+test "a smoothed scene can leave its depths in a texture" {
+    let g = GpuBuf.new()
+    g.create_scene_fbo_ms(1, 2, 64, 32, 4, true)
+    g.create_scene_fbo_ms_depth(1, 2, 3, 64, 32, 4, true)
+    let b = g.to_vec()
+    let n = GPU_OP_CREATE_SCENE_FBO_MS
+    assert b[b.len() - 15..].to_vec() == [n, 1, 2, 64, 32, 4, 1, n, 1, 2, 64, 32, 4, 3, 3]
+}
