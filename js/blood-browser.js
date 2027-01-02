@@ -472,6 +472,11 @@
         return text("", el ? 200 : 404);
       }
       if (what === "buzz") { buzz(q.get("ms").split(",").map(Number)); return text(""); }
+      if (what === "graphics") {
+        const gl = document.createElement("canvas").getContext("webgl2");
+        gl?.getExtension("WEBGL_lose_context")?.loseContext();
+        return text("", gl ? 200 : 404);
+      }
       if (what === "aloud") { if (navigator.audioSession) navigator.audioSession.type = "playback"; return text(""); }
       if (what === "mark") {
         const value = words(body);
@@ -570,6 +575,13 @@
         size.observe(document.body);
         queueMicrotask(tell);
         stream.close = () => { cancelAnimationFrame(frame); removeEventListener("scroll", soon); size.disconnect(); };
+        return stream;
+      }
+      if (pathname === "/sound") {
+        const tell = () => stream.dispatchEvent(new MessageEvent("sound", { data: JSON.stringify(window.__bw_caps?.audio?.now?.() ?? {}) }));
+        const timer = setInterval(tell, Math.max(16, +q.get("every") || 250));
+        queueMicrotask(tell);
+        stream.close = () => clearInterval(timer);
         return stream;
       }
       if (pathname === "/dictation") { stream.close = dictate(stream); return stream; }

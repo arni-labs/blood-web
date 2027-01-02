@@ -575,6 +575,134 @@ function workletCmd(cmd, a, b) {
   } catch {}
 }
 
+// Sound made live: the browser's own sound nodes, joined as the page says. What is made for one batch only is held by
+// nobody afterwards, and the browser lets go of it once it has sounded.
+const nodes = new Map(); // id -> { node, kind, from, loop, started }
+const WAVES = ["sine", "square", "sawtooth", "triangle"];
+const FILTERS = ["lowpass", "highpass", "bandpass", "peaking", "lowshelf", "highshelf", "notch", "allpass"];
+const VALUES = ["gain", "frequency", "detune", "Q", "playbackRate", "pan", "delayTime"];
+const ONCE = 1 << 24;
+let since = -1; // where the times of this batch count from, on the sound clock; below 0: from now
+
+const real = (v, or = 0) => (Number.isFinite(v) ? v : or);
+const when = (at) => Math.max(ctx.currentTime, (since < 0 ? ctx.currentTime : since) + real(at));
+
+// Hands over the sample, now or once it has arrived.
+function withSample(id, take) {
+  if (buffers.has(id)) take(buffers.get(id));
+  else pendingUrls.get(id)?.then(() => { if (buffers.has(id)) take(buffers.get(id)); });
+}
+
+// A room takes only samples at the context's own rate.
+function atOwnRate(buf) {
+  if (buf.sampleRate === ctx.sampleRate) return buf;
+  const step = buf.sampleRate / ctx.sampleRate, frames = Math.max(1, Math.floor(buf.length / step));
+  const out = ctx.createBuffer(buf.numberOfChannels, frames, ctx.sampleRate);
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const a = buf.getChannelData(c), b = out.getChannelData(c);
+    for (let i = 0; i < frames; i++) { const x = i * step, k = Math.floor(x); b[i] = a[k] + ((a[k + 1] ?? a[k]) - a[k]) * (x - k); }
+  }
+  return out;
+}
+
+function makeNode(id, kind, form, sample, v) {
+  if (!ensureContext()) return;
+  let node;
+  const own = { kind };
+  const put = (name, value) => { node[name].value = real(value); };
+  if (kind === 0) { node = ctx.createGain(); put("gain", v[0]); }
+  else if (kind === 1) { node = ctx.createOscillator(); node.type = WAVES[form] ?? "sine"; put("frequency", v[0]); }
+  else if (kind === 2) { node = ctx.createBiquadFilter(); node.type = FILTERS[form] ?? "lowpass"; put("frequency", v[0]); put("Q", v[1]); put("gain", v[2]); }
+  else if (kind === 3) { node = ctx.createStereoPanner(); put("pan", v[0]); }
+  else if (kind === 4) { node = ctx.createDelay(Math.max(0.001, real(v[1], 1))); put("delayTime", v[0]); }
+  else if (kind === 5) { node = ctx.createDynamicsCompressor(); put("threshold", v[0]); put("knee", v[1]); put("ratio", v[2]); put("attack", v[3]); put("release", v[4]); }
+  else if (kind === 6) { node = ctx.createConvolver(); withSample(sample, (buf) => { node.buffer = atOwnRate(buf); }); }
+  else if (kind === 7) {
+    node = ctx.createBufferSource();
+    put("playbackRate", clampRate(v[0]));
+    own.sample = sample;
+    own.loop = form;
+    own.part = [real(v[1]), real(v[2])];
+  } else return;
+  own.node = node;
+  nodes.set(id, own);
+}
+
+function startNode(id, at, from, long) {
+  const own = nodes.get(id);
+  if (!own || own.started || !own.node.start) return;
+  own.started = true;
+  const t = when(at);
+  if (own.kind === 1) { own.node.start(t); return; }
+  withSample(own.sample, (buf) => {
+    if (own.over) return;
+    const { node } = own, start = Math.max(0, real(from));
+    let first = start;
+    node.buffer = buf;
+    if (own.loop) {
+      const [begin, part] = own.part;
+      node.loop = true;
+      if (part > 0) {
+        // A beginning below 0 puts the part in the middle of the sample.
+        node.loopStart = begin < 0 ? Math.max(0, (buf.duration - part) / 2) : begin;
+        node.loopEnd = Math.min(buf.duration, node.loopStart + part);
+        first += node.loopStart;
+      }
+    }
+    const args = [Math.max(t, ctx.currentTime), first];
+    if (long > 0) args.push(long);
+    node.start(...args);
+    if (own.end !== undefined) node.stop(Math.max(own.end, ctx.currentTime));
+  });
+}
+
+function endNode(id, at) {
+  const own = nodes.get(id);
+  if (!own?.started || !own.node.stop) return;
+  own.end = when(at);
+  if (own.kind === 1 || own.node.buffer) own.node.stop(own.end);
+  else if (own.end <= ctx.currentTime) own.over = true;
+}
+
+function dropNode(id) {
+  const own = nodes.get(id);
+  if (!own) return;
+  nodes.delete(id);
+  own.over = true;
+  if (own.started && (own.kind === 1 || own.node.buffer)) own.node.stop();
+  own.node.disconnect();
+}
+
+function joinNodes(from, to, value) {
+  const a = nodes.get(from)?.node, b = to === 0 ? master : nodes.get(to)?.node;
+  const into = value === 255 ? b : b?.[VALUES[value]];
+  if (a && into) a.connect(into);
+}
+
+function moveValue(id, value, how, to, at, over) {
+  const param = nodes.get(id)?.node[VALUES[value]];
+  if (!param) return;
+  const t = when(at), v = real(to);
+  if (how === 0) param.setValueAtTime(v, t);
+  else if (how === 1) param.linearRampToValueAtTime(v, t);
+  else if (how === 2) param.exponentialRampToValueAtTime(v || 1e-5, t);
+  else if (how === 3) param.setTargetAtTime(v, t, Math.max(0.0001, real(over)));
+  else if (typeof param.cancelAndHoldAtTime === "function") param.cancelAndHoldAtTime(t);
+  else { const now = param.value; param.cancelScheduledValues(t); param.setValueAtTime(now, t); }
+}
+
+function forgetOnce() {
+  for (const id of nodes.keys()) if (id >= ONCE) nodes.delete(id);
+  since = -1;
+}
+
+// What `web.browser.on_sound` tells a page.
+applyAudio.now = () => ({
+  at: ctx?.currentTime ?? 0,
+  running: ctx?.state === "running",
+  samples: [...buffers].map(([id, buf]) => ({ id, seconds: buf.duration })),
+});
+
 export function applyAudio(bytes, onMsg) {
   if (!(bytes instanceof Uint8Array)) bytes = new Uint8Array(bytes);
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -665,10 +793,35 @@ export function applyAudio(bytes, onMsg) {
         workletCmd(cmd, a, b);
         break;
       }
+      case 13: { // node
+        const id = u(), kind = u8(), form = u8(), sample = u();
+        makeNode(id, kind, form, sample, Array.from({ length: u8() }, f));
+        break;
+      }
+      case 14: // join
+        joinNodes(u(), u(), u8());
+        break;
+      case 15: // value
+        moveValue(u(), u8(), u8(), f(), f(), f());
+        break;
+      case 16: // start
+        startNode(u(), f(), f(), f());
+        break;
+      case 17: // end
+        endNode(u(), f());
+        break;
+      case 18: // drop
+        dropNode(u());
+        break;
+      case 19: // since
+        since = dv.getFloat64(p, true);
+        p += 8;
+        break;
       default:
         throw new Error("blood-audio: unknown BWAU op " + op);
     }
   }
+  forgetOnce();
   return count;
 }
 

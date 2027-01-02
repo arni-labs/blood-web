@@ -158,7 +158,7 @@ const server = Bun.serve({
     const url = new URL(req.url);
     await sleep(Number(url.searchParams.get("delay")) || 0);
     if (url.pathname === "/blood-dom.js") return new Response(Bun.file(join(here, "blood-dom.js")), { headers: { "content-type": "text/javascript" } });
-    if (url.pathname === "/blood-browser.js" || url.pathname === "/blood-canvas2d.js") return new Response(Bun.file(join(here, url.pathname)), { headers: { "content-type": "text/javascript" } });
+    if (["/blood-browser.js", "/blood-canvas2d.js", "/blood-audio.js"].includes(url.pathname)) return new Response(Bun.file(join(here, url.pathname)), { headers: { "content-type": "text/javascript" } });
     if (url.pathname === "/harness.js") return new Response(HARNESS, { headers: { "content-type": "text/javascript" } });
     if (url.pathname === "/counter.wasm") return new Response(Bun.file(COUNTER_WASM), { headers: { "content-type": "application/wasm" } });
     if (url.pathname === "/fake.wasm") return new Response(EMPTY_WASM, { headers: { "content-type": "application/wasm" } });
@@ -1038,6 +1038,46 @@ const tests = [
     });
     eq({ ...r, told: undefined, driven: undefined }, { shook: [18, 70, 28], boxes: 0, ticks: 2, left: 1, type: "playback", marks: ["night", null] }, "buzz and sound");
     eq(r.told, [r.driven], "driven");
+  }],
+  ["sound made live goes through its filter, its room and its loop, and the page hears the clock", "/blank", async (p) => {
+    const r = await p.run(async () => {
+      const rate = 48000;
+      let heard;
+      window.AudioContext = class extends OfflineAudioContext { constructor() { super(2, rate * 2, rate); heard = this; } };
+      const { applyAudio } = await import("/blood-audio.js");
+      await import("/blood-browser.js");
+      const ops = [], f32 = (v) => [...new Uint8Array(new Float32Array([v]).buffer)];
+      const u = (v) => { const out = []; do { out.push((v & 127) | (v > 127 ? 128 : 0)); v >>>= 7; } while (v); return out; };
+      const node = (id, kind, form, sample, ...v) => ops.push(13, ...u(id), kind, form, ...u(sample), v.length, ...v.flatMap(f32));
+      const join = (a, b, knob = 255) => ops.push(14, ...u(a), ...u(b), knob);
+      const start = (id, ...v) => ops.push(16, ...u(id), ...v.flatMap(f32));
+      const end = (id, at) => ops.push(17, ...u(id), ...f32(at));
+      const once = 1 << 24, clap = new Float32Array(rate / 10), step = new Float32Array(rate);
+      clap[0] = 1; clap[clap.length - 1] = 1; // a room that says it again a tenth of a second later
+      step.fill(0.25, rate * 0.4, rate * 0.6);
+      const data = new Uint8Array(new Float32Array([...clap, ...step]).buffer);
+      ops.push(4, 1, ...u(rate), 1, ...u(clap.length), 0, 4, 2, ...u(rate), 1, ...u(step.length), ...u(clap.length * 4));
+      // On the left a high tone through a low filter, from 0 to 0.5; on the right the middle of a sample, going round, from 1 on.
+      node(1, 2, 0, 0, 200, 0.7, 0); node(2, 3, 0, 0, -1); join(1, 2); join(2, 0);
+      node(once, 1, 0, 0, 4000); join(once, 1); start(once, 0, 0, 0); end(once, 0.5);
+      node(3, 3, 0, 0, 1); join(3, 0);
+      node(once + 1, 7, 1, 2, 1, -1, 0.2); join(once + 1, 3); start(once + 1, 1, 0, 0);
+      // A blip into the room at 0.6.
+      node(4, 6, 0, 1); join(4, 0); node(once + 2, 1, 1, 0, 100); join(once + 2, 4); start(once + 2, 0.6, 0, 0); end(once + 2, 0.605);
+      const frame = new Uint8Array(16 + ops.length + data.length), dv = new DataView(frame.buffer);
+      frame.set([66, 87, 65, 85, 1]); dv.setUint32(8, ops.length, true); dv.setUint32(12, data.length, true); frame.set(ops, 16); frame.set(data, 16 + ops.length);
+      applyAudio(frame);
+      const sound = new Promise((ok) => { const s = globalThis.__bwPorts.browser.events("/sound?every=20"); s.addEventListener("sound", (e) => { s.close(); ok(JSON.parse(e.data)); }); });
+      const now = await sound, out = await heard.startRendering();
+      const loud = (ch, from, to) => { let most = 0; const d = out.getChannelData(ch); for (let i = from * rate | 0; i < to * rate; i++) most = Math.max(most, Math.abs(d[i])); return most; };
+      const graphics = (await globalThis.__bwPorts.browser.fetch("/graphics", { method: "GET" })).status;
+      return { now, low: loud(0, 0.1, 0.5), rest: loud(0, 0.52, 0.59), again: loud(0, 0.7, 0.71), between: loud(0, 0.62, 0.69), loop: [loud(1, 1.01, 1.2), loud(1, 1.5, 1.9)], graphics };
+    });
+    eq(r.now, { at: 0, running: false, samples: [{ id: 1, seconds: 0.1 }, { id: 2, seconds: 1 }] }, "the clock and the samples");
+    eq(r.low > 0.0005 && r.low < 0.01, true, `filtered ${r.low}`);
+    eq(r.rest < 1e-4 && r.again > 20 * r.between && r.again > 0.01, true, `the room ${r.rest} ${r.again} ${r.between}`);
+    eq(r.loop.every((v) => Math.abs(v - 0.25) < 0.01), true, `the loop ${r.loop}`);
+    eq(r.graphics, 200, "graphics");
   }],
   ["a finger that rests carries, one that moves scrolls, and a drag may begin on a button", "/blank", async (p) => {
     await p.run(async ({ h }) => {

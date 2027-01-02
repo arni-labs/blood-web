@@ -460,6 +460,27 @@ pub fn forget<M>(mut c: web.Cmds<M>, name: str) {
     c.fetch("browser:keep", "port:browser/kept/${web.percent_encode(name)}", .{ method: .Delete })
 }
 
+/// Asks whether the browser can draw with `GpuBuf` at all (WebGL 2): `on_done(key)` says so. Without it a canvas stays
+/// empty, and the page has to say why.
+pub fn ask_graphics<M>(mut c: web.Cmds<M>, key: str) { c.fetch(key, "port:browser/graphics") }
+
+/// The sound clock. `at` is what `AudioBuf.since` counts from; it stands still while nothing may sound: before the first
+/// press, and while the page is out of sight. `samples`: each sample that has arrived.
+@derive(Eq, Show, Default, std.Json, web.Wire)
+pub struct Sound { pub at: f64 = 0.0, pub running: bool = false, pub samples: Vec<Sample> = [] }
+
+@derive(Copy, Eq, Show, std.Json, web.Wire)
+pub struct Sample { pub id: i64, pub seconds: f64 }
+
+/// Tells the sound clock every `every` milliseconds while `draw` mentions it: for music that writes its next notes a
+/// little ahead, or one sample after another.
+pub fn on_sound<M>(mut v: web.View<M>, every: i64, send: (move Sound) -> M) {
+    web.net.events(mut v, "browser:sound", "port:browser/sound?every=$every", events: ["sound"]) { move ev =>
+        let words = if ev is .Event { data, .. } { data.clone() } else { "" }
+        send(match try { std.json.decode<Sound>(words)? } { .Ok(s) => move s, .Err(_) => Sound {} })
+    }
+}
+
 /// Asks for what is kept under `name`. `on_kept(key)` gives it, or `None`.
 pub fn ask_kept<M>(mut c: web.Cmds<M>, key: str, name: str) { c.fetch(key, "port:browser/kept/${web.percent_encode(name)}") }
 

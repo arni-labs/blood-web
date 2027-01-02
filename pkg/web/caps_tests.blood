@@ -45,6 +45,26 @@ test "BWC2, BWGL, and BWAU frame headers and clear" {
     assert a.is_empty()
 }
 
+test "live sound names its nodes, their joins and when their knobs move" {
+    let a = AudioBuf.new()
+    a.level(1, 0.5)
+    a.join(1, SPEAKERS)
+    let note = a.once()
+    a.wave(note, .Triangle, 440.0)
+    assert note != a.once()
+    a.join_knob(note, 1, .Level)
+    a.ease(1, .Level, 0.0, 2.0)
+    a.since(3.0)
+    let b = a.to_vec()
+    assert a.count == 6u32
+    assert b[16..26].to_vec() == [13, 1, 0, 0, 0, 1, 0, 0, 0, 63]
+    assert b[26..30].to_vec() == [14, 1, 0, 255]
+    assert b[30..38].to_vec() == [13, 128, 128, 128, 8, 1, 3, 0]
+    assert b[43..50].to_vec() == [14, 128, 128, 128, 8, 1, 0]
+    a.clear()
+    assert a.once() == note
+}
+
 test "synth helpers produce bounded and deterministic PCM" {
     let click = synth_click(880.0, 2.0)
     assert click.len() == 864u64
