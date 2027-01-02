@@ -368,7 +368,9 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.REPEAT);
       gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.REPEAT);
       gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.REPEAT);
-      gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, w, h, d, 0, gl.RED, gl.UNSIGNED_BYTE, dataBytes.byteLength === 0 ? null : dataBytes);
+      // Four bytes for each point are colours, one is a single value.
+      const four = dataBytes.byteLength === w * h * d * 4;
+      gl.texImage3D(gl.TEXTURE_3D, 0, four ? gl.RGBA8 : gl.R8, w, h, d, 0, four ? gl.RGBA : gl.RED, gl.UNSIGNED_BYTE, dataBytes.byteLength === 0 ? null : dataBytes);
       st.textures3d.set(id, { tex, w, h, d });
     } else if (op === OP_BIND_TEXTURE_3D) {
       const unit = u(), texId = u();

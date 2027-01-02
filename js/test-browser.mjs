@@ -1097,6 +1097,24 @@ const tests = [
     eq(r.colours.map(([red, green]) => [Math.round(red / 255 * 100), green]), [[25, 255], [50, 255], [75, 255]], "depths");
     eq(r.widths.map((w) => Math.round(w / r.widths[0])), [1, 4, 0], "widths");
   }],
+  ["a volume of four values at each point is read as a colour", "/blank", async (p) => {
+    const r = await p.run(async () => {
+      await import("/blood-gpu.js");
+      // From GpuBuf: one point of a 1 x 1 x 2 volume on the left half of a 64 x 32 canvas, the other on the right.
+      const text = new TextEncoder(), points = [255, 0, 51, 255, 0, 255, 102, 255];
+      const vertex = text.encode("#version 300 es\nvoid main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2))*2.-1.;gl_Position=vec4(p,0.,1.);}");
+      const fragment = text.encode("#version 300 es\nprecision highp float;precision highp sampler3D;uniform sampler3D v;out vec4 o;void main(){o=texture(v,vec3(.5,.5,gl_FragCoord.x<32.?.25:.75));}");
+      const far = (n) => [(n & 127) | 128, n >> 7], ends = vertex.length + fragment.length;
+      const ops = [2, 1, 0, vertex.length, vertex.length, ...far(fragment.length), 31, 2, 1, 1, 2, ...far(ends), 8, 0, 11, 0, 0, 64, 32, 4, 1, 32, 0, 2, ...far(ends + 8), 1, 22, 4, 0, 3];
+      const blob = [...vertex, ...fragment, ...points, 118], long = (n) => [n & 255, n >> 8, 0, 0];
+      const canvas = document.createElement("canvas");
+      document.body.append(canvas);
+      window.__bw_caps.gpu(canvas, Uint8Array.from([66, 87, 71, 76, 1, 0, 0, 0, ...long(ops.length), ...long(blob.length), ...ops, ...blob]));
+      const gl = canvas.getContext("webgl2"), at = (x) => { const px = new Uint8Array(4); gl.readPixels(x, 16, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); return [...px]; };
+      return { left: at(8), right: at(56), error: gl.getError() };
+    });
+    eq(r, { left: [255, 0, 51, 255], right: [0, 255, 102, 255], error: 0 }, "volume");
+  }],
   ["a finger that rests carries, one that moves scrolls, and a drag may begin on a button", "/blank", async (p) => {
     await p.run(async ({ h }) => {
       await import("/blood-browser.js");

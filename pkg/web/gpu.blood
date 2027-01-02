@@ -238,6 +238,13 @@ pub fn GpuBuf.create_texture_3d_r8(
     b.count += 1u32
 }
 
+/// A volume with four values at each point (`w * h * d * 4` bytes), bound with `bind_texture_3d`.
+pub fn GpuBuf.create_texture_3d_rgba(
+    mut b: GpuBuf, id: u32, w: u32, h: u32, d: u32, rgba: [u8], linear: bool
+) {
+    b.create_texture_3d_r8(id, w, h, d, rgba, linear)
+}
+
 pub fn GpuBuf.update_texture_rgba(mut b: GpuBuf, id: u32, w: u32, h: u32, rgba: [u8]) {
     b.ops.push_byte(GPU_OP_UPDATE_TEXTURE_RGBA)
     b.push_var(id)
