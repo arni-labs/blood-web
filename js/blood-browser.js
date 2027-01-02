@@ -153,7 +153,8 @@
   const given = (el, stream, q) => {
     const take = (e) => {
       const from = e.type === "change" ? e.target : e.clipboardData, all = [...(from?.files ?? [])].filter((f) => f.type.startsWith(q.get("kind")));
-      if (e.type === "change") e.target.value = ""; else if (all.length) e.preventDefault();
+      if (e.type === "change" && e.target instanceof HTMLInputElement && e.target.type === "file") e.target.value = "";
+      if (e.type === "paste" && all.length) e.preventDefault();
       if (all.length) stream.dispatchEvent(new MessageEvent("files", { data: JSON.stringify(all.map(keep)) }));
     };
     for (const type of ["change", "paste"]) el.addEventListener(type, take);
@@ -162,13 +163,21 @@
   async function shrink(at, side, most) {
     const f = files.get(at), pic = await createImageBitmap(f), long = Math.max(pic.width, pic.height);
     if (f.size <= most && long <= side && /^image\/(png|jpeg|webp|gif)$/.test(f.type)) { pic.close(); return { at, name: f.name, kind: f.type, bytes: f.size }; }
-    const to = document.createElement("canvas"), by = Math.min(1, side / long);
-    to.width = Math.round(pic.width * by); to.height = Math.round(pic.height * by);
-    to.getContext("2d").drawImage(pic, 0, 0, to.width, to.height);
-    pic.close();
-    const made = await new Promise((ok) => to.toBlob(ok, "image/jpeg", 0.86));
-    letGo(at);
-    return keep(new File([made], `${f.name.replace(/\.[^.]*$/, "")}.jpg`, { type: made.type }));
+    const to = document.createElement("canvas");
+    try {
+      for (let edge = Math.min(long, Math.floor(side)); edge >= 1; edge = Math.floor(edge * 0.75)) {
+        to.width = Math.max(1, Math.round(pic.width * edge / long));
+        to.height = Math.max(1, Math.round(pic.height * edge / long));
+        to.getContext("2d").drawImage(pic, 0, 0, to.width, to.height);
+        const made = await new Promise((ok) => to.toBlob(ok, "image/jpeg", 0.86));
+        if (!made) break;
+        if (made.size > most) continue;
+        const fitted = keep(new File([made], `${f.name.replace(/\.[^.]*$/, "")}.jpg`, { type: made.type }));
+        letGo(at);
+        return fitted;
+      }
+      throw new Error("Picture cannot fit");
+    } finally { pic.close(); }
   }
 
   // What stands at each of these points of the window, from the front to the back.
