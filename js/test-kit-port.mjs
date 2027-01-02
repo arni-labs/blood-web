@@ -34,7 +34,13 @@ const pressed = new Map();
 globalThis.window = { katagami: kit, addEventListener: (type, fn) => pressed.set(type, fn) };
 let drew;
 globalThis.MutationObserver = class { constructor(fn) { drew = fn; } observe() {} };
-globalThis.document = { readyState: "complete", getElementById: (id) => inputs[id] ?? null };
+const at_root = { "--k-here": "#000", "--k-magenta": " #F2307E", "--k-lemon": "#FFDC2E" };
+globalThis.getComputedStyle = () => ({ getPropertyValue: (name) => at_root[name] ?? "" });
+const styleSheets = [
+  { get cssRules() { throw new Error("another site's sheet"); } },
+  { cssRules: [{ style: ["color", "--k-here", "--k-magenta", "--mine"] }, { cssRules: [{ style: ["--k-lemon", "--k-elsewhere"] }] }] },
+];
+globalThis.document = { readyState: "complete", documentElement: {}, styleSheets, getElementById: (id) => inputs[id] ?? null };
 // The page carries the packed one (scripts/build-js.mjs), so both are asked the same.
 const packed = process.argv.includes("--packed");
 await import(packed ? "../pkg/unikon/kit-port.min.js" : "../pkg/unikon/kit-port.js");
@@ -146,7 +152,7 @@ const ask = async (path, body, type = "") => {
   const app = await ask("/app");
   assert.equal(app.name, "Trips");
   assert.deepEqual(app.labels, [["slot", "slot thing"], ["slot/things", "slot things"], ["slot/add", "slot add"], ["slot/place/open", "slot place open"], ["slot/move/book", "slot move book"]]);
-  assert.deepEqual(app.tokens, [["here", "#ff0"]]);
+  assert.deepEqual(app.tokens, [["here", "#ff0"], ["magenta", "#F2307E"], ["lemon", "#FFDC2E"]]);
   pressed.get("contextmenu")({ target: { closest: () => ({ dataset: { reach: "slot", record: "s1", near: "top" } }) } });
   pressed.get("pointerdown")({ target: { closest: () => null } });
   assert.deepEqual(did.at(-1), ["reach", { thing: "slot", record: "s1", near: "top" }]);

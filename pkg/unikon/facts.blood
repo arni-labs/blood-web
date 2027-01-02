@@ -198,7 +198,8 @@ pub fn About.label(a: About, thing: str, kind: str = "", name: str = "") -> str 
     found(a.labels, key) ?? (if name == "" { thing.clone() } else { name.replace("_", " ") })
 }
 
-/// A value of the look, for what is drawn on a canvas: `token("here")`. HTML and SVG take `var(--k-here)`.
+/// A value of the look, for what is drawn on a canvas: `token("here")`. HTML and SVG take `var(--k-here)`. A `--k-` value that
+/// the app's own sheet gives the page is here too.
 pub fn About.token(a: About, name: str) -> str { found(a.tokens, name) ?? "" }
 
 priv fn found(all: Vec<Named>, key: str) -> Option<str> {

@@ -13,6 +13,19 @@
     const offs = changed.map((name) => kit.on(name, () => { if (done()) { offs.forEach((off) => off()); ok(); } }));
   });
 
+  // The kit hands out the values every look has. An app's own sheet adds more (`--k-magenta`), and a canvas needs those too.
+  function declared() {
+    const out = {}, now = getComputedStyle(document.documentElement);
+    const walk = (rules) => {
+      for (const rule of rules) {
+        for (const name of rule.style ?? []) if (name.startsWith("--k-")) out[name.slice(4)] = now.getPropertyValue(name).trim();
+        if (rule.cssRules) walk(rule.cssRules);
+      }
+    };
+    for (const sheet of document.styleSheets) try { walk(sheet.cssRules); } catch { /* another site's sheet cannot be read */ }
+    return Object.fromEntries(Object.entries(out).filter(([, value]) => value));
+  }
+
   // Moves of one kind sent in one go, as when many times are opened with one press, go to the host as one call.
   const waiting = new Map(); // `thing/move` -> [{ row, ok }]
   function move(thing, name, row) {
@@ -142,7 +155,7 @@
       const r = kit.run(thing, id);
       return json(r && { ...r, started: at(r.started_at), ended: at(r.ended_at), heard: at(r.heard_at), numbers: r.numbers ?? null });
     },
-    app: () => json({ name: kit.app.name, summary: kit.app.summary, people: kit.people, labels: labels(), tokens: Object.entries(kit.look.tokens).map(([k, v]) => [k, String(v)]) }),
+    app: () => json({ name: kit.app.name, summary: kit.app.summary, people: kit.people, labels: labels(), tokens: Object.entries({ ...declared(), ...kit.look.tokens }).map(([k, v]) => [k, String(v)]) }),
     things: () => json(Object.entries(kit.things).map(([name, t]) => ({ name, ...t }))),
     open: async (_, __, url) => answer(await kit.open(url)),
     busy([on]) { kit.busy(on === "true"); return json({ ok: true }); },
