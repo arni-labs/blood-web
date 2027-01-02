@@ -1045,6 +1045,19 @@ const tests = [
     await p.mouse("mousePressed", 50, 230, { button: "left", clickCount: 1 }); for (const x of [55, 70, 90]) await p.mouse("mouseMoved", x, 230, { button: "left", buttons: 1 });
     await rest(50); await p.mouse("mouseReleased", 90, 230, { button: "left", clickCount: 1 }); await rest(50);
     const pulled = await seen();
+    await p.mouse("mousePressed", 50, 203, { button: "left", clickCount: 1 });
+    await p.mouse("mouseMoved", 50, 198, { button: "left", buttons: 1 });
+    await p.mouse("mouseReleased", 50, 198, { button: "left", clickCount: 1 });
+    await p.mouse("mouseMoved", 50, 230);
+    eq((await seen()).book, [], "hover after release outside the book");
+    await p.run(() => {
+      const key = document.getElementById("key");
+      const send = (el, type, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 77, pointerType: "mouse", clientX: 50, clientY: y, buttons: type === "pointerdown" ? 1 : 0 }));
+      send(key, "pointerdown", 203);
+      send(document.body, "pointercancel", 198);
+      send(key, "pointermove", 230);
+    });
+    eq((await seen()).book, [], "hover after cancellation outside the book");
     await p.click("#key"); await p.click("#choose");
     await p.run(() => document.getElementById("choose").focus()); await p.key("Enter");
     const r = { ...(await seen()), picks: await p.run(() => picks) };

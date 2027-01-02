@@ -239,9 +239,19 @@
       if ((key && !keys) || (pen && e.pointerType !== "pen")) return;
       if (pen) e.preventDefault();
       if (!key && !rests) { begin(e); return; }
-      early.set(e.pointerId, { e, key, rests, timer: rests ? setTimeout(() => { early.delete(e.pointerId); begin(e); }, hold) : 0 });
+      // Until the drag begins the button keeps its click, so release can land outside el.
+      addEventListener("pointerup", released, true);
+      addEventListener("pointercancel", released, true);
+      early.set(e.pointerId, { e, key, rests, timer: rests ? setTimeout(() => { drop(e.pointerId); begin(e); }, hold) : 0 });
     };
-    const drop = (id) => { clearTimeout(early.get(id)?.timer); early.delete(id); };
+    const released = (e) => drop(e.pointerId);
+    const drop = (id) => {
+      clearTimeout(early.get(id)?.timer);
+      if (early.delete(id) && !early.size) {
+        removeEventListener("pointerup", released, true);
+        removeEventListener("pointercancel", released, true);
+      }
+    };
     const begin = (e, key) => {
       flush();
       held.set(e.pointerId, { key, kind: e.pointerType, button: e.button, contact: Math.max(e.width, e.height) || 0, from: place(e), at: place(e) });
