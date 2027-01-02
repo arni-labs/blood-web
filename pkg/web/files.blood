@@ -7,6 +7,7 @@ pub struct File { pub at: str, pub name: str, pub kind: str, pub bytes: i64 }
 
 /// Takes the files that are chosen in the `<input type="file">` with that id, or pasted into the field with that id, while
 /// `draw` mentions it. `kind` is how their type begins, such as `"image/"`; others are left alone.
+/// A button marked `data-picks: "<id>"` opens the choice of an input that is hidden, by press and by key.
 pub fn on_files<M>(mut v: web.View<M>, id: str, kind: str, send: (move Vec<File>) -> M) {
     web.net.events(mut v, "browser:files:$id", "port:browser/files/${web.percent_encode(id)}?kind=${web.percent_encode(kind)}", events: ["files"]) { move ev =>
         let words = if ev is .Event { data, .. } { data.clone() } else { "" }

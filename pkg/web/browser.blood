@@ -146,6 +146,25 @@ pub fn on_track<M>(mut v: web.View<M>, id: str, send: (move Track) -> M) {
     }
 }
 
+/// How a press is taken. `hold`: how long, in milliseconds, a finger or pen must rest before it is: until then it scrolls
+/// the page, so the element needs no `touch-action`; a mouse is taken at once. `keys`: a drag may begin on a button, link or field
+/// inside, which is then not pressed; without a drag it still is.
+@derive(Eq, Show, Default)
+pub struct Grip {
+    pub hold: u64 = 0
+    pub keys: bool = false
+}
+
+/// As `on_track`, for a press that is taken as `grip` says: `Grip { hold: 300 }` to carry a card out of a list that scrolls,
+/// `Grip { keys: true }` to turn a page that has buttons on it. The first track is a `.Down` where the press began.
+pub fn on_grip<M>(mut v: web.View<M>, id: str, grip: Grip, send: (move Track) -> M) {
+    let keys = if grip.keys { "&keys=true" } else { "" }
+    web.net.events(mut v, "browser:track:$id", "port:browser/track/${web.percent_encode(id)}?hold=${grip.hold}$keys", events: ["track"]) { move ev =>
+        let words = if ev is .Event { data, .. } { data.clone() } else { "" }
+        send(match try { std.json.decode<Track>(words)? } { .Ok(t) => move t, .Err(_) => Track {} })
+    }
+}
+
 /// As `on_track`, for a pen alone: a finger on the same element still scrolls the page, which has no `touch-action` then.
 pub fn on_pen<M>(mut v: web.View<M>, id: str, send: (move Track) -> M) {
     web.net.events(mut v, "browser:pen:$id", "port:browser/track/${web.percent_encode(id)}?pen=true", events: ["track"]) { move ev =>

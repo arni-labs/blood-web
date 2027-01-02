@@ -217,6 +217,8 @@ async function openPage(send, path) {
     return r.result.value;
   };
   const mouse = (type, x, y, extra = {}) => cdp("Input.dispatchMouseEvent", { type, x, y, ...extra });
+  const touch = (type, touchPoints) => cdp("Input.dispatchTouchEvent", { type, touchPoints });
+  const key = async (name) => { for (const type of ["keyDown", "keyUp"]) await cdp("Input.dispatchKeyEvent", { type, key: name, code: name, ...(name === "Enter" ? { text: "\r", windowsVirtualKeyCode: 13 } : {}) }); };
   const click = async (sel, modifiers = 0) => {
     const { x, y } = await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
     await mouse("mousePressed", x, y, { button: "left", clickCount: 1, modifiers });
@@ -230,7 +232,7 @@ async function openPage(send, path) {
     throw new Error(`timed out waiting for ${what}`);
   };
   await until(`location.href !== "about:blank" && document.body !== null`, path);
-  return { run, evaluate, mouse, click, until, close: () => send("Target.closeTarget", { targetId }) };
+  return { run, evaluate, mouse, touch, key, click, until, close: () => send("Target.closeTarget", { targetId }) };
 }
 
 function eq(got, want, what) {
@@ -1014,6 +1016,43 @@ const tests = [
     });
     eq(before, 0, "nothing is told while the mouse is down");
     eq(r, { kept: 1, text: "some words", at: "one", x: 0, y: true, el: { x: 0, y: 100, width: 80, height: 20, text: "Mark" }, none: 404, last: {}, pen: ["pen"] }, "selection, element, pen");
+  }],
+  ["a finger that rests carries, one that moves scrolls, and a drag may begin on a button", "/blank", async (p) => {
+    await p.run(async ({ h }) => {
+      await import("/blood-browser.js");
+      document.body.style.margin = 0;
+      document.body.append(h.div(`<div id="card" style="height:200px;touch-action:manipulation"><i id="leaf" style="display:block;height:60px">leaf</i></div><div id="book" style="height:200px;touch-action:none"><button id="key" style="display:block;width:120px;height:60px">Key</button></div><button id="choose" data-picks="file">Choose</button><input id="file" type="file" hidden><div style="height:3000px"></div>`));
+      const port = globalThis.__bwPorts.browser;
+      window.card = []; window.book = []; window.pressed = 0; window.picks = 0;
+      const short = (into) => (e) => { const t = JSON.parse(e.data); if (into.at(-1) !== t.step) into.push(t.step); into.far = [t.moved_x, t.moved_y]; };
+      port.events("/track/card?hold=300").addEventListener("track", short(card));
+      port.events("/track/book?hold=0&keys=true").addEventListener("track", short(book));
+      document.getElementById("key").addEventListener("click", () => { pressed += 1; });
+      document.getElementById("file").addEventListener("click", (e) => { e.preventDefault(); picks += 1; });
+      await new Promise((ok) => setTimeout(ok, 50));
+    });
+    const rest = (ms) => p.run((_, t) => new Promise((ok) => setTimeout(ok, t)), ms), touch = (type, x, y) => p.touch(type, type === "touchEnd" ? [] : [{ x, y }]);
+    const seen = () => p.run(() => { const r = { card: [...card], book: [...book], far: [card.far ?? null, book.far ?? null], pressed, y: Math.round(scrollY) }; card.length = book.length = 0; return r; });
+    await touch("touchStart", 50, 150); for (let y = 140; y > 40; y -= 10) await touch("touchMove", 50, y); await touch("touchEnd"); await rest(300);
+    const swept = await seen();
+    await rest(900); await p.run(() => scrollTo(0, 0)); await rest(100);
+    await touch("touchStart", 50, 150); await rest(450);
+    for (let y = 140; y >= 50; y -= 10) await touch("touchMove", 50, y);
+    await rest(50); await touch("touchEnd"); await rest(50);
+    const carried = await seen();
+    await touch("touchStart", 50, 230); for (let x = 60; x <= 150; x += 10) await touch("touchMove", x, 230); await rest(50); await touch("touchEnd"); await rest(400);
+    const turned = await seen();
+    await p.mouse("mousePressed", 50, 230, { button: "left", clickCount: 1 }); for (const x of [55, 70, 90]) await p.mouse("mouseMoved", x, 230, { button: "left", buttons: 1 });
+    await rest(50); await p.mouse("mouseReleased", 90, 230, { button: "left", clickCount: 1 }); await rest(50);
+    const pulled = await seen();
+    await p.click("#key"); await p.click("#choose");
+    await p.run(() => document.getElementById("choose").focus()); await p.key("Enter");
+    const r = { ...(await seen()), picks: await p.run(() => picks) };
+    eq({ steps: swept.card, scrolled: swept.y > 50 }, { steps: [], scrolled: true }, "a finger that moves at once scrolls");
+    eq(carried, { card: ["Down", "Move", "Up"], book: [], far: [[0, -100], null], pressed: 0, y: 0 }, "a finger that rests carries");
+    eq([turned.book, turned.far[1], turned.pressed], [["Down", "Move", "Up"], [100, 0], 0], "a finger from a button");
+    eq([pulled.book, pulled.far[1], pulled.pressed], [["Down", "Move", "Up"], [40, 0], 0], "a mouse from a button");
+    eq([r.book, r.pressed, r.picks], [[], 1, 2], "a press on the button, and the file field opened by press and key");
   }],
   ["a mouse press takes the mouse to turn the view, and a canvas that was emptied says so", "/blank", async (p) => {
     await p.run(async ({ h }) => {

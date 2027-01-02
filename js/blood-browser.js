@@ -146,6 +146,11 @@
     try { if (tab) { tab.opener = null; tab.document.open(); tab.document.write(page); tab.document.close(); } } catch { ok = false; tab.close(); }
     for (const stream of openers.get(name) ?? []) stream.dispatchEvent(new MessageEvent("opened", { data: String(ok) }));
   });
+  // A button that opens a file field: a browser lets a page do that only at the press itself.
+  addEventListener("click", (e) => {
+    const key = e.target.closest?.("[data-picks]");
+    if (key && !e.defaultPrevented) document.getElementById(key.dataset.picks)?.click();
+  });
   // What a person gave the page, by the address that shows it.
   const files = new Map();
   const keep = (f) => { const at = URL.createObjectURL(f); files.set(at, f); return { at, name: f.name, kind: f.type, bytes: f.size }; };
@@ -210,9 +215,10 @@
     return () => { cancelAnimationFrame(frame); size.disconnect(); inside.disconnect(); document.fonts?.removeEventListener("loadingdone", tell); };
   }; }
 
-  // A press belongs to the element until it ends, wherever the pointer goes. What can be pressed inside it keeps its own.
+  // A press belongs to the element until it ends, wherever the pointer goes. What can be pressed inside it keeps its own,
+  // or with `keys` only until the pointer moves. With `hold` a finger must rest that long first, and until then it scrolls.
   function track(el, stream, q) {
-    const held = new Map(), moved = new Map(), pen = q.get("pen");
+    const held = new Map(), moved = new Map(), early = new Map(), pen = q.get("pen"), hold = +(q.get("hold") ?? 0), keys = q.get("keys"), near = 9;
     let frame = 0;
     const spot = (e, r) => ({ x: e.clientX - r.left, y: e.clientY - r.top, pressure: e.pressure }), place = (e) => ({ x: e.clientX, y: e.clientY });
     const tell = (step, id, points) => {
@@ -229,24 +235,38 @@
     };
     const inside = (e) => { const inner = e.target.closest("a, button, input, label, select, textarea"); return inner && inner !== el && el.contains(inner); };
     const down = (e) => {
-      if (inside(e) || (pen && e.pointerType !== "pen")) return;
+      const key = inside(e), rests = hold > 0 && e.pointerType !== "mouse";
+      if ((key && !keys) || (pen && e.pointerType !== "pen")) return;
       if (pen) e.preventDefault();
+      if (!key && !rests) { begin(e); return; }
+      early.set(e.pointerId, { e, key, rests, timer: rests ? setTimeout(() => { early.delete(e.pointerId); begin(e); }, hold) : 0 });
+    };
+    const drop = (id) => { clearTimeout(early.get(id)?.timer); early.delete(id); };
+    const begin = (e, key) => {
       flush();
-      held.set(e.pointerId, { kind: e.pointerType, button: e.button, contact: Math.max(e.width, e.height) || 0, from: place(e), at: place(e) });
+      held.set(e.pointerId, { key, kind: e.pointerType, button: e.button, contact: Math.max(e.width, e.height) || 0, from: place(e), at: place(e) });
       try { el.setPointerCapture(e.pointerId); } catch { /* it has ended already */ }
       tell("Down", e.pointerId, [spot(e, el.getBoundingClientRect())]);
     };
     // One message for each frame, with every point since the last.
     const move = (e) => {
+      const one = early.get(e.pointerId);
+      if (one && Math.hypot(e.clientX - one.e.clientX, e.clientY - one.e.clientY) > near) { drop(e.pointerId); if (!one.rests) begin(one.e, true); }
       if (!held.has(e.pointerId)) return;
       held.get(e.pointerId).at = place(e);
       const r = el.getBoundingClientRect(), all = e.getCoalescedEvents?.() ?? [], points = (all.length ? all : [e]).map((one) => spot(one, r));
       moved.set(e.pointerId, [...(moved.get(e.pointerId) ?? []), ...points]);
       frame ||= requestAnimationFrame(flush);
     };
+    const hush = (e) => { e.stopPropagation(); e.preventDefault(); };
     const end = (step) => (e) => {
+      // What was pressed inside loses a finger that the element takes over.
+      if (e.type === "lostpointercapture" && e.target !== el) return;
+      drop(e.pointerId);
       if (!held.has(e.pointerId)) return;
       flush();
+      // The button that a drag began on is not pressed by it.
+      if (held.get(e.pointerId).key) { addEventListener("click", hush, true); setTimeout(() => removeEventListener("click", hush, true)); }
       if (step === "Up") held.get(e.pointerId).at = place(e);
       tell(step, e.pointerId, step === "Up" ? [spot(e, el.getBoundingClientRect())] : []);
       held.delete(e.pointerId);
@@ -256,8 +276,12 @@
     // Where a finger scrolls, a pen would too.
     const write = (e) => { if (e.touches[0]?.touchType === "stylus" && !inside(e)) e.preventDefault(); };
     if (pen) el.addEventListener("touchstart", write, { passive: false });
+    const still = (e) => { if (held.size && e.cancelable) e.preventDefault(); };
+    if (hold) el.addEventListener("touchmove", still, { passive: false });
     return () => {
       flush();
+      for (const id of [...early.keys()]) drop(id);
+      el.removeEventListener("touchmove", still);
       el.removeEventListener("touchstart", write);
       for (const id of held.keys()) tell("Cancel", id, []);
       for (const type in on) el.removeEventListener(type, on[type]);
