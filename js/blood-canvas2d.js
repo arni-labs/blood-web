@@ -209,10 +209,11 @@ export function applyCanvas2d(canvas, bytes) {
         else ctx.fillStyle = g;
         break;
       }
-      case 50: { // radial_grad_stops(x0, y0, r0, x1, y1, r1, n, n*5 f32)
-        const x0 = f(), y0 = f(), r0 = f(), x1 = f(), y1 = f(), r1 = f();
+      case 50: // radial_grad_stops(x0, y0, r0, x1, y1, r1, n, n*5 f32)
+      case 57: { // conic_grad_stops(angle, x, y, n, n*5 f32)
+        const [x0, y0, r0, x1, y1, r1] = op === 50 ? [f(), f(), f(), f(), f(), f()] : [f(), f(), f()];
         const n = u();
-        const g = ctx.createRadialGradient(x0, y0, Math.max(0, r0), x1, y1, Math.max(0, r1));
+        const g = op === 50 ? ctx.createRadialGradient(x0, y0, Math.max(0, r0), x1, y1, Math.max(0, r1)) : ctx.createConicGradient(x0, y0, r0);
         for (let i = 0; i < n; i++) {
           const t = f(), r = f(), gr = f(), bl = f(), a = f();
           const tt = Math.max(0, Math.min(1, t));

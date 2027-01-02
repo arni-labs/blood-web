@@ -69,6 +69,7 @@ pub const C2D_OP_DRAW_OFFSCREEN_SUB: u8 = 53u8
 pub const C2D_OP_LINEAR_GRAD_STROKE: u8 = 54u8
 pub const C2D_OP_DRAW_PICTURE: u8 = 55u8
 pub const C2D_OP_OFFSCREEN_BEGIN_READ: u8 = 56u8
+pub const C2D_OP_CONIC_GRAD_STOPS: u8 = 57u8
 
 /// Reusable encoder for `BWC2` v1 command buffers.
 pub struct Canvas2d {
@@ -526,6 +527,19 @@ pub fn Canvas2d.radial_grad_stops(
         c2d_f(mut c, stops[i])
         i += 1u64
     }
+    c.count += 1u32
+}
+
+/// Fills with colours that turn around `x`, `y`, from `angle` on (`createConicGradient`): each stop is its place from 0 to 1 and
+/// its red, green, blue (to 255) and alpha (to 1).
+pub fn Canvas2d.conic_grad_stops(mut c: Canvas2d, angle: f32, x: f32, y: f32, stops: [f32]) {
+    c.ops.push_byte(C2D_OP_CONIC_GRAD_STOPS)
+    c2d_f(mut c, angle)
+    c2d_f(mut c, x)
+    c2d_f(mut c, y)
+    let n = stops.len() / 5u64
+    c2d_var(mut c, n.to_u32())
+    for i in 0..n * 5u64 { c2d_f(mut c, stops[i]) }
     c.count += 1u32
 }
 

@@ -57,6 +57,7 @@ const OP_CREATE_TEXTURE_ENCODED = 52;
 const OP_CREATE_PICTURE = 53;
 const OP_DEPTH_COMPARE = 54;
 const OP_CREATE_DRAWN = 55;
+const OP_TEXTURE_SLANT = 56;
 
 const ATTRIB_TYPES = [0x1406, 0x1401, 0x1400, 0x1403, 0x1402]; // FLOAT, UNSIGNED_BYTE, BYTE, UNSIGNED_SHORT, SHORT
 
@@ -221,12 +222,12 @@ function depthTexture(gl, st, id, w, h) {
   return tex;
 }
 
-/** Keeps the texture that is bound sharp when seen at a slant. The card is asked for its limit once: each asking waits for all it still has to draw. */
-function sharpen(gl, st) {
+/** Keeps the texture that is bound sharp when seen at a slant, with `most` samples. The card is asked for its limit once: each asking waits for all it still has to draw. */
+function sharpen(gl, st, most = 8) {
   const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
   if (!aniso) return;
-  st.slant ??= Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT));
-  gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, st.slant);
+  st.slant ??= gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+  gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(most, st.slant));
 }
 
 function setBlend(gl, mode) {
@@ -521,18 +522,20 @@ export function applyGpu(canvas, bytes, onContextEvent) {
         st.vaos.delete(id);
       }
     } else if (op === OP_CREATE_PICTURE || op === OP_CREATE_DRAWN) {
-      const id = u(), drawn = op === OP_CREATE_DRAWN ? document.createElement("canvas") : null;
+      // What is drawn a second time keeps its canvas and, at the same size, its texture.
+      const id = u(), old = st.textures.get(id), drawn = op === OP_CREATE_DRAWN ? old?.drawn ?? document.createElement("canvas") : null;
       let w = drawn ? 0 : u(), h = drawn ? 0 : u();
       const raw = blobRef();
       const flags = bytes[p++], linear = (flags & 2) !== 0, mips = (flags & 8) !== 0;
       if (drawn) {
+        if (old?.drawn) drawn.width = drawn.width; // empty again, with nothing set
         window.__bw_caps.canvas2d(drawn, raw);
         w = drawn.width;
         h = drawn.height;
       }
-      const old = st.textures.get(id);
-      if (old) gl.deleteTexture(old.tex);
-      const tex = gl.createTexture(), inner = flags & 1 ? gl.SRGB8_ALPHA8 : gl.RGBA8;
+      const again = drawn && old?.w === w && old.h === h, inner = flags & 1 ? gl.SRGB8_ALPHA8 : gl.RGBA8;
+      if (old && !again) gl.deleteTexture(old.tex);
+      const tex = again ? old.tex : gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, tex);
       if (drawn) {
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
@@ -545,7 +548,7 @@ export function applyGpu(canvas, bytes, onContextEvent) {
       const wrap = flags & 4 ? gl.REPEAT : gl.CLAMP_TO_EDGE;
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
-      st.textures.set(id, { tex, w, h });
+      st.textures.set(id, { tex, w, h, drawn: old && drawn });
     } else if (op === OP_DEPTH_COMPARE) {
       const entry = st.textures.get(u());
       if (entry) {
@@ -554,6 +557,12 @@ export function applyGpu(canvas, bytes, onContextEvent) {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      }
+    } else if (op === OP_TEXTURE_SLANT) {
+      const entry = st.textures.get(u()), most = u();
+      if (entry) {
+        gl.bindTexture(gl.TEXTURE_2D, entry.tex);
+        sharpen(gl, st, most);
       }
     } else if (op === OP_TEXTURE_MIPS) {
       const entry = st.textures.get(u());

@@ -1115,6 +1115,41 @@ const tests = [
     });
     eq(r, { left: [255, 0, 51, 255], right: [0, 255, 102, 255], error: 0 }, "volume");
   }],
+  ["a canvas drawn again keeps its texture, empty at first, and colours may turn around a point", "/blank", async (p) => {
+    const r = await p.run(async () => {
+      await import("/blood-canvas2d.js");
+      await import("/blood-gpu.js");
+      const text = new TextEncoder(), floats = (...list) => [...new Uint8Array(new Float32Array(list).buffer)], long = (n) => [n & 255, n >> 8, 0, 0], far = (n) => [(n & 127) | 128, n >> 7];
+      const framed = (magic, ops, blob) => [...text.encode(magic), 1, 0, 0, 0, ...long(ops.length), ...long(blob.length), ...ops, ...blob];
+      // From Canvas2d: four by four, filled with colours that turn from red to blue; then the same size with one dot only.
+      const turned = [0, 255, 0, 0, 1, 1, 0, 0, 255, 1], angle = 0.5;
+      const first = framed("BWC2", [1, ...floats(4, 4, 1), 57, ...floats(angle, 2, 2), 2, ...floats(...turned), 3, ...floats(0, 0, 4, 4)], []);
+      const second = framed("BWC2", [1, ...floats(4, 4, 1), 3, ...floats(0, 0, 1, 1)], []);
+      const canvas = document.createElement("canvas"), plain = Object.assign(document.createElement("canvas"), { width: 4, height: 4 }).getContext("2d");
+      const turning = plain.createConicGradient(angle, 2, 2);
+      turning.addColorStop(0, "rgb(255,0,0)"); turning.addColorStop(1, "rgb(0,0,255)");
+      plain.fillStyle = turning; plain.fillRect(0, 0, 4, 4);
+      document.body.append(canvas);
+      const gl = canvas.getContext("webgl2"), slant = gl.getExtension("EXT_texture_filter_anisotropic")?.TEXTURE_MAX_ANISOTROPY_EXT;
+      // From GpuBuf: create_drawn(3), and the first time texture_slant(3, 2).
+      const send = (drawn, more) => window.__bw_caps.gpu(canvas, Uint8Array.from(framed("BWGL", [55, 3, 0, ...far(drawn.length), 0, ...more], drawn)));
+      const seen = () => {
+        const tex = gl.getParameter(gl.TEXTURE_BINDING_2D), px = new Uint8Array(64), fb = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        gl.readPixels(0, 0, 4, 4, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return { tex, sharp: slant ? gl.getTexParameter(gl.TEXTURE_2D, slant) : 2, px: [...Array(4).keys()].reverse().flatMap((y) => [...px.slice(y * 16, y * 16 + 16)]) };
+      };
+      send(first, [56, 3, 2]);
+      const one = seen();
+      send(second, []);
+      const two = seen();
+      const last = second.length && (send(second, []), seen());
+      return { turned: one.px.every((n, i) => n === plain.getImageData(0, 0, 4, 4).data[i]), dot: two.px.slice(0, 8), dark: last.px.filter((n) => n).length, same: one.tex === two.tex && two.tex === last.tex, sharp: [one.sharp, last.sharp], error: gl.getError() };
+    });
+    eq(r, { turned: true, dot: [0, 0, 0, 255, 0, 0, 0, 0], dark: 1, same: true, sharp: [2, 2], error: 0 }, "drawn again");
+  }],
   ["a finger that rests carries, one that moves scrolls, and a drag may begin on a button", "/blank", async (p) => {
     await p.run(async ({ h }) => {
       await import("/blood-browser.js");
