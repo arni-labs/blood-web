@@ -52,6 +52,17 @@
     });
   }
 
+  // The page starts inside `kit.ready`: the kit then knows the app, who looks and where they are, and covers the page until
+  // the lists that its first drawing asks for have come and been drawn.
+  let begun, near = 0; // `near`: questions on their way that the kit answers itself
+  const inited = new Promise((ok) => { begun = ok; });
+  const turn = () => new Promise((ok) => setTimeout(ok));
+  if (kit) globalThis.__bwStart = (mount) => kit.ready(async () => {
+    begun();
+    await mount();
+    do await turn(); while (near);
+  });
+
   const at = (iso) => Date.parse(iso) || 0;
   const who = (p) => (p ? { id: p.id ?? "", name: kit.who(p) } : undefined);
   // A field without a value is left out, so that the page's struct has its own default there.
@@ -182,12 +193,15 @@
 
   (globalThis.__bwPorts ??= {}).unikon = {
     async fetch(path, { body, headers, signal }) {
-      await kit.ready();
+      await inited;
       const { pathname, searchParams } = new URL(path, "port:/");
       const [, name, ...parts] = pathname.split("/").map(decodeURIComponent);
       const text = body instanceof Uint8Array ? new TextDecoder().decode(body) : "";
       const sent = !text ? body : headers["Content-Type"] === "application/json" ? JSON.parse(text) : text;
-      const reply = await routes[name](parts, searchParams, sent);
+      const own = ["app", "me", "things"].includes(name);
+      near += own;
+      let reply;
+      try { reply = await routes[name](parts, searchParams, sent); } finally { near -= own; }
       signal?.throwIfAborted();
       return reply;
     },
@@ -206,7 +220,7 @@
         // Only an endless feed needs the kit to watch for the end of the screen.
         const read = () => kit.records(thing, query);
         if (!id && !query.limit) shown.add(read);
-        kit.ready().then(() => {
+        inited.then(() => {
           if (list && active.get(key) === list) {
             const rows = id ? [kit.record(thing, id)].filter(Boolean) : read();
             list.pending = rows.filter((r) => !r.asked);
@@ -248,7 +262,7 @@
         });
       };
       const offs = changed.map((name) => kit.on(name, (what) => tell((name === "change" ? what : name === "waiting" ? what?.thing : "") || "")));
-      kit.ready().then(() => stream.dispatchEvent(new Event("open")));
+      inited.then(() => stream.dispatchEvent(new Event("open")));
       stream.close = () => offs.forEach((off) => off());
       return stream;
     },
@@ -276,13 +290,8 @@
     },
     on(moved) {
       tell = moved;
-      kit.ready().then(() => { if (kit.path && kit.path !== "/") moved(kit.path); });
+      inited.then(() => { if (kit.path && kit.path !== "/") moved(kit.path); });
       return kit.on("go", (path) => { shows(path); moved(path); });
     },
   };
-
-  // Signal ready once DOM is parsed so Pure-Blood UIs/3D games that render without an initial host fetch never hit the 4s no_ready timeout.
-  const markReady = () => kit?.ready?.();
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", markReady, { once: true });
-  else queueMicrotask(markReady);
 }

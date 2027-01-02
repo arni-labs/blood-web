@@ -13,7 +13,7 @@ const rec = { id: "s1", place: "open", title: "Call", fields: { starts: 1, ends:
 const kit = {
   app: { id: "a1", name: "Trips", summary: "" }, me: { id: "p", name: "Ana", role: "owner", holds: ["guide"] }, people: [{ id: "p", name: "Ana", role: "owner", here: true }], path: "/trips/5",
   on(name, fn) { heard.set(name, [...(heard.get(name) ?? []), fn]); return () => heard.set(name, heard.get(name).filter((x) => x !== fn)); },
-  ready: async () => {},
+  ready: async (start) => { did.push(["ready"]); await start(); did.push(["drawn"]); },
   things: { slot: { states: [{ name: "open" }], moves: [{ name: "book" }], fields: [] } }, look: { tokens: { here: "#ff0" } },
   label: (...a) => a.join(" "), reach: (el, at) => did.push(["reach", at]),
   records: (thing) => (thing === "note" ? notes : come ? [rec] : []), more: (thing) => thing === "note" && notes.length < 5,
@@ -49,6 +49,22 @@ const ask = async (path, body, type = "") => {
   const r = await port.fetch(path, { headers: type ? { "Content-Type": type } : {}, body: typeof body === "string" ? new TextEncoder().encode(body) : body });
   return JSON.parse(new TextDecoder().decode(await r.arrayBuffer()));
 };
+
+// Nothing is answered before the page starts, and it starts inside the kit's own opening: the kit hears that the page is
+// drawn once the answers it has itself have come, and is not kept waiting for a list.
+{
+  let name = "", list;
+  const early = ask("/me");
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(did.splice(0), []);
+  await globalThis.__bwStart(async () => {
+    ask("/app").then((a) => { name = a.name; list = ask("/list/slot?q=%7B%7D"); });
+  });
+  assert.equal(name, "Trips");
+  assert.equal((await early).me.name, "Ana");
+  assert.deepEqual(did.splice(0), [["ready"], ["drawn"]]);
+  come = true; emit("change"); await list; come = false; did.length = 0;
+}
 
 // A list and a count wait until the kit has them.
 {

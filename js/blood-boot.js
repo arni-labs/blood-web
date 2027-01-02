@@ -24,8 +24,9 @@ async function bootAll() {
         rtCache.set(src, p);
       }
       const [rt] = await Promise.all([p, preloadFeatures(feat)]);
-      const handle = mountIsland(root, rt, nextId++, name, props);
-      registry.push(handle);
+      const mount = () => registry.push(mountIsland(root, rt, nextId++, name, props));
+      // A host that has to know more before a page may start says when.
+      await (globalThis.__bwStart ?? ((now) => now()))(mount);
     } catch (err) {
       console.error(`blood-boot: failed to hydrate "${name}"`, err);
     }

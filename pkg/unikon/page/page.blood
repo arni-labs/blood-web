@@ -64,8 +64,8 @@ pub fn write(p: Page, draw: (unikon.Host, web.IslandOptions, mut web.View<web.Em
 
 pub fn render(p: Page, host: unikon.Host, app: str, web_dir: str, module: str, draw: (unikon.Host, web.IslandOptions, mut web.View<web.Empty>) -> ()) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let inside = host is .Kit
-    // Inside UniKon the app's look gives the tokens.
-    let css = if inside { "" } else { text_at("$web_dir/pkg/unikon/tokens.css")? }
+    // Inside UniKon the app's look gives the tokens, and what was drawn here without the app's records is never seen.
+    let css = if inside { "[data-bw-island]:not([data-bw-hydrated]){visibility:hidden}" } else { text_at("$web_dir/pkg/unikon/tokens.css")? }
     for file in p.css {
         css.push(web_build.inline_css(text_at(file)?, folder(file))?)
     }
